@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use neo_server::{assets, cli, meta, server, store, web};
+use neo_server::{assets, certs, cli, meta, origin, quic, server, store, web};
 
 /// What the HTTP handler needs from the command line and the store: the name
 /// and user limit in effect (an admin's stored setting wins over the flag, as
@@ -22,6 +22,39 @@ fn web_options(
     let s = store.clone();
     o.store_ok = Some(Box::new(move || s.schema_version().is_ok()));
     o
+}
+
+/// The names and addresses the QUIC certificate covers: loopback, the host of
+/// `-listen` when it is a specific one, and the host of `-public-url`. (A
+/// browser pinning the certificate by hash does not check them; other clients
+/// do.)
+fn cert_hosts(a: &cli::Args) -> Vec<String> {
+    let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "::1"].map(String::from).into();
+    let (host, _) = cli::health_target(&a.listen);
+    let public = a
+        .public_url
+        .split_once("://")
+        .map(|(_, r)| r.split(['/', ':']).next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    for h in [host, public] {
+        if !h.is_empty() && !hosts.contains(&h) {
+            hosts.push(h);
+        }
+    }
+    hosts
+}
+
+/// Sessions are not served yet (the session layer is not ported): a client
+/// that gets this far is told so with close code 4, which clients treat as
+/// final (docs/protocol.md §7), rather than being left waiting.
+fn unserved_session(s: std::sync::Arc<quic::Session>) -> quic::HandlerFuture {
+    Box::pin(async move {
+        s.close_with_error(
+            neo_wire::CLOSE_UNIMPLEMENTED,
+            "this server cannot serve sessions yet",
+        );
+        s.closed().await;
+    })
 }
 
 fn main() -> ExitCode {
@@ -78,12 +111,48 @@ fn main() -> ExitCode {
             }
         }
     };
-    let handler = std::sync::Arc::new(web::Handler::new(web_options(&a, &store, assets)));
+    let certs = match certs::Rotating::new(certs::RotatingOptions {
+        hosts: cert_hosts(&a),
+        ..Default::default()
+    }) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut opts = web_options(&a, &store, assets);
+    let c = certs.clone();
+    opts.certs = Some(Box::new(move || (c.hashes(), Some(c.not_after()))));
+    let handler = std::sync::Arc::new(web::Handler::new(opts));
     if !handler.ui_build().is_empty() {
         eprintln!("mumble-neo: web client ui_build={}", handler.ui_build());
     }
     let listener = match server::bind(&a.listen) {
         Ok(l) => l,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // HTTP/3 + WebTransport on the UDP port with the TCP listener's number.
+    let udp = match listener.local_addr() {
+        Ok(addr) => addr,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut qopts = quic::Options::new(udp, certs, std::sync::Arc::new(unserved_session));
+    qopts.origin = origin::OriginPolicy::new(&a.allowed_origins, a.allow_any_origin);
+    qopts.log = std::sync::Arc::new(|line| eprintln!("mumble-neo: {line}"));
+    if a.allow_any_origin {
+        eprintln!(
+            "mumble-neo: -allow-any-origin: any web page may open WebTransport sessions to this server; use only for development"
+        );
+    }
+    let quic = match quic::Server::start(qopts) {
+        Ok(s) => s,
         Err(e) => {
             eprintln!("mumble-neo: {e}");
             return ExitCode::FAILURE;
@@ -98,6 +167,7 @@ fn main() -> ExitCode {
         eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
     }
     let result = server::serve(listener, handler);
+    quic.shutdown();
     if let Err(e) = store.close() {
         eprintln!("mumble-neo: close store: {e}");
     }

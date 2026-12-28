@@ -12,7 +12,8 @@ works yet. The Go server stays the default and is unchanged.
 - `-listen` (default `:8443`) and `-data-dir`, also from `MUMBLE_NEO_<NAME>`;
   the command line wins. `-data-dir` is read and not used yet.
 - HTTPS with a self-signed certificate made at every start. HTTP/1.1, one
-  request per connection, no HTTP/2, no HTTP/3, no WebTransport.
+  request per connection, no HTTP/2. HTTP/3 and WebTransport are on UDP
+  (next section).
 - The HTTP API and the web client, as `server/internal/web` does them (see
   "HTTP and the web client" below): `/healthz`, `/api/v1/info`, a JSON 404
   for other `/api/...` paths, and the single-page app for everything else.
@@ -25,6 +26,47 @@ works yet. The Go server stays the default and is unchanged.
   verified), prints `ok`, exit 0, or exit 1.
 - The Go flags the harnesses pass (`-mumble-classic`, `-log-level`, ...) are
   accepted and ignored with a line on stderr; any other flag exits 2.
+
+## HTTP/3 and WebTransport (`quic.rs`, `certs.rs`, `origin.rs`)
+
+A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
+`wtransport`), as `server/internal/transport` does it:
+
+- **Session path.** The WebTransport CONNECT at `/neo/v1` only; any other path
+  is refused with 404. QUIC idle timeout 30 s, keepalive 10 s, datagrams on.
+- **Before the upgrade**, in Go's order: the `Origin` (same host as the
+  `:authority`, `-allowed-origins`, or anything with `-allow-any-origin`; no
+  Origin at all passes) else 403; the per-IP rate (2/s, burst 10) else 429;
+  at most 100 sessions still in their handshake else a refusal (**429 here,
+  503 in Go**: the HTTP/3 layer cannot send 503).
+- **Streams.** The first byte of every client stream is its kind, read within
+  10 s. An unknown kind, a kind not valid for that direction, no byte in time,
+  or no one accepting is reset with stream code 1, 1, 2 or 3 and never reaches
+  the layer above. Server-opened uni streams are written with their kind byte.
+- **Close.** `Session::close_with_error(code, msg)` (msg cut to 1024 bytes,
+  only the first call counts); a handler that returns closes with 0, one that
+  panics with 2 ("internal error"); shutdown closes every session with 205
+  ("server shutting down").
+- **Certificate.** `certs::Rotating`, the development source: ECDSA P-256,
+  valid 13 days (`NotBefore` an hour back), a new one every 24 h, current and
+  next both published. `/api/v1/info` then has `webtransport.certHashes`
+  (base64 SHA-256 of the DER, current first) and `certNotAfter` (RFC 3339
+  UTC). Certificates from files (`-tls-cert`) and ACME are **not ported**; the
+  TCP listener keeps its own throwaway certificate.
+- **Discovery.** `info` on TCP is how a page learns the URL and the hashes. No
+  `Alt-Svc` is sent: `wtransport` answers only the WebTransport CONNECT, so
+  plain HTTP/3 requests (the web client, `/api/v1/info` over h3) are **not
+  served** and a browser following `h3=` would find nothing.
+- **Sessions are not served yet.** The session layer is not ported: the
+  server's handler closes every accepted session with code 4 ("this server
+  cannot serve sessions yet"), which clients treat as final. The `Handler`
+  (`quic::Handler`) is where it plugs in. The WebSocket relay is not ported.
+
+Tests: `core/neo-server/tests/quic.rs` (a real WebTransport client pinning
+the certificate by hash against a listener per test: path, origin, rate, cap,
+stream kinds, datagrams, close codes, shutdown, rotation) and `quic_bin.rs`
+(the binary: `info` → hashes → session, and the origin flags). Run them with
+`cargo test -p neo-server`; each test starts and stops its own server.
 
 ## Choosing the binary
 

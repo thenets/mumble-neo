@@ -13,8 +13,10 @@
 //!
 //! Not served yet, because the server has no such transport: the WebSocket
 //! relay (`/neo/v1/ws`; `info` has no `relay` key, as for a Go server built
-//! without one), WebTransport (`/neo/v1`; `certHashes` is empty) and the
-//! `Alt-Svc: h3` header (`Options::alt_svc`, unset). A request for one of
+//! without one), WebTransport (`/neo/v1`, served on UDP by `quic.rs`; `info`
+//! carries its certificate hashes and expiry when `Options::certs` is set) and
+//! the `Alt-Svc: h3` header (`Options::alt_svc`, unset: plain HTTP/3 requests
+//! are not served, so no browser is sent there). A request for one of
 //! those paths gets the app's `index.html`, as Go's would without the relay.
 //! A request for several byte ranges at once gets the whole file (Go sends
 //! `multipart/byteranges`).
@@ -129,7 +131,14 @@ pub struct Options {
     pub live: Option<Box<dyn Fn() -> (String, u32) + Send + Sync>>,
     pub sessions: Option<Box<dyn Fn() -> usize + Send + Sync>>,
     pub store_ok: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// The QUIC certificates a browser should pin (SHA-256 digests of the DER,
+    /// current first) and the current one's expiry: `certHashes` and
+    /// `certNotAfter` of `/api/v1/info` (Go: `Options.Certs`).
+    pub certs: Option<CertInfo>,
 }
+
+/// The current QUIC certificate hashes and the current one's expiry.
+pub type CertInfo = Box<dyn Fn() -> (Vec<[u8; 32]>, Option<SystemTime>) + Send + Sync>;
 
 impl Options {
     pub fn new(version: &str, commit: &str, assets: Assets) -> Options {
@@ -146,6 +155,7 @@ impl Options {
             live: None,
             sessions: None,
             store_ok: None,
+            certs: None,
         }
     }
 }
@@ -279,11 +289,24 @@ impl Handler {
             Some(f) => f(),
             None => (self.opts.name.clone(), self.opts.max_users),
         };
+        let (hashes, not_after) = match &self.opts.certs {
+            Some(f) => f(),
+            None => (Vec::new(), None),
+        };
+        let hashes: Vec<String> = hashes
+            .iter()
+            .map(|h| json_str(&crate::certs::base64(h)))
+            .collect();
+        // Omitted when unknown, as Go's `omitempty`.
+        let not_after = not_after
+            .map(|t| format!(r#","certNotAfter":{}"#, json_str(&crate::certs::rfc3339(t))))
+            .unwrap_or_default();
         let mut s = format!(
-            r#"{{"name":{},"version":{},"protocol":{PROTOCOL_VERSION},"webtransport":{{"url":{},"certHashes":[]}},"passwordRequired":{},"maxUsers":{max_users}"#,
+            r#"{{"name":{},"version":{},"protocol":{PROTOCOL_VERSION},"webtransport":{{"url":{},"certHashes":[{}]{not_after}}},"passwordRequired":{},"maxUsers":{max_users}"#,
             json_str(&name),
             json_str(&self.opts.version),
             json_str(&format!("{base}{SESSION_PATH}")),
+            hashes.join(","),
             self.opts.password_required,
         );
         if !self.ui_build.is_empty() {

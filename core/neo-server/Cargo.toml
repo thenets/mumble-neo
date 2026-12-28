@@ -16,10 +16,16 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The store: the same single file <data-dir>/neo.db the Go server writes.
 rusqlite = { version = "0.37", features = ["bundled"] }
 getrandom = "0.3"
+# HTTP/3 + WebTransport on UDP (the vendored wtransport, as neo-transport uses it).
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
+wtransport = { version = "=0.7.2", default-features = false, features = ["quinn", "ring"] }
+time = "0.3"
+sha2 = "0.10"
+# Stream kinds and close codes: the same crate the clients use.
+neo-wire = { path = "../neo-wire" }
 # gzip of the text and WebAssembly assets (Go: compress/gzip, best compression).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
-sha2 = "0.10"
 serde_json = "1"
 tempfile = "3"

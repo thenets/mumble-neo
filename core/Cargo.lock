@@ -1188,12 +1188,16 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
+ "neo-wire",
  "rcgen",
  "rusqlite",
  "rustls",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "time",
+ "tokio",
+ "wtransport",
 ]
 
 [[package]]

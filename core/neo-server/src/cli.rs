@@ -11,11 +11,10 @@ pub const DEFAULT_DATA_DIR: &str = "data";
 
 /// Flags the Go server has that this server accepts and does not act on yet.
 /// Boolean ones take no separate value (`-mumble-classic=false`).
-const IGNORED_BOOL: &[&str] = &["mumble-classic", "allow-any-origin"];
+const IGNORED_BOOL: &[&str] = &["mumble-classic"];
 const IGNORED_VALUE: &[&str] = &[
     "log-level",
     "max-attachment-bytes",
-    "allowed-origins",
     "name",
     "classic-listen",
 ];
@@ -40,6 +39,11 @@ pub struct Args {
     pub public_url: String,
     /// `-web-dir`: serve the web client from here, not from the binary.
     pub web_dir: String,
+    /// `-allowed-origins`: comma separated Origins that may open a
+    /// WebTransport session besides the page's own host.
+    pub allowed_origins: Vec<String>,
+    /// `-allow-any-origin`: skip the Origin check (development only).
+    pub allow_any_origin: bool,
     /// Flags accepted but not acted on, in the order given (for a log line).
     pub ignored: Vec<String>,
 }
@@ -64,8 +68,11 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         server_password: String::new(),
         public_url: String::new(),
         web_dir: String::new(),
+        allowed_origins: Vec::new(),
+        allow_any_origin: false,
         ignored: Vec::new(),
     };
+    let (mut allowed_origins, mut allow_any_origin) = (None, None);
     let (mut listen, mut data_dir) = (None, None);
     let (mut server_name, mut max_users, mut server_password, mut public_url, mut web_dir) =
         (None, None, None, None, None);
@@ -103,6 +110,8 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             "server-password" => server_password = Some(value(name)?),
             "public-url" => public_url = Some(value(name)?),
             "web-dir" => web_dir = Some(value(name)?),
+            "allowed-origins" => allowed_origins = Some(value(name)?),
+            "allow-any-origin" => allow_any_origin = Some(bool_value(name, inline.as_deref())?),
             n if IGNORED_BOOL.contains(&n) => {
                 bool_value(n, inline.as_deref())?;
                 out.ignored.push(arg.clone());
@@ -125,6 +134,19 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
     out.server_password = string(server_password, "server-password");
     out.public_url = string(public_url, "public-url");
     out.web_dir = string(web_dir, "web-dir");
+    out.allowed_origins = string(allowed_origins, "allowed-origins")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    out.allow_any_origin = match allow_any_origin {
+        Some(b) => b,
+        None => match from_env("allow-any-origin") {
+            Some(v) => bool_value("allow-any-origin", Some(&v))?,
+            None => false,
+        },
+    };
     out.server_name = server_name
         .or_else(|| from_env("server-name"))
         .unwrap_or_else(|| "mumble-neo".into());
@@ -274,6 +296,39 @@ mod tests {
             ("x", "https://v.example.com", "/w")
         );
         assert!(a.ignored.is_empty());
+    }
+
+    #[test]
+    fn origin_flags_and_env() {
+        let a = parse(&[], &no_env).unwrap();
+        assert!(a.allowed_origins.is_empty() && !a.allow_any_origin);
+        let a = parse(
+            &v(&[
+                "-allowed-origins",
+                "https://a.example, https://b.example,",
+                "-allow-any-origin",
+            ]),
+            &no_env,
+        )
+        .unwrap();
+        assert_eq!(
+            a.allowed_origins,
+            vec!["https://a.example", "https://b.example"]
+        );
+        assert!(a.allow_any_origin && a.ignored.is_empty());
+        let env = |k: &str| match k {
+            "MUMBLE_NEO_ALLOWED_ORIGINS" => Some("https://c.example".to_string()),
+            "MUMBLE_NEO_ALLOW_ANY_ORIGIN" => Some("true".to_string()),
+            _ => None,
+        };
+        let a = parse(&[], &env).unwrap();
+        assert_eq!(a.allowed_origins, vec!["https://c.example"]);
+        assert!(a.allow_any_origin);
+        assert!(
+            !parse(&v(&["-allow-any-origin=false"]), &env)
+                .unwrap()
+                .allow_any_origin
+        );
     }
 
     #[test]
