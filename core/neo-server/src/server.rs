@@ -316,6 +316,7 @@ async fn handle(
     if let Some(relay) = relay
         && target.split(['?', '#']).next() == Some(RELAY_PATH)
     {
+        limit_unsent_bytes(tls.get_ref().0);
         relay.serve(tls, peer, &request).await;
         return Ok(());
     }
@@ -342,6 +343,44 @@ async fn handle(
     })
     .await
     .map_err(io_timeout)?
+}
+
+/// The most not-yet-sent bytes the kernel holds for a relay connection (Go
+/// `relaymux.NotSentLowat`).
+const NOT_SENT_LOWAT: i32 = 32 << 10;
+
+/// Sets TCP_NOTSENT_LOWAT on a relay connection (Go
+/// `relaymux.SetNotSentLowat`, set on the hijacked WebSocket connection): the
+/// kernel then holds at most `NOT_SENT_LOWAT` unsent bytes, so video stream
+/// data cannot fill megabytes of socket buffer that voice and share audio
+/// would wait behind; what is queued stays in the multiplexer, which sends
+/// datagrams first and drops them by age. Best effort; reports whether it
+/// was set.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+fn limit_unsent_bytes(tcp: &tokio::net::TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    const TCP_NOTSENT_LOWAT: libc::c_int = 0x201;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const TCP_NOTSENT_LOWAT: libc::c_int = libc::TCP_NOTSENT_LOWAT;
+    let v: libc::c_int = NOT_SENT_LOWAT;
+    // SAFETY: the socket is open for the duration of the call, and the
+    // kernel copies the initialized integer it points to.
+    let r = unsafe {
+        libc::setsockopt(
+            tcp.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            TCP_NOTSENT_LOWAT,
+            std::ptr::from_ref(&v).cast(),
+            std::mem::size_of_val(&v) as libc::socklen_t,
+        )
+    };
+    r == 0
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+fn limit_unsent_bytes(_: &tokio::net::TcpStream) -> bool {
+    false
 }
 
 /// Accepts any certificate: the probe runs beside the server, whose
@@ -555,5 +594,44 @@ mod tests {
         let port = l.local_addr().unwrap().port().to_string();
         drop(l);
         assert!(probe("127.0.0.1", &port).is_err());
+    }
+
+    /// A relay connection holds at most 32 KiB of unsent data in the kernel
+    /// (Go `TestSetNotSentLowat`).
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_relay_connection_gets_tcp_notsent_lowat() {
+        use std::os::fd::AsRawFd;
+        #[cfg(target_os = "macos")]
+        const TCP_NOTSENT_LOWAT: libc::c_int = 0x201;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const TCP_NOTSENT_LOWAT: libc::c_int = libc::TCP_NOTSENT_LOWAT;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = l.local_addr().unwrap();
+            let (_client, accepted) =
+                tokio::join!(tokio::net::TcpStream::connect(addr), l.accept());
+            let (tcp, _) = accepted.unwrap();
+            let read = |fd| {
+                let mut v: libc::c_int = 0;
+                let mut n = std::mem::size_of_val(&v) as libc::socklen_t;
+                // SAFETY: an open socket and buffers of the given size.
+                let r = unsafe {
+                    libc::getsockopt(
+                        fd,
+                        libc::IPPROTO_TCP,
+                        TCP_NOTSENT_LOWAT,
+                        std::ptr::from_mut(&mut v).cast(),
+                        &mut n,
+                    )
+                };
+                assert_eq!(r, 0);
+                v
+            };
+            assert_ne!(read(tcp.as_raw_fd()), NOT_SENT_LOWAT, "not set by default");
+            assert!(limit_unsent_bytes(&tcp));
+            assert_eq!(read(tcp.as_raw_fd()), NOT_SENT_LOWAT);
+        });
     }
 }

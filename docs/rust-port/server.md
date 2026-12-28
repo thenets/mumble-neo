@@ -179,8 +179,22 @@ Checked against the Go reference (`server/internal/voice`, `video`):
 - **Viewer caps.** `CameraViewCap.max_fps` and `max_bitrate` bound the
   temporal layers of the layer a viewer gets (the declared bitrate times Go's
   `temporalShare`); a lower cap applies at once, queued frames included, a
-  higher one from the next keyframe. Still simpler than Go: always the
-  smallest client layer, no bandwidth estimate, no transcoded layer.
+  higher one from the next keyframe. `max_short_side` and the base bitrate
+  bound the layer (Go `applyCap`): a target above a lowered cap comes down
+  at the allowed layer's keyframe; a raised cap is reached by up steps.
+- **Layers.** A viewer walks the client layers like Go's forwarder: the
+  smallest first, one larger after 5 s without a step or switch (each up
+  step is a probe; a probe that fails within 10 s doubles the next wait, up
+  to 60 s), one smaller when its queue overflows or a write fails (queue
+  dropped and stream reset with 0x12 at once), off a layer the sharer paused
+  (no frame for 3 s, or its stream finished 300 ms ago with no next one),
+  switching at the new layer's keyframe. A keyframe that finds the viewer
+  behind drops what is queued (0x11), as does a switch down while a larger
+  frame is still being written. `publish` (called under the state lock)
+  never calls the hooks: the keyframe a cap change needs is asked for with
+  the next relayed frame. Still simpler than Go: no bandwidth estimate, no
+  queue-delay steps, no temporal steps, break-before-make switches up, no
+  transcoded layer.
 - **Limits.** `-max-video-bandwidth`, `-max-video-frame-bytes`,
   `-max-video-width`, `-max-video-height`, `-max-video-fps`,
   `-max-screen-shares-per-channel`, `-max-share-audio-bandwidth` and the
@@ -190,7 +204,9 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   bandwidth, 0x10 for a frame over the size, share audio dropped over its
   rate). The transcoding flags are not ported.
 
-Tests: `voice::tests`, `video::tests` (a viewer connection that blocks), and
+Tests: `voice::tests`, `video::tests` (a viewer connection that blocks; the
+layer ladder, switches, overflow, superseding keyframes, paused layers and
+two viewers of one share), and
 in `tests/session.rs` the token and plugin context reroutes, the camera caps,
 unwatch, stop and move over both transports, and a server started with
 tight limits over both transports; `tests/relay_bin.rs` starts the binary
