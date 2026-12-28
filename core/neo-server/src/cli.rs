@@ -300,6 +300,31 @@ mod tests {
     }
 
     #[test]
+    fn media_limit_flags_come_from_the_command_line_or_env() {
+        let env =
+            |k: &str| (k == "MUMBLE_NEO_MAX_SHARE_AUDIO_BANDWIDTH").then(|| "32000".to_string());
+        let a = parse(
+            &v(&[
+                "-max-camera-bandwidth",
+                "150000",
+                "--max-video-frame-bytes=20000",
+            ]),
+            &env,
+        )
+        .unwrap();
+        let get = |n: &str| {
+            a.session
+                .iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("max-camera-bandwidth"), Some("150000"));
+        assert_eq!(get("max-video-frame-bytes"), Some("20000"));
+        assert_eq!(get("max-share-audio-bandwidth"), Some("32000"));
+        assert!(a.ignored.is_empty());
+    }
+
+    #[test]
     fn command_line_beats_env() {
         let env = |k: &str| (k == "MUMBLE_NEO_LISTEN").then(|| ":1".to_string());
         assert_eq!(parse(&v(&["-listen=:2"]), &env).unwrap().listen, ":2");

@@ -168,3 +168,50 @@ fn a_bad_trusted_proxies_value_stops_the_start_with_exit_2() {
             .contains("-trusted-proxies: not an IP address or CIDR: 10.0.0.0/99")
     );
 }
+
+#[test]
+fn the_screen_share_camera_and_share_audio_limits_are_flags_like_go() {
+    // Accepted (the session tests show them advertised and enforced).
+    let _bin = start(&[
+        "-max-video-bandwidth",
+        "100000",
+        "-max-video-frame-bytes",
+        "16384",
+        "-max-video-width",
+        "1280",
+        "-max-video-height",
+        "720",
+        "-max-video-fps",
+        "15",
+        "-max-screen-shares-per-channel",
+        "1",
+        "-max-share-audio-bandwidth",
+        "16000",
+        "-max-camera-bandwidth",
+        "100000",
+        "-max-camera-frame-bytes",
+        "16384",
+        "-max-camera-width",
+        "1920",
+        "-max-camera-height",
+        "1080",
+        "-max-camera-fps",
+        "24",
+        "-max-cameras-per-channel",
+        "3",
+    ]);
+    // Out of range: Go's message, exit 2.
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+        .args(["-max-camera-bandwidth", "99999", "-data-dir"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("needs -max-camera-bandwidth of at least 100000 bit/s (99999)"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

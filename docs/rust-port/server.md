@@ -159,6 +159,43 @@ relay: handshake, snapshot contents and versions, every reject code, bans,
 registered users, bootstrap token, replacement, shutdown) and the unit tests
 in the four modules.
 
+## Voice and video parity (`voice.rs`, `video.rs`)
+
+Checked against the Go reference (`server/internal/voice`, `video`):
+
+- **Routes follow every input at once.** The voice snapshot is rebuilt after
+  a token change (`TokensSet`, like Go's `sessionPermsChanged`) and after a
+  `plugin_context` change, so Whisper or Speak a token grants, `#token`
+  group filters, and positions between equal contexts apply to the next
+  frame.
+- **Voice targets.** A channel target with links and children reaches the
+  channel, its link closure and the channel's own descendants, not the
+  descendants of the linked channels (Go `Builder.descendants`, murmur
+  `allChildren`).
+- **Viewers that leave.** Unwatch, a move out of the channel and the end of a
+  share or camera stop the viewer's forwarder: its stream is reset with 0x13
+  at once, also while a write is blocked on a slow connection, and the queued
+  frames are dropped (Go `forwarder.stop`).
+- **Viewer caps.** `CameraViewCap.max_fps` and `max_bitrate` bound the
+  temporal layers of the layer a viewer gets (the declared bitrate times Go's
+  `temporalShare`); a lower cap applies at once, queued frames included, a
+  higher one from the next keyframe. Still simpler than Go: always the
+  smallest client layer, no bandwidth estimate, no transcoded layer.
+- **Limits.** `-max-video-bandwidth`, `-max-video-frame-bytes`,
+  `-max-video-width`, `-max-video-height`, `-max-video-fps`,
+  `-max-screen-shares-per-channel`, `-max-share-audio-bandwidth` and the
+  `-max-camera-*` / `-max-cameras-per-channel` flags (and their
+  `MUMBLE_NEO_*` variables) are read and checked with Go's messages,
+  advertised in `ServerConfig`, and enforced on live streams (0x14 over the
+  bandwidth, 0x10 for a frame over the size, share audio dropped over its
+  rate). The transcoding flags are not ported.
+
+Tests: `voice::tests`, `video::tests` (a viewer connection that blocks), and
+in `tests/session.rs` the token and plugin context reroutes, the camera caps,
+unwatch, stop and move over both transports, and a server started with
+tight limits over both transports; `tests/relay_bin.rs` starts the binary
+with every limit flag.
+
 ## Choosing the binary
 
 `scripts/rust-port/server-bin.sh` is the one place that maps a choice to a

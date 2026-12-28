@@ -187,7 +187,20 @@ pub const FLAGS: &[(&str, bool)] = &[
     ("suggest-positional", true),
     ("suggest-push-to-talk", true),
     ("screen-share", true),
+    ("max-video-bandwidth", false),
+    ("max-video-frame-bytes", false),
+    ("max-video-width", false),
+    ("max-video-height", false),
+    ("max-video-fps", false),
+    ("max-screen-shares-per-channel", false),
+    ("max-share-audio-bandwidth", false),
     ("camera", true),
+    ("max-camera-bandwidth", false),
+    ("max-camera-frame-bytes", false),
+    ("max-camera-width", false),
+    ("max-camera-height", false),
+    ("max-camera-fps", false),
+    ("max-cameras-per-channel", false),
 ];
 
 /// Whether `name` is a flag of [`FLAGS`]; `Some(is_bool)` if so.
@@ -289,6 +302,19 @@ impl Config {
                     "channel-count-limit" => &mut self.channel_count_limit,
                     "guest-avatar-max" => &mut self.guest_avatar_max,
                     "default-channel" => &mut self.default_channel,
+                    "max-video-bandwidth" => &mut self.max_video_bandwidth,
+                    "max-video-frame-bytes" => &mut self.max_video_frame_bytes,
+                    "max-video-width" => &mut self.max_video_width,
+                    "max-video-height" => &mut self.max_video_height,
+                    "max-video-fps" => &mut self.max_video_fps,
+                    "max-screen-shares-per-channel" => &mut self.max_screen_shares_per_channel,
+                    "max-share-audio-bandwidth" => &mut self.max_share_audio_bandwidth,
+                    "max-camera-bandwidth" => &mut self.max_camera_bandwidth,
+                    "max-camera-frame-bytes" => &mut self.max_camera_frame_bytes,
+                    "max-camera-width" => &mut self.max_camera_width,
+                    "max-camera-height" => &mut self.max_camera_height,
+                    "max-camera-fps" => &mut self.max_camera_fps,
+                    "max-cameras-per-channel" => &mut self.max_cameras_per_channel,
                     _ => return Err(format!("flag provided but not defined: -{name}")),
                 };
                 *slot = parse_u32(value).map_err(bad)?;
@@ -591,6 +617,65 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.admin_fingerprints.len(), 2);
+    }
+
+    #[test]
+    fn the_video_camera_and_share_audio_limits_are_flags_checked_like_go() {
+        let mut c = Config::default();
+        let set = [
+            ("max-video-bandwidth", 100_000),
+            ("max-video-frame-bytes", 16 << 10),
+            ("max-video-width", 1280),
+            ("max-video-height", 720),
+            ("max-video-fps", 15),
+            ("max-screen-shares-per-channel", 1),
+            ("max-share-audio-bandwidth", 16_000),
+            ("max-camera-bandwidth", 150_000),
+            ("max-camera-frame-bytes", 20 << 10),
+            ("max-camera-width", 1920),
+            ("max-camera-height", 1080),
+            ("max-camera-fps", 24),
+            ("max-cameras-per-channel", 3),
+        ];
+        for (name, v) in set {
+            assert_eq!(flag_kind(name), Some(false), "{name} is a value flag");
+            c.set_flag(name, &v.to_string()).unwrap();
+        }
+        assert_eq!(
+            [
+                c.max_video_bandwidth,
+                c.max_video_frame_bytes,
+                c.max_video_width,
+                c.max_video_height,
+                c.max_video_fps,
+                c.max_screen_shares_per_channel,
+                c.max_share_audio_bandwidth,
+                c.max_camera_bandwidth,
+                c.max_camera_frame_bytes,
+                c.max_camera_width,
+                c.max_camera_height,
+                c.max_camera_fps,
+                c.max_cameras_per_channel,
+            ],
+            set.map(|(_, v)| v)
+        );
+        assert!(c.check_settings().is_ok());
+        // Go's messages (config.checkScreenShare, checkCamera).
+        let why = |name: &str, v: &str| {
+            let mut c = Config::default();
+            c.set_flag(name, v).unwrap();
+            c.check_settings().unwrap_err()
+        };
+        assert!(why("max-video-bandwidth", "99999").contains("-max-video-bandwidth"));
+        assert!(why("max-share-audio-bandwidth", "15999").contains("-max-share-audio-bandwidth"));
+        assert!(why("max-camera-bandwidth", "99999").contains("-max-camera-bandwidth"));
+        assert!(why("max-camera-frame-bytes", "1000").contains("-max-camera-frame-bytes"));
+        assert!(why("max-video-frame-bytes", "1000").contains("-max-video-frame-bytes"));
+        // A feature that is off does not check its limits.
+        let mut c = Config::default();
+        c.set_flag("camera", "false").unwrap();
+        c.set_flag("max-camera-bandwidth", "1").unwrap();
+        assert!(c.check_settings().is_ok());
     }
 
     #[test]

@@ -3756,6 +3756,186 @@ fn camera_caps_unwatch_stop_and_moves_follow_go_over_webtransport() {
     rt().block_on(camera_caps_and_unwatch(&f));
 }
 
+const FRAME_1080: &[u8] = include_bytes!("../../../server/internal/vp9/testdata/real/s1080-00.bin");
+
+/// The limits a server is started with (`-max-camera-bandwidth 100000` and
+/// so on, through the same `set_flag` the command line uses).
+fn tight_limits(c: &mut Config) {
+    for (k, v) in [
+        ("max-video-bandwidth", "100000"),
+        ("max-video-frame-bytes", "16384"),
+        ("max-share-audio-bandwidth", "16000"),
+        ("max-camera-bandwidth", "100000"),
+        ("max-camera-frame-bytes", "16384"),
+        ("max-camera-width", "1920"),
+        ("max-camera-height", "1080"),
+    ] {
+        c.set_flag(k, v).unwrap();
+    }
+}
+
+/// The code the server stops an up stream with (`None` if it does not
+/// within two seconds).
+async fn stop_code(up: &mut neo_transport::SendStream) -> Option<u32> {
+    let r = tokio::time::timeout(Duration::from_secs(2), up.stopped()).await;
+    let e = r.ok()?.err()?;
+    // Each transport wraps its own stop error type; all print
+    // `Stopped(<code>)`.
+    let s = format!("{e:?}");
+    let rest = &s[s.find("Stopped(")? + "Stopped(".len()..];
+    rest[..rest.find(')')?].parse().ok()
+}
+
+/// One GOP of `kind` (keyframe, delta, delta, delta) goes up; at 100 kbit/s
+/// (a 1.31 s burst of 16.4 kB) the second delta is over the limit. Returns
+/// the code the up stream is stopped with and how many frames the viewer
+/// `b` read before its stream ended (fewer than were relayed when the 0x14
+/// reset overtakes them, which a reset may do).
+async fn frames_under_limit(
+    a: &Client,
+    b: &Client,
+    id: u32,
+    kind: neo_wire::StreamKind,
+) -> (Option<u32>, usize) {
+    use tokio::io::AsyncWriteExt;
+    let mut up = a.session.open_uni(kind as u8).await.unwrap();
+    let mut s = video_up_header(id, 0, 1);
+    s.extend(video_frame(KEY_FRAME, true, 0));
+    for ts in 1..=3 {
+        s.extend(video_frame(DELTA_FRAME, false, ts));
+    }
+    let _ = up.write_all(&s).await;
+    let _ = up.flush().await;
+    let code = stop_code(&mut up).await;
+    let mut n = 0;
+    if let Ok(Ok((_, mut down))) =
+        tokio::time::timeout(Duration::from_secs(2), b.session.accept_uni()).await
+    {
+        let mut header = [0u8; 10];
+        if tokio::io::AsyncReadExt::read_exact(&mut down, &mut header)
+            .await
+            .is_ok()
+        {
+            let mut d = Down { r: down, gop: 1 };
+            while d.next().await.is_some() {
+                n += 1;
+            }
+        }
+    }
+    (code, n)
+}
+
+async fn custom_media_limits(f: &Fixture) {
+    let (mut a, sa) = join_as(f, "a").await;
+    let mut b = Client::open(f).await;
+    let snap = b.join("b").await;
+
+    // Advertised from the start.
+    let cfg = server_config(&snap);
+    let ss = cfg.screen_share.as_ref().unwrap();
+    assert_eq!(
+        (ss.max_bitrate, ss.max_frame_bytes, ss.max_audio_bitrate),
+        (100_000, 16384, 16_000)
+    );
+    let cc = cfg.camera.as_ref().unwrap();
+    assert_eq!(
+        (cc.max_bitrate, cc.max_frame_bytes, cc.max_width, cc.max_height),
+        (100_000, 16384, 1920, 1080)
+    );
+
+    // A camera over -max-camera-bandwidth: the GOP stops at the frame that
+    // does not fit.
+    let cam = start_camera(&mut a, 1).await;
+    b.ok(watch_cam(sa, true, 0, 0)).await;
+    let (code, n) = frames_under_limit(&a, &b, cam, neo_wire::StreamKind::CameraUp).await;
+    assert_eq!(code, Some(0x14), "stopped for bandwidth");
+    assert!(n <= 2, "{n} frames reached the viewer");
+    a.ok(Req::CameraStop(pb::CameraStop {})).await;
+
+    // A camera frame over -max-camera-frame-bytes is not relayed.
+    a.say(
+        1,
+        Req::CameraStart(pb::CameraStart {
+            codec: "vp09.00.40.08".into(),
+            coded_width: 1920,
+            coded_height: 1080,
+            framerate: 30,
+            ..Default::default()
+        }),
+    )
+    .await;
+    let big = wait_for(&mut a, |m| match m {
+        Rsp::CameraStarted(s) => Some(s.share_id),
+        Rsp::Result(r) => panic!("{r:?}"),
+        _ => None,
+    })
+    .await;
+    assert!(FRAME_1080.len() > 16384);
+    b.ok(watch_cam(sa, true, 0, 0)).await;
+    let mut up = a
+        .session
+        .open_uni(neo_wire::StreamKind::CameraUp as u8)
+        .await
+        .unwrap();
+    let mut s = video_up_header(big, 0, 1);
+    s.extend(video_frame(FRAME_1080, true, 0));
+    let _ = tokio::io::AsyncWriteExt::write_all(&mut up, &s).await;
+    let _ = tokio::io::AsyncWriteExt::flush(&mut up).await;
+    assert_eq!(stop_code(&mut up).await, Some(0x10), "stopped as invalid");
+    no_stream(&b, 500).await;
+    a.ok(Req::CameraStop(pb::CameraStop {})).await;
+
+    // A screen share over -max-video-bandwidth, the same.
+    a.say(2, share_start_msg(true)).await;
+    let screen = wait_for(&mut a, |m| match m {
+        Rsp::ScreenShareStarted(s) => Some(s.share_id),
+        _ => None,
+    })
+    .await;
+    b.ok(Req::ScreenShareWatch(pb::ScreenShareWatch {
+        session: sa,
+        watch: true,
+    }))
+    .await;
+    let (code, n) = frames_under_limit(&a, &b, screen, neo_wire::StreamKind::VideoUp).await;
+    assert_eq!(code, Some(0x14), "stopped for bandwidth");
+    assert!(n <= 2, "{n} frames reached the viewer");
+
+    // Share audio over -max-share-audio-bandwidth: 16 kbit/s is a 1000 byte
+    // burst, about 9 packets of this size; the rest of 30 sent at once is
+    // dropped (the default 138 kbit/s would pass them all).
+    for seq in 0..30u8 {
+        let mut dg = vec![0x20, 0, seq];
+        dg.extend([5u8; 60]);
+        a.session.send_datagram(bytes::Bytes::from(dg)).unwrap();
+    }
+    let mut got = 0;
+    while let Ok(Ok(d)) =
+        tokio::time::timeout(Duration::from_millis(700), b.session.receive_datagram()).await
+    {
+        if d[0] >> 4 == neo_wire::TYPE_SHARE_AUDIO {
+            got += 1;
+        }
+    }
+    assert!((5..=12).contains(&got), "{got} of 30 share audio packets relayed");
+}
+
+#[test]
+fn custom_media_limits_are_advertised_and_enforced_over_the_relay() {
+    let f = req_fixture(tight_limits, |_| {});
+    rt().block_on(custom_media_limits(&f));
+}
+
+#[test]
+fn custom_media_limits_are_advertised_and_enforced_over_webtransport() {
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(tight_limits)),
+        quic: true,
+        ..Default::default()
+    });
+    rt().block_on(custom_media_limits(&f));
+}
+
 #[test]
 fn share_requests_are_checked_like_go() {
     let f = req_fixture(|_| {}, |_| {});
