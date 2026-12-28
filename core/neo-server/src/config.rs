@@ -50,6 +50,10 @@ pub struct Config {
     pub plugin_message_burst: u32,
     pub channel_nesting_limit: u32,
     pub max_listeners_per_user: u32,
+    pub max_listeners_per_channel: u32,
+    pub channel_count_limit: u32,
+    /// Most guest avatars remembered (0 = no limit).
+    pub guest_avatar_max: u32,
     pub username_regex: String,
     pub channel_name_regex: String,
     pub default_channel: u32,
@@ -100,6 +104,9 @@ impl Default for Config {
             plugin_message_burst: 15,
             channel_nesting_limit: 10,
             max_listeners_per_user: 0,
+            max_listeners_per_channel: 0,
+            channel_count_limit: 1000,
+            guest_avatar_max: 1000,
             username_regex: r"[ \-=\w\[\]\{\}\(\)\@\|\.]+".into(),
             channel_name_regex: r"[ \-=\w\#\[\]\{\}\(\)\@\|]+".into(),
             default_channel: 0,
@@ -169,6 +176,9 @@ pub const FLAGS: &[(&str, bool)] = &[
     ("plugin-message-burst", false),
     ("channel-nesting-limit", false),
     ("max-listeners-per-user", false),
+    ("max-listeners-per-channel", false),
+    ("channel-count-limit", false),
+    ("guest-avatar-max", false),
     ("username-regex", false),
     ("channel-name-regex", false),
     ("default-channel", false),
@@ -275,6 +285,9 @@ impl Config {
                     "plugin-message-burst" => &mut self.plugin_message_burst,
                     "channel-nesting-limit" => &mut self.channel_nesting_limit,
                     "max-listeners-per-user" => &mut self.max_listeners_per_user,
+                    "max-listeners-per-channel" => &mut self.max_listeners_per_channel,
+                    "channel-count-limit" => &mut self.channel_count_limit,
+                    "guest-avatar-max" => &mut self.guest_avatar_max,
                     "default-channel" => &mut self.default_channel,
                     _ => return Err(format!("flag provided but not defined: -{name}")),
                 };
@@ -473,6 +486,9 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         if self.max_users == 0 {
             return Err("-max-users must be at least 1".into());
+        }
+        if self.channel_count_limit == 0 {
+            return Err("-channel-count-limit must be at least 1".into());
         }
         compile_full(&self.username_regex).map_err(|e| format!("-username-regex: {e}"))?;
         compile_full(&self.channel_name_regex).map_err(|e| format!("-channel-name-regex: {e}"))?;

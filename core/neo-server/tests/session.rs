@@ -1362,6 +1362,1028 @@ fn a_link_code_spent_by_an_already_linked_key_is_still_spent() {
     });
 }
 
+// --- requests after the join (state/handle_users, handle_channels, handle_text) ---
+
+use pb::client_message::Msg as Req;
+use pb::server_message::Msg as Rsp;
+
+const ADMIN_SEED: u8 = 40;
+
+impl Client {
+    /// Sends a request and returns everything heard up to and including its
+    /// reply.
+    async fn exchange(&mut self, msg: Req) -> Vec<pb::ServerMessage> {
+        self.say(77, msg).await;
+        let mut out = Vec::new();
+        loop {
+            let m = self.hear().await;
+            let done = m.req == 77;
+            out.push(m);
+            if done {
+                return out;
+            }
+        }
+    }
+
+    /// The result of a request.
+    async fn result(&mut self, msg: Req) -> pb::Result {
+        match self.exchange(msg).await.pop().unwrap().msg {
+            Some(Rsp::Result(r)) => r,
+            other => panic!("expected a Result, got {other:?}"),
+        }
+    }
+
+    async fn code(&mut self, msg: Req) -> i32 {
+        self.result(msg).await.code
+    }
+
+    /// The request must succeed; what was heard before its reply.
+    async fn ok(&mut self, msg: Req) -> Vec<pb::ServerMessage> {
+        let mut v = self.exchange(msg).await;
+        match v.pop().unwrap().msg {
+            Some(Rsp::Result(r)) if r.code == pb::Code::Ok as i32 => v,
+            other => panic!("expected OK, got {other:?}"),
+        }
+    }
+
+    /// Everything that arrives until the stream is quiet for a moment.
+    async fn quiet(&mut self) -> Vec<pb::ServerMessage> {
+        let mut out = Vec::new();
+        while let Ok(m) = tokio::time::timeout(Duration::from_millis(250), self.hear()).await {
+            out.push(m);
+        }
+        out
+    }
+}
+
+fn code(c: pb::Code) -> i32 {
+    c as i32
+}
+
+fn user_deltas(v: &[pb::ServerMessage], session: u32) -> Vec<&pb::UserState> {
+    users(v)
+        .into_iter()
+        .filter(|u| u.session == session)
+        .collect()
+}
+
+fn texts(v: &[pb::ServerMessage]) -> Vec<String> {
+    v.iter()
+        .filter_map(|m| match &m.msg {
+            Some(Rsp::Text(t)) => Some(t.message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn chan(id: i64, parent: i64, name: &str) -> store::Channel {
+    store::Channel {
+        id,
+        parent,
+        name: name.into(),
+        inherit_acl: true,
+        ..Default::default()
+    }
+}
+
+/// Everybody is denied `perm` in the channel (and below it when `subs`).
+fn deny_all(s: &Store, ch: i64, perm: i64, subs: bool) {
+    s.set_acl(
+        ch,
+        &store::ChannelAcl {
+            inherit_acl: true,
+            entries: vec![store::AclEntry {
+                apply_here: true,
+                apply_subs: subs,
+                group: "all".into(),
+                deny: perm,
+                ..Default::default()
+            }],
+            groups: vec![],
+        },
+    )
+    .unwrap();
+}
+
+/// A server whose admin fingerprint is `fixed_identity(ADMIN_SEED)`.
+fn req_fixture(
+    cfg: impl FnOnce(&mut Config) + 'static,
+    seed: impl FnOnce(&Store) + 'static,
+) -> Fixture {
+    let fp = neo_e2ee::fingerprint(&fixed_identity(ADMIN_SEED).public_spki());
+    Fixture::with(Setup {
+        config: Some(Box::new(move |c| {
+            c.admin_fingerprints = vec![fp];
+            cfg(c);
+        })),
+        store: Some(Box::new(seed)),
+        ..Default::default()
+    })
+}
+
+async fn join_as(f: &Fixture, name: &str) -> (Client, u32) {
+    let mut c = Client::open(f).await;
+    let snap = c.join(name).await;
+    let s = sync(&snap).0.session;
+    (c, s)
+}
+
+async fn join_admin(f: &Fixture) -> (Client, u32) {
+    let mut c = Client::open_with(f, fixed_identity(ADMIN_SEED)).await;
+    let snap = c.join("admin").await;
+    let s = sync(&snap).0.session;
+    (c, s)
+}
+
+fn move_to(ch: u32) -> Req {
+    Req::UserState(pb::UserStateChange {
+        channel_id: Some(ch),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn a_user_moves_between_channels_up_to_max_users_and_enter() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            let mut small = chan(1, 0, "Small");
+            small.max_users = 1;
+            s.put_channel(&small).unwrap();
+            s.put_channel(&chan(2, 0, "Locked")).unwrap();
+            deny_all(s, 2, acl::PERM_ENTER, true);
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, sb) = join_as(&f, "b").await;
+        admin.quiet().await;
+        b.quiet().await;
+        a.quiet().await;
+
+        let seen = a.ok(move_to(1)).await;
+        let mine = user_deltas(&seen, sa);
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].channel_id, Some(1));
+        assert_eq!(mine[0].actor, sa);
+        // Everybody else hears it, with a state version.
+        let heard = b.quiet().await;
+        assert_eq!(user_deltas(&heard, sa)[0].channel_id, Some(1));
+        assert!(heard.iter().all(|m| m.state_version > 0));
+
+        // The channel is full: no delta, CHANNEL_FULL.
+        let r = b.result(move_to(1)).await;
+        assert_eq!(r.code, code(pb::Code::ChannelFull));
+        assert_eq!(r.channel_id, 1);
+        assert!(user_deltas(&b.quiet().await, sb).is_empty());
+
+        // Moving someone else needs Move.
+        let r = b
+            .result(Req::UserState(pb::UserStateChange {
+                session: sa,
+                channel_id: Some(0),
+                ..Default::default()
+            }))
+            .await;
+        assert_eq!(r.code, code(pb::Code::PermissionDenied));
+        assert_eq!(r.permission as i64, acl::PERM_MOVE);
+
+        // The admin (Write) may exceed the limit and move others.
+        admin
+            .ok(Req::UserState(pb::UserStateChange {
+                session: sb,
+                channel_id: Some(1),
+                ..Default::default()
+            }))
+            .await;
+
+        // Enter denied by an ACL.
+        let r = a.result(move_to(2)).await;
+        assert_eq!(r.code, code(pb::Code::PermissionDenied));
+        assert_eq!((r.permission as i64, r.channel_id), (acl::PERM_ENTER, 2));
+        assert_eq!(a.code(move_to(99)).await, code(pb::Code::NotFound));
+    });
+}
+
+#[test]
+fn mute_deafen_and_the_self_flags_follow_go() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut admin, sadmin) = join_admin(&f).await;
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, sb) = join_as(&f, "b").await;
+        let flags = |sess: u32, f: pb::UserStateChange| {
+            Req::UserState(pb::UserStateChange { session: sess, ..f })
+        };
+        let st = |v: &[pb::ServerMessage]| {
+            users(v)
+                .into_iter()
+                .rfind(|u| u.session == sa)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(
+            b.code(flags(
+                sa,
+                pb::UserStateChange {
+                    mute: Some(true),
+                    ..Default::default()
+                }
+            ))
+            .await,
+            code(pb::Code::PermissionDenied)
+        );
+        // Deafening mutes.
+        let v = admin
+            .ok(flags(
+                sa,
+                pb::UserStateChange {
+                    deaf: Some(true),
+                    ..Default::default()
+                },
+            ))
+            .await;
+        let u = st(&v);
+        assert_eq!((u.deaf, u.mute), (Some(true), Some(true)));
+        // Unmuting undeafens.
+        let v = admin
+            .ok(flags(
+                sa,
+                pb::UserStateChange {
+                    mute: Some(false),
+                    ..Default::default()
+                },
+            ))
+            .await;
+        let u = st(&v);
+        assert_eq!((u.deaf, u.mute), (Some(false), Some(false)));
+        // Self flags are independent.
+        let mine = |m: Option<bool>, d: Option<bool>| {
+            Req::UserState(pb::UserStateChange {
+                self_mute: m,
+                self_deaf: d,
+                ..Default::default()
+            })
+        };
+        let u = st(&a.ok(mine(None, Some(true))).await);
+        assert_eq!((u.self_deaf, u.self_mute), (Some(true), None));
+        a.ok(mine(Some(true), None)).await;
+        let u = st(&a.ok(mine(Some(false), None)).await);
+        assert_eq!((u.self_mute, u.self_deaf), (Some(false), None));
+        // Nothing changed: no delta at all (only the Result).
+        assert!(a.ok(mine(Some(false), None)).await.is_empty());
+
+        assert_eq!(
+            a.code(Req::UserState(pb::UserStateChange {
+                session: sb,
+                self_mute: Some(true),
+                ..Default::default()
+            }))
+            .await,
+            code(pb::Code::InvalidArgument)
+        );
+        assert_eq!(
+            a.code(Req::UserState(pb::UserStateChange {
+                recording: Some(true),
+                ..Default::default()
+            }))
+            .await,
+            code(pb::Code::InvalidArgument)
+        );
+        let r = a
+            .result(flags(
+                sadmin,
+                pb::UserStateChange {
+                    mute: Some(true),
+                    ..Default::default()
+                },
+            ))
+            .await;
+        assert_eq!(r.code, code(pb::Code::AdminProtected));
+        assert_eq!(r.session, sadmin);
+    });
+}
+
+#[test]
+fn comments_go_inline_or_by_blob_and_are_stored() {
+    let id = fixed_identity(31);
+    let spki = id.public_spki();
+    let fp = neo_e2ee::fingerprint(&spki);
+    let f = req_fixture(
+        |c| {
+            c.inline_text_threshold = 8;
+            c.max_comment_length = 20;
+        },
+        move |s| {
+            s.create_user(
+                &RegisteredUser {
+                    name: "Reg".into(),
+                    created: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: fp.clone(),
+                    spki: spki.clone(),
+                    added: 1,
+                    last_used: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        },
+    );
+    rt().block_on(async {
+        let mut c = Client::open_with(&f, id).await;
+        let snap = c.join("x").await;
+        let me = sync(&snap).0.session;
+        let comment = |t: &str| {
+            Req::UserState(pb::UserStateChange {
+                comment: Some(t.into()),
+                ..Default::default()
+            })
+        };
+        let v = c.ok(comment("short")).await;
+        assert_eq!(user_deltas(&v, me)[0].comment.as_deref(), Some("short"));
+        let v = c.ok(comment("a longer comment")).await;
+        let u = user_deltas(&v, me)[0].clone();
+        assert!(u.comment.is_none());
+        let hash = u.comment_hash.clone().unwrap();
+        assert_eq!(hash.len(), 32);
+        let h: store::Hash = hash.try_into().unwrap();
+        assert_eq!(f.store.get_blob(&h).unwrap().data, b"a longer comment");
+        // Stored on the account.
+        assert_eq!(f.store.user(1).unwrap().comment_hash, h);
+        assert_eq!(
+            c.code(comment("this comment is far too long")).await,
+            code(pb::Code::TextTooLong)
+        );
+        // Clearing it.
+        let v = c.ok(comment("")).await;
+        assert_eq!(user_deltas(&v, me)[0].comment.as_deref(), Some(""));
+        assert_eq!(f.store.user(1).unwrap().comment, "");
+    });
+}
+
+#[test]
+fn listening_has_limits_permissions_and_a_private_volume() {
+    let f = req_fixture(
+        |c| c.max_listeners_per_user = 1,
+        |s| {
+            s.put_channel(&chan(1, 0, "X")).unwrap();
+            s.put_channel(&chan(2, 0, "Y")).unwrap();
+            s.put_channel(&chan(3, 0, "Z")).unwrap();
+            deny_all(s, 2, acl::PERM_LISTEN, false);
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, _) = join_as(&f, "b").await;
+        a.quiet().await;
+        b.quiet().await;
+        let listen = |add: &[u32], rm: &[u32], vol: &[(u32, f32)]| {
+            Req::UserState(pb::UserStateChange {
+                listening_add: add.to_vec(),
+                listening_remove: rm.to_vec(),
+                listening_volume: vol.iter().copied().collect(),
+                ..Default::default()
+            })
+        };
+        let v = a.ok(listen(&[1], &[], &[(1, 0.5)])).await;
+        let u = user_deltas(&v, sa)[0];
+        assert_eq!(u.listening_add, vec![1]);
+        assert_eq!(u.listening_volume.get(&1), Some(&0.5));
+        // Others do not see the volume.
+        for u in user_deltas(&b.quiet().await, sa) {
+            assert!(u.listening_volume.is_empty());
+            assert_eq!(u.listening_add, vec![1]);
+        }
+        assert_eq!(
+            a.code(listen(&[3], &[], &[])).await,
+            code(pb::Code::UserListenerLimit)
+        );
+        a.ok(listen(&[], &[1], &[])).await;
+        assert_eq!(
+            a.code(listen(&[2], &[], &[])).await,
+            code(pb::Code::PermissionDenied)
+        );
+        assert_eq!(
+            a.code(listen(&[], &[], &[(1, 0.5)])).await,
+            code(pb::Code::InvalidArgument)
+        );
+        assert_eq!(
+            a.code(listen(&[1], &[], &[(1, f32::NAN)])).await,
+            code(pb::Code::InvalidArgument)
+        );
+        // Removing a listened channel stops the listener.
+        a.ok(listen(&[1], &[], &[])).await;
+        a.quiet().await;
+        admin
+            .ok(Req::ChannelRemove(pb::ChannelRemove { channel_id: 1 }))
+            .await;
+        let heard = a.quiet().await;
+        assert!(
+            user_deltas(&heard, sa)
+                .iter()
+                .any(|u| u.listening_remove == vec![1])
+        );
+    });
+}
+
+#[test]
+fn temporary_channels_follow_their_last_user_and_are_never_stored() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut obs, _) = join_as(&f, "obs").await;
+        a.quiet().await;
+        obs.quiet().await;
+        let tmp = a
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                parent: 0,
+                name: "tmp".into(),
+                temporary: true,
+                ..Default::default()
+            }))
+            .await;
+        assert_eq!(tmp.code, code(pb::Code::Ok));
+        let tmp = tmp.channel_id;
+        // The creator was moved in.
+        let heard = obs.quiet().await;
+        assert!(
+            user_deltas(&heard, sa)
+                .iter()
+                .any(|u| u.channel_id == Some(tmp))
+        );
+        // No permanent child of a temporary channel.
+        let c = a
+            .code(Req::ChannelCreate(pb::ChannelCreate {
+                parent: tmp,
+                name: "perm".into(),
+                ..Default::default()
+            }))
+            .await;
+        assert!(
+            c == code(pb::Code::PermissionDenied) || c == code(pb::Code::TemporaryChannel),
+            "{c}"
+        );
+        let inner = a
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                parent: tmp,
+                name: "inner".into(),
+                temporary: true,
+                ..Default::default()
+            }))
+            .await
+            .channel_id;
+        assert_eq!(f.store.channels().unwrap().len(), 1);
+        obs.quiet().await;
+        a.ok(move_to(0)).await;
+        let removed: Vec<u32> = obs
+            .quiet()
+            .await
+            .iter()
+            .filter_map(|m| match &m.msg {
+                Some(Rsp::ChannelRemoved(r)) => Some(r.channel_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed, vec![inner, tmp]);
+        // Disconnecting also cleans up.
+        let t2 = a
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                parent: 0,
+                name: "tmp2".into(),
+                temporary: true,
+                ..Default::default()
+            }))
+            .await
+            .channel_id;
+        obs.quiet().await;
+        a.session.close(0, "bye");
+        let gone = obs.quiet().await;
+        assert!(gone.iter().any(|m| matches!(
+            &m.msg,
+            Some(Rsp::ChannelRemoved(r)) if r.channel_id == t2
+        )));
+    });
+}
+
+#[test]
+fn channels_are_created_edited_linked_and_removed_with_their_limits() {
+    let f = req_fixture(
+        |c| {
+            c.channel_nesting_limit = 3;
+            c.channel_count_limit = 6;
+        },
+        |_| {},
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut user, su) = join_as(&f, "user").await;
+        let create = |parent: u32, name: &str| {
+            Req::ChannelCreate(pb::ChannelCreate {
+                parent,
+                name: name.into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            user.code(create(0, "nope")).await,
+            code(pb::Code::PermissionDenied)
+        );
+        let a = admin.result(create(0, "A")).await.channel_id;
+        let b = admin.result(create(a, "B")).await.channel_id;
+        let c = admin.result(create(b, "C")).await.channel_id;
+        assert_eq!((a, b, c), (1, 2, 3));
+        assert_eq!(
+            admin.code(create(c, "D")).await,
+            code(pb::Code::NestingLimit)
+        );
+        assert_eq!(
+            admin.code(create(0, "a")).await,
+            code(pb::Code::InvalidChannelName)
+        );
+        assert_eq!(
+            admin.code(create(0, "bad/name")).await,
+            code(pb::Code::InvalidChannelName)
+        );
+        assert_eq!(
+            admin.code(create(0, " pad")).await,
+            code(pb::Code::InvalidChannelName)
+        );
+        // Everybody hears the creation, with their own can_enter.
+        let heard = user.quiet().await;
+        let created: Vec<&pb::ChannelState> = channels(&heard)
+            .into_iter()
+            .filter(|c| c.name.is_some())
+            .collect();
+        assert_eq!(created.len(), 3);
+        assert!(created.iter().all(|c| c.can_enter == Some(true)));
+        assert!(created.iter().all(|c| c.actor != 0));
+
+        let update = |id: u32, f: &dyn Fn(&mut pb::ChannelUpdate)| {
+            let mut u = pb::ChannelUpdate {
+                channel_id: id,
+                ..Default::default()
+            };
+            f(&mut u);
+            Req::ChannelUpdate(u)
+        };
+        // Cycles.
+        for (id, parent) in [(a, c), (a, a)] {
+            assert_eq!(
+                admin.code(update(id, &|u| u.parent = Some(parent))).await,
+                code(pb::Code::InvalidArgument)
+            );
+        }
+        // Reparent C to the root, renamed and moved; persisted.
+        admin
+            .ok(update(c, &|u| {
+                u.parent = Some(0);
+                u.name = Some("C2".into());
+                u.position = Some(5);
+            }))
+            .await;
+        let stored = f
+            .store
+            .channels()
+            .unwrap()
+            .into_iter()
+            .find(|ch| ch.id == i64::from(c))
+            .unwrap();
+        assert_eq!(
+            (stored.parent, stored.name.as_str(), stored.position),
+            (0, "C2", 5)
+        );
+        // The count limit: root, A, B, C2 and two more make six.
+        admin.ok(create(0, "E")).await;
+        admin.ok(create(0, "F")).await;
+        assert_eq!(
+            admin.code(create(0, "G")).await,
+            code(pb::Code::ChannelCountLimit)
+        );
+        // Links need LinkChannel on both ends.
+        assert_eq!(
+            user.code(update(a, &|u| u.links_add = vec![c])).await,
+            code(pb::Code::PermissionDenied)
+        );
+        user.quiet().await;
+        admin.ok(update(a, &|u| u.links_add = vec![c])).await;
+        let heard = user.quiet().await;
+        let linked: Vec<(u32, Vec<u32>)> = channels(&heard)
+            .iter()
+            .filter(|c| !c.links_add.is_empty())
+            .map(|c| (c.channel_id, c.links_add.clone()))
+            .collect();
+        assert_eq!(linked, vec![(a, vec![c]), (c, vec![a])]);
+        assert_eq!(f.store.links().unwrap().len(), 1);
+        admin.ok(update(c, &|u| u.links_remove = vec![a])).await;
+        assert!(f.store.links().unwrap().is_empty());
+        // Removing A takes B along and moves the users in it to the root.
+        admin
+            .ok(Req::UserState(pb::UserStateChange {
+                session: su,
+                channel_id: Some(b),
+                ..Default::default()
+            }))
+            .await;
+        user.quiet().await;
+        admin
+            .ok(Req::ChannelRemove(pb::ChannelRemove { channel_id: a }))
+            .await;
+        let heard = user.quiet().await;
+        let removed: Vec<u32> = heard
+            .iter()
+            .filter_map(|m| match &m.msg {
+                Some(Rsp::ChannelRemoved(r)) => Some(r.channel_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed, vec![b, a], "children first");
+        assert_eq!(user_deltas(&heard, su)[0].channel_id, Some(0));
+        assert_eq!(
+            admin
+                .code(Req::ChannelRemove(pb::ChannelRemove { channel_id: 0 }))
+                .await,
+            code(pb::Code::InvalidArgument)
+        );
+        let left: Vec<i64> = f.store.channels().unwrap().iter().map(|c| c.id).collect();
+        assert!(!left.contains(&i64::from(a)) && !left.contains(&i64::from(b)));
+    });
+}
+
+#[test]
+fn a_channel_can_be_dropped_into_another_and_reordered_by_an_admin_only() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            s.put_channel(&chan(1, 0, "Lobby")).unwrap();
+            s.put_channel(&chan(2, 0, "Gaming")).unwrap();
+            s.put_channel(&chan(3, 2, "Squad")).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut user, _) = join_as(&f, "user").await;
+        let upd = |id: u32, parent: Option<u32>, pos: Option<i32>| {
+            Req::ChannelUpdate(pb::ChannelUpdate {
+                channel_id: id,
+                parent,
+                position: pos,
+                ..Default::default()
+            })
+        };
+        // Squad before Lobby: to the root at 0, then Lobby 1, Gaming 2.
+        admin.ok(upd(3, Some(0), Some(0))).await;
+        admin.ok(upd(1, None, Some(1))).await;
+        admin.ok(upd(2, None, Some(2))).await;
+        let got = |id: i64| {
+            f.store
+                .channels()
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id == id)
+                .map(|c| (c.parent, c.position))
+                .unwrap()
+        };
+        assert_eq!((got(3), got(1), got(2)), ((0, 0), (0, 1), (0, 2)));
+        admin.ok(upd(2, Some(1), Some(0))).await;
+        assert_eq!(got(2), (1, 0));
+        assert_eq!(
+            admin.code(upd(1, Some(2), None)).await,
+            code(pb::Code::InvalidArgument)
+        );
+        assert_eq!(
+            user.code(upd(3, Some(1), None)).await,
+            code(pb::Code::PermissionDenied)
+        );
+        assert_eq!(
+            user.code(upd(3, None, Some(3))).await,
+            code(pb::Code::PermissionDenied)
+        );
+        assert_eq!(got(3), (0, 0));
+    });
+}
+
+#[test]
+fn a_registered_creator_joins_the_admin_group_of_their_channel() {
+    let id = fixed_identity(32);
+    let spki = id.public_spki();
+    let fp = neo_e2ee::fingerprint(&spki);
+    let f = req_fixture(
+        |_| {},
+        move |s| {
+            s.create_user(
+                &RegisteredUser {
+                    name: "reg".into(),
+                    created: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: fp.clone(),
+                    spki: spki.clone(),
+                    added: 1,
+                    last_used: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            // Everyone may make channels at the root.
+            let mut root = s.acls().unwrap().remove(&0).unwrap_or_default();
+            root.inherit_acl = true;
+            root.entries.push(store::AclEntry {
+                apply_here: true,
+                apply_subs: true,
+                group: "all".into(),
+                grant: acl::PERM_MAKE_CHANNEL,
+                ..Default::default()
+            });
+            s.set_acl(0, &root).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let mut c = Client::open_with(&f, id).await;
+        c.join("reg").await;
+        let ch = c
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                name: "Mine".into(),
+                ..Default::default()
+            }))
+            .await
+            .channel_id;
+        let mask = match c
+            .exchange(Req::PermissionQuery(pb::PermissionQuery { channel_id: ch }))
+            .await
+            .pop()
+            .unwrap()
+            .msg
+        {
+            Some(Rsp::Permission(p)) => p.permissions as i64,
+            other => panic!("{other:?}"),
+        };
+        assert!(mask & acl::PERM_WRITE != 0, "the creator can administer it");
+        let groups = f.store.acls().unwrap()[&i64::from(ch)].groups.clone();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, store::ADMIN_GROUP);
+        assert_eq!(groups[0].add, vec![1]);
+    });
+}
+
+#[test]
+fn text_goes_to_sessions_channels_and_trees_and_not_back_to_the_sender() {
+    let f = req_fixture(
+        |c| {
+            c.text_message_length = 10;
+            c.message_limit = 1000;
+            c.message_burst = 1000;
+        },
+        |s| {
+            s.put_channel(&chan(1, 0, "Room")).unwrap();
+            s.put_channel(&chan(2, 1, "Sub")).unwrap();
+            deny_all(s, 2, acl::PERM_TEXT_MESSAGE, false);
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, sb) = join_as(&f, "b").await;
+        let (mut c, sc) = join_as(&f, "c").await;
+        admin
+            .ok(Req::UserState(pb::UserStateChange {
+                session: sb,
+                channel_id: Some(1),
+                ..Default::default()
+            }))
+            .await;
+        admin
+            .ok(Req::UserState(pb::UserStateChange {
+                session: sc,
+                channel_id: Some(2),
+                ..Default::default()
+            }))
+            .await;
+        for x in [&mut a, &mut b, &mut c] {
+            x.quiet().await;
+        }
+        let send = |sessions: &[u32], chans: &[u32], trees: &[u32], text: &str| {
+            Req::Text(pb::TextMessageSend {
+                sessions: sessions.to_vec(),
+                channel_ids: chans.to_vec(),
+                tree_ids: trees.to_vec(),
+                message: text.into(),
+                attachments: vec![],
+            })
+        };
+        // Sub denies TextMessage to everybody in it: a tree into it fails.
+        assert_eq!(
+            a.code(send(&[], &[], &[1], "x")).await,
+            code(pb::Code::PermissionDenied)
+        );
+        assert_eq!(
+            a.code(send(&[sc], &[], &[], "x")).await,
+            code(pb::Code::PermissionDenied)
+        );
+        a.ok(send(&[], &[1], &[], "room")).await;
+        a.ok(send(&[sb], &[], &[], "dm")).await;
+        assert_eq!(texts(&b.quiet().await), vec!["room", "dm"]);
+        assert!(texts(&c.quiet().await).is_empty());
+        assert!(
+            texts(&a.quiet().await).is_empty(),
+            "never back to the sender"
+        );
+        let _ = sa;
+        // The addressing is passed through as the sender wrote it.
+        a.ok(send(&[sb], &[1], &[], "both")).await;
+        let heard = b.quiet().await;
+        match &heard[0].msg {
+            Some(Rsp::Text(t)) => {
+                assert_eq!(
+                    (t.actor, t.sessions.clone(), t.channel_ids.clone()),
+                    (sa, vec![sb], vec![1])
+                );
+                assert_eq!(heard[0].state_version, 0);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            a.code(send(&[], &[0], &[], "01234567890")).await,
+            code(pb::Code::TextTooLong)
+        );
+        assert_eq!(
+            a.code(send(&[], &[0], &[], "")).await,
+            code(pb::Code::InvalidArgument)
+        );
+        assert_eq!(
+            a.code(send(&[], &[], &[], "x")).await,
+            code(pb::Code::InvalidArgument)
+        );
+        assert_eq!(
+            a.code(send(&[999], &[], &[], "x")).await,
+            code(pb::Code::NotFound)
+        );
+        assert_eq!(
+            a.code(send(&[], &[77], &[], "x")).await,
+            code(pb::Code::NotFound)
+        );
+        // Attachments: 32 bytes each, and a stored blob.
+        let att = |h: Vec<u8>| {
+            Req::Text(pb::TextMessageSend {
+                channel_ids: vec![1],
+                message: "x".into(),
+                attachments: vec![h],
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            a.code(att(vec![1, 2])).await,
+            code(pb::Code::InvalidArgument)
+        );
+        assert_eq!(a.code(att(vec![0; 32])).await, code(pb::Code::NotFound));
+        let data = b"attached file".to_vec();
+        let hash: store::Hash = sha2_of(&data);
+        f.store
+            .put_blob(&store::Blob {
+                hash,
+                mime: "text/plain".into(),
+                data,
+                created: 0,
+            })
+            .unwrap();
+        a.ok(att(hash.to_vec())).await;
+        match &b.quiet().await.last().unwrap().msg {
+            Some(Rsp::Text(t)) => assert_eq!(t.attachments, vec![hash.to_vec()]),
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+fn sha2_of(data: &[u8]) -> store::Hash {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).into()
+}
+
+#[test]
+fn a_user_without_speak_in_a_channel_is_suppressed_there() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            s.put_channel(&chan(1, 0, "Quiet")).unwrap();
+            deny_all(s, 1, acl::PERM_SPEAK, true);
+        },
+    );
+    rt().block_on(async {
+        let (mut a, sa) = join_as(&f, "a").await;
+        let v = a.ok(move_to(1)).await;
+        assert_eq!(user_deltas(&v, sa)[0].suppress, Some(true));
+        let v = a.ok(move_to(0)).await;
+        assert_eq!(user_deltas(&v, sa)[0].suppress, Some(false));
+    });
+}
+
+#[test]
+fn permissions_can_be_queried_and_tokens_flush_the_cache() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, _) = join_as(&f, "a").await;
+        let v = a
+            .exchange(Req::PermissionQuery(pb::PermissionQuery { channel_id: 0 }))
+            .await;
+        match &v.last().unwrap().msg {
+            Some(Rsp::Permission(p)) => {
+                let want = (acl::PERM_DEFAULT | acl::PERM_CACHED) as u64;
+                assert_eq!(p.permissions & want, want);
+                assert!(!p.flush);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            a.code(Req::PermissionQuery(pb::PermissionQuery { channel_id: 77 }))
+                .await,
+            code(pb::Code::NotFound)
+        );
+        // A new token set flushes; the same set again does not.
+        let toks = |t: &[&str]| {
+            Req::Tokens(pb::TokensSet {
+                tokens: t.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        let v = a.ok(toks(&["Secret", "secret"])).await;
+        assert!(
+            v.iter()
+                .any(|m| matches!(&m.msg, Some(Rsp::Permission(p)) if p.flush))
+        );
+        let v = a.ok(toks(&["SECRET"])).await;
+        assert!(v.is_empty(), "an equal set needs no flush: {v:?}");
+        assert_eq!(a.code(toks(&[""])).await, code(pb::Code::InvalidArgument));
+        assert_eq!(
+            a.code(toks(&["a\u{7}b"])).await,
+            code(pb::Code::InvalidArgument)
+        );
+    });
+}
+
+#[test]
+fn plugin_data_reaches_the_listed_sessions_once() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, sb) = join_as(&f, "b").await;
+        a.quiet().await;
+        b.quiet().await;
+        let send = |id: &str, to: &[u32]| {
+            Req::PluginData(pb::PluginDataSend {
+                receivers: to.to_vec(),
+                data_id: id.into(),
+                data: vec![1, 2, 3],
+            })
+        };
+        a.ok(send("pos", &[sb, sb, sa, 999])).await;
+        let heard = b.quiet().await;
+        let got: Vec<&pb::PluginData> = heard
+            .iter()
+            .filter_map(|m| match &m.msg {
+                Some(Rsp::PluginData(p)) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].sender, got[0].data_id.as_str()), (sa, "pos"));
+        assert!(a.quiet().await.is_empty());
+        assert_eq!(
+            a.code(send("", &[sb])).await,
+            code(pb::Code::InvalidArgument)
+        );
+    });
+}
+
+#[test]
+fn text_is_rate_limited_per_session_and_the_flood_bucket_covers_the_rest() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, _) = join_as(&f, "a").await;
+        let send = Req::Text(pb::TextMessageSend {
+            channel_ids: vec![0],
+            message: "hi".into(),
+            ..Default::default()
+        });
+        // The default is a burst of 5 at 1 per second.
+        let mut codes = Vec::new();
+        for _ in 0..7 {
+            codes.push(a.code(send.clone()).await);
+        }
+        let limited = code(pb::Code::RateLimited);
+        assert_eq!(codes[..5], [0; 5], "{codes:?}");
+        assert!(codes[5..].iter().all(|c| *c == limited), "{codes:?}");
+        // The other requests have their own bucket, still full.
+        let v = a
+            .exchange(Req::PermissionQuery(pb::PermissionQuery { channel_id: 0 }))
+            .await;
+        assert!(matches!(&v.last().unwrap().msg, Some(Rsp::Permission(_))));
+    });
+}
+
 // --- stored state ------------------------------------------------------------
 
 #[test]
@@ -1588,7 +2610,7 @@ fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
         }
         c.say(
             10,
-            pb::client_message::Msg::ChannelRemove(pb::ChannelRemove { channel_id: 5 }),
+            pb::client_message::Msg::VoiceTarget(pb::VoiceTargetSet::default()),
         )
         .await;
         let m = c.hear().await;
@@ -1603,7 +2625,7 @@ fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
         // the one to the following ping.
         c.say(
             0,
-            pb::client_message::Msg::ChannelRemove(pb::ChannelRemove { channel_id: 5 }),
+            pb::client_message::Msg::VoiceTarget(pb::VoiceTargetSet::default()),
         )
         .await;
         c.say(11, pb::client_message::Msg::Ping(pb::Ping::default()))

@@ -13,8 +13,13 @@
 //! admin bootstrap token, key link codes: `KeyLinkCreate` and their redeeming
 //! in `Authenticate`), `model.go` and the lookups of `helpers.go`.
 //!
-//! Not ported yet: the other requests of an admitted session (`dispatch.go`
-//! and the `handle_*` files), voice routing, screen shares and cameras.
+//! Requests of an admitted session are in `state/requests.rs`: user state
+//! changes, channel create / update / remove, text, permission queries,
+//! tokens and plugin data.
+//!
+//! Not ported yet: the other requests (ACL get / set, kick and bans, account
+//! administration, runtime settings, status, blobs, voice targets, end-to-end
+//! keys, screen shares and cameras), and voice routing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -25,6 +30,8 @@ use neo_wire::{CloseCode, RemoveReason};
 use prost::Message;
 use regex::bytes::Regex;
 use sha2::{Digest, Sha256};
+
+mod requests;
 
 use crate::acl::{self, Perm};
 use crate::config::{self, Config};
@@ -159,6 +166,9 @@ pub struct Client {
     pub comment_hash: Hash,
     pub avatar_hash: Hash,
     pub plugin_identity: String,
+    /// Positional audio context; positions are only kept between users with
+    /// the same context (voice routing is not ported yet).
+    pub plugin_context: Vec<u8>,
     /// Channel -> volume (1 = unchanged).
     pub listening: BTreeMap<ChannelId, f32>,
     /// What this client was last told about `can_enter`.
@@ -222,6 +232,7 @@ pub struct State {
     bans: Vec<Ban>,
     super_fps: BTreeSet<String>,
     name_re: Regex,
+    channel_re: Regex,
     welcome: String,
     /// The admin bootstrap token armed at this start ("" when none).
     bootstrap_token: String,
@@ -249,6 +260,8 @@ impl State {
             .collect();
         let name_re = config::compile_full(&opts.config.username_regex)
             .map_err(|e| format!("state: username regex: {e}"))?;
+        let channel_re = config::compile_full(&opts.config.channel_name_regex)
+            .map_err(|e| format!("state: channel name regex: {e}"))?;
         let base = opts.config.clone();
         let mut st = State {
             cfg: base.clone(),
@@ -263,6 +276,7 @@ impl State {
             bans: Vec::new(),
             super_fps,
             name_re,
+            channel_re,
             welcome: String::new(),
             bootstrap_token: String::new(),
             link_codes: BTreeMap::new(),
@@ -809,6 +823,7 @@ impl State {
             comment_hash: [0; 32],
             avatar_hash: [0; 32],
             plugin_identity: String::new(),
+            plugin_context: Vec::new(),
             listening: BTreeMap::new(),
             can_enter: BTreeMap::new(),
         };
@@ -1077,17 +1092,6 @@ impl State {
         Ok(())
     }
 
-    /// Called after any ACL, group, token, registration or tree change: the
-    /// permission cache is dropped and `enter_restricted` recomputed.
-    fn acl_changed(&mut self) {
-        self.perms.invalidate();
-        let ids: Vec<ChannelId> = self.chans.0.keys().copied().collect();
-        for id in ids {
-            let r = self.compute_enter_restricted(id);
-            self.enter_restricted.insert(id, r);
-        }
-    }
-
     /// A comment or description longer than `inline_text_threshold` is kept
     /// as a blob and sent by hash.
     fn text_as_blob(&self, text: &str) -> Result<Hash, StoreError> {
@@ -1157,6 +1161,8 @@ impl State {
                 self.log(&format!("state: touch guest avatar: {e}"));
             }
         }
+        // The channel the user left may be an empty temporary one.
+        self.cleanup_temp(c.channel);
         self.log(&format!(
             "user left: session={session} name={:?} reason={reason:?}",
             c.name

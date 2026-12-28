@@ -8,6 +8,7 @@ pub mod config;
 pub mod meta;
 pub mod origin;
 pub mod quic;
+pub mod ratelimit;
 pub mod re2;
 pub mod relay;
 pub mod server;

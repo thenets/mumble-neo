@@ -13,7 +13,10 @@
 //! admission and the snapshot, one outbound queue per session drained by one
 //! writer that batches frames, the reject and close codes, the idle timeout,
 //! and the replies a client needs to stay connected: `Ping` is answered with
-//! `Pong`, and `KeyLinkCreate` with a `KeyLinkCode`.
+//! `Pong`, `KeyLinkCreate` with a `KeyLinkCode`, and the requests
+//! [`State::request`] serves (user and channel changes, text, permission
+//! queries, tokens, plugin data), under Go's per-session rate limits (text,
+//! plugin data, Ping, and a flood bucket for the rest).
 //!
 //! **Not ported yet:** every other request of an admitted session
 //! (`state/dispatch.go` and the `handle_*` files) is answered with
@@ -36,6 +39,22 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::config::Config;
+use crate::ratelimit::Bucket;
+
+/// The control flood limit for requests other than Ping, text and plugin data.
+const CONTROL_RATE: f64 = 20.0;
+const CONTROL_BURST: u32 = 100;
+/// Ping has its own generous bucket (clients ping every few seconds).
+const PING_RATE: f64 = 5.0;
+const PING_BURST: u32 = 20;
+
+/// One session's request limits.
+struct Limits {
+    text: Bucket,
+    plugin: Bucket,
+    flood: Bucket,
+    ping: Bucket,
+}
 use crate::state::{self, Conn, Join, JoinResult, MAX_FRAME_SIZE, State};
 use crate::store::Store;
 
@@ -692,6 +711,16 @@ impl Manager {
         r: &mut BoxRead,
         session: u32,
     ) -> (RemoveReason, String) {
+        let cfg = self.state.lock().unwrap().config().clone();
+        let mut limits = Limits {
+            text: Bucket::new(f64::from(cfg.message_limit), cfg.message_burst),
+            plugin: Bucket::new(
+                f64::from(cfg.plugin_message_limit),
+                cfg.plugin_message_burst,
+            ),
+            flood: Bucket::new(CONTROL_RATE, CONTROL_BURST),
+            ping: Bucket::new(PING_RATE, PING_BURST),
+        };
         loop {
             let m = match tokio::time::timeout(
                 self.idle_timeout,
@@ -721,6 +750,39 @@ impl Manager {
                 Ok(Err(_)) => return (RemoveReason::Left, String::new()),
             };
             use pb::client_message::Msg;
+            // The per-session limits (Go: `readControl`): Ping, text and plugin
+            // data have their own buckets, everything else shares the flood one.
+            let now = std::time::Instant::now();
+            let allowed = match &m.msg {
+                Some(Msg::Ping(_)) => limits.ping.allow(now),
+                Some(Msg::Text(_)) => {
+                    let (rate, burst) = {
+                        let st = self.state.lock().unwrap();
+                        (st.config().message_limit, st.config().message_burst)
+                    };
+                    if limits.text.limit() != (f64::from(rate), burst) {
+                        limits.text.set_limit(now, f64::from(rate), burst);
+                    }
+                    limits.text.allow(now)
+                }
+                Some(Msg::PluginData(_)) => limits.plugin.allow(now),
+                _ => limits.flood.allow(now),
+            };
+            if !allowed {
+                if m.req != 0 {
+                    self.reply(
+                        h,
+                        session,
+                        m.req,
+                        pb::server_message::Msg::Result(pb::Result {
+                            code: pb::Code::RateLimited as i32,
+                            message: "rate limited".into(),
+                            ..Default::default()
+                        }),
+                    );
+                }
+                continue;
+            }
             match m.msg {
                 None => return (RemoveReason::ProtocolError, "empty ClientMessage".into()),
                 Some(Msg::Hello(_) | Msg::Authenticate(_)) => {
@@ -758,6 +820,9 @@ impl Manager {
                         }),
                     };
                     self.reply(h, session, m.req, msg);
+                }
+                Some(msg) if State::serves(&msg) => {
+                    self.state.lock().unwrap().request(session, m.req, msg);
                 }
                 Some(_) => {
                     if m.req != 0 {
