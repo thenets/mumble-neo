@@ -1,6 +1,8 @@
 use std::process::ExitCode;
 
-use neo_server::{assets, certs, cli, config, meta, origin, quic, relay, server, session, store, web};
+use neo_server::{
+    assets, certs, cli, config, meta, origin, quic, relay, server, session, store, web,
+};
 
 /// What the HTTP handler needs from the command line and the store: the name
 /// and user limit in effect (an admin's stored setting wins over the flag, as
@@ -212,7 +214,20 @@ fn main() -> ExitCode {
     for f in &a.ignored {
         eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
     }
-    let result = server::serve_with(listener, handler, Some(relay));
+    let tcp_tls = match server::dev_tls_config(data_dir, &cert_hosts(&a)) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = server::serve_until_with(
+        listener,
+        handler,
+        Some(relay),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        tcp_tls,
+    );
     sessions.shutdown();
     quic.shutdown();
     if let Err(e) = store.close() {

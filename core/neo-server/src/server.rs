@@ -1,6 +1,6 @@
-//! HTTPS on one TCP port with a throwaway self-signed certificate (the Go
-//! server's development certificate, which it keeps in `-data-dir`; this one
-//! is made at every start until the port has a certificate store), HTTP/1.1,
+//! HTTPS on one TCP port with the self-signed development certificate the Go
+//! server keeps in `-data-dir` (`dev-cert.pem`, `dev-key.pem`; a throwaway one
+//! when the caller gives no directory), HTTP/1.1,
 //! one request per connection, except the WebSocket relay's upgrade at
 //! `/neo/v1/ws` (see `relay.rs`), which keeps the TLS stream. The probe behind
 //! `-healthcheck` is here too.
@@ -45,6 +45,117 @@ pub fn bind_addr(listen: &str) -> String {
     } else {
         listen.to_string()
     }
+}
+
+/// The development certificate's files in `-data-dir` (Go: `certs.Ensure`;
+/// the Go server writes the same names, so a data directory carries over).
+pub const DEV_CERT_FILE: &str = "dev-cert.pem";
+pub const DEV_KEY_FILE: &str = "dev-key.pem";
+
+fn non_empty(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+/// Makes the long-lived self-signed development certificate and key (ECDSA
+/// P-256, valid a year, backdated an hour) unless both files already exist:
+/// generating once keeps the fingerprint across restarts, so a client that
+/// pinned it (a native client's TOFU pin, a browser that accepted it) still
+/// trusts the server after one.
+pub fn ensure_dev_cert(
+    cert_path: &std::path::Path,
+    key_path: &std::path::Path,
+    hosts: &[String],
+) -> Result<(), String> {
+    if non_empty(cert_path) && non_empty(key_path) {
+        return Ok(());
+    }
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| format!("devcert: generate key: {e}"))?;
+    let mut params = rcgen::CertificateParams::default();
+    for h in hosts {
+        params
+            .subject_alt_names
+            .push(match h.parse::<std::net::IpAddr>() {
+                Ok(ip) => rcgen::SanType::IpAddress(ip),
+                Err(_) => rcgen::SanType::DnsName(
+                    rcgen::string::Ia5String::try_from(h.clone())
+                        .map_err(|e| format!("devcert: host {h}: {e}"))?,
+                ),
+            });
+    }
+    let mut dn = rcgen::DistinguishedName::new();
+    dn.push(rcgen::DnType::OrganizationName, "mumble-neo development");
+    dn.push(rcgen::DnType::CommonName, "mumble-neo");
+    params.distinguished_name = dn;
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::hours(1);
+    params.not_after = now + time::Duration::days(365);
+    // Self-signed, so its own authority too (Go: IsCA with CertSign).
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::DigitalSignature,
+        rcgen::KeyUsagePurpose::KeyCertSign,
+    ];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let mut serial = [0u8; 16];
+    getrandom::fill(&mut serial).map_err(|e| format!("devcert: serial number: {e}"))?;
+    serial[0] &= 0x7f;
+    params.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
+    let cert = params
+        .self_signed(&key)
+        .map_err(|e| format!("devcert: create certificate: {e}"))?;
+    if let Some(dir) = cert_path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("devcert: create directory: {e}"))?;
+    }
+    std::fs::write(cert_path, cert.pem())
+        .map_err(|e| format!("devcert: write certificate: {e}"))?;
+    write_private(key_path, key.serialize_pem().as_bytes())
+        .map_err(|e| format!("devcert: write key: {e}"))
+}
+
+/// The key file is readable by its owner only.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
+/// The TCP listener's configuration from the development certificate in
+/// `dir` (made when missing), a PEM pair written by this server or by the Go
+/// one (an EC or PKCS#8 key).
+pub fn dev_tls_config(
+    dir: &std::path::Path,
+    hosts: &[String],
+) -> Result<Arc<ServerConfig>, String> {
+    use rustls::pki_types::pem::PemObject as _;
+    let (cert_path, key_path) = (dir.join(DEV_CERT_FILE), dir.join(DEV_KEY_FILE));
+    ensure_dev_cert(&cert_path, &key_path, hosts)?;
+    let certs = CertificateDer::pem_file_iter(&cert_path)
+        .map_err(|e| format!("tls: read {}: {e}", cert_path.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("tls: read {}: {e}", cert_path.display()))?;
+    let key = PrivateKeyDer::from_pem_file(&key_path)
+        .map_err(|e| format!("tls: read {}: {e}", key_path.display()))?;
+    let cfg = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("tls: {e}"))?;
+    Ok(Arc::new(cfg))
 }
 
 fn tls_config() -> Result<Arc<ServerConfig>, String> {
@@ -108,7 +219,18 @@ pub fn serve_until(
     relay: Option<Arc<Relay>>,
     stop: Arc<tokio::sync::Notify>,
 ) -> Result<(), String> {
-    let cfg = tls_config()?;
+    serve_until_with(listener, handler, relay, stop, tls_config()?)
+}
+
+/// [`serve_until`] with the TLS configuration given (the development
+/// certificate of [`dev_tls_config`]).
+pub fn serve_until_with(
+    listener: TcpListener,
+    handler: Arc<Handler>,
+    relay: Option<Arc<Relay>>,
+    stop: Arc<tokio::sync::Notify>,
+    cfg: Arc<ServerConfig>,
+) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -337,6 +459,25 @@ mod tests {
         let mut o = Options::new("vtest", "ctest", Assets::Memory(vec![]));
         o.max_users = 7;
         Arc::new(Handler::new(o))
+    }
+
+    /// A restart must not change the certificate: a native client that
+    /// pinned it on first use would refuse the server (a fatal pin mismatch).
+    #[test]
+    fn dev_certificate_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosts = ["localhost", "127.0.0.1"].map(String::from);
+        dev_tls_config(dir.path(), &hosts).unwrap();
+        let pem = std::fs::read(dir.path().join(DEV_CERT_FILE)).unwrap();
+        let key = std::fs::read(dir.path().join(DEV_KEY_FILE)).unwrap();
+        // The second start reads what the first wrote and rewrites nothing.
+        dev_tls_config(dir.path(), &hosts).unwrap();
+        assert_eq!(pem, std::fs::read(dir.path().join(DEV_CERT_FILE)).unwrap());
+        assert_eq!(key, std::fs::read(dir.path().join(DEV_KEY_FILE)).unwrap());
+        // A missing key makes a new pair, as Go's Ensure does.
+        std::fs::remove_file(dir.path().join(DEV_KEY_FILE)).unwrap();
+        dev_tls_config(dir.path(), &hosts).unwrap();
+        assert_ne!(pem, std::fs::read(dir.path().join(DEV_CERT_FILE)).unwrap());
     }
 
     #[test]
