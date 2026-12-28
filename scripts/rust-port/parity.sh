@@ -21,8 +21,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$root/scripts/lib/safe-rm.sh"
 here="$root/scripts/rust-port"
 
-ref="${PARITY_REF_BIN:-$(SERVER_IMPL=go "$here/server-bin.sh")}"
-cand="${PARITY_CAND_BIN:-$(SERVER_IMPL=rust "$here/server-bin.sh")}"
+# The resolver is asked per implementation; an exported NEO_SERVER_BIN would
+# answer both with the same file, so it is not used here: this command is the
+# one that compares two binaries (PARITY_REF_BIN / PARITY_CAND_BIN).
+ref="${PARITY_REF_BIN:-$(env -u NEO_SERVER_BIN SERVER_IMPL=go "$here/server-bin.sh")}"
+cand="${PARITY_CAND_BIN:-$(env -u NEO_SERVER_BIN SERVER_IMPL=rust "$here/server-bin.sh")}"
 for b in "$ref" "$cand"; do
 	[ -x "$b" ] || { echo "parity: $b is not an executable file; build it: scripts/rust-port/server-bin.sh --build (SERVER_IMPL=go or rust)" >&2; exit 2; }
 done

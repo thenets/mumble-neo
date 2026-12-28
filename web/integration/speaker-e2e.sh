@@ -66,10 +66,13 @@ for scenario in $scenarios; do
 	esac
 done
 if [ "$needs_server" = 1 ]; then
-	[ -x "$root/server/bin/mumble-neo" ] || {
-		echo "SKIP: $root/server/bin/mumble-neo does not exist; run: make server"
-		exit 2
-	}
+	. "$root/scripts/lib/neo-server-bin.sh"
+	neo_resolve_server_bin
+	case $? in
+		0) neo_announce_server ;;
+		2) echo "SKIP: the server binary does not exist; run: make server"; exit 2 ;;
+		*) exit 1 ;;
+	esac
 fi
 
 # ----------------------------------------------------------------------- the image
@@ -108,7 +111,7 @@ start_stack() {
 	server_port="$(free_port)"
 	mkdir -p "$workdir/data"
 	log "mumble-neo on 0.0.0.0:$server_port"
-	"$root/server/bin/mumble-neo" -listen "0.0.0.0:$server_port" -data-dir "$workdir/data" -mumble-classic=false \
+	"$NEO_SERVER_BIN" -listen "0.0.0.0:$server_port" -data-dir "$workdir/data" -mumble-classic=false \
 		-log-level "${SPEAKER_LOG_LEVEL:-info}" > "$workdir/server.log" 2>&1 &
 	server_pid=$!
 	for _ in $(seq 1 100); do

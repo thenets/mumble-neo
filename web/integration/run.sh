@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run one browser suite against a mumble-neo server this script owns.
 #
-# It builds nothing: run `make server` first. It starts server/bin/mumble-neo on
-# 0.0.0.0:<free port> (TCP for the page, UDP for HTTP/3 + WebTransport) with a
+# It builds nothing: run `make server` first. It starts the server binary
+# (server/bin/mumble-neo, or NEO_SERVER_BIN=<path> / SERVER_IMPL=rust, see
+# scripts/rust-port/server-bin.sh; a wrong NEO_SERVER_BIN fails, it never falls
+# back to Go) on 0.0.0.0:<free port> (TCP for the page, UDP for HTTP/3 + WebTransport) with a
 # fresh data directory, waits for /healthz, runs the suite, and tears the server
 # down whatever happens.
 #
@@ -39,8 +41,15 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 command -v node >/dev/null || die "node is not on PATH"
 command -v curl >/dev/null || die "curl is not on PATH"
-binary="$root/server/bin/mumble-neo"
-[ -x "$binary" ] || { echo "SKIP: $binary does not exist; run: make server"; exit 2; }
+. "$root/scripts/lib/neo-server-bin.sh"
+neo_resolve_server_bin
+case $? in
+	0) ;;
+	2) echo "SKIP: the server binary does not exist; run: make server"; exit 2 ;;
+	*) exit 1 ;;
+esac
+binary="$NEO_SERVER_BIN"
+neo_announce_server
 [ -d "$root/web/node_modules/playwright" ] ||
 	{ echo "SKIP: web/node_modules is not installed; run: cd web && npm install"; exit 2; }
 

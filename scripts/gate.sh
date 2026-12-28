@@ -229,6 +229,20 @@ if [ "$GATE_BUILD" != 0 ]; then
 	say "build done in $(mmss "$(elapsed "$b0")")"
 fi
 
+# --- which server binary ----------------------------------------------------------------
+# Decided once, here, through the one resolver every harness uses, and exported
+# as NEO_SERVER_BIN so every suite below starts exactly this file. A wrong
+# NEO_SERVER_BIN fails the whole gate now, before any suite runs; nothing falls
+# back to the Go binary. The suites that run the Go server in-process
+# (integration) fail on their own when it names another binary.
+. "$root/scripts/lib/neo-server-bin.sh"
+neo_resolve_server_bin
+case $? in
+	0) say "server binary under test: $NEO_SERVER_BIN ($("$NEO_SERVER_BIN" -version 2>&1 | head -1))" ;;
+	2) say "no server binary at server/bin/mumble-neo (suites that start one will skip); build it with make server" ;;
+	*) exit 1 ;;
+esac
+
 # --- run --------------------------------------------------------------------------------
 # One runner per suite, in the background. The suite gets its own process
 # group so a timeout or Ctrl-C takes its whole tree down: the server, Vite,

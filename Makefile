@@ -352,7 +352,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 	else \
 		{ osascript -e 'set volume output muted true' -e 'set volume output volume 0' || true; } && \
 		$(MAKE) --no-print-directory macos && \
-		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		scripts/rust-port/ensure-server.sh && \
 		E2E_TARGET=../../macos/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 			$(if $(MACOS_E2E_PORT),E2E_PORT=$(MACOS_E2E_PORT)) ./web/integration/run.sh; \
 	fi
@@ -493,7 +493,7 @@ ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.a
 ios-e2e: ios ## Native iOS app: the end-to-end suite on two simulators (IOS_SIM, IOS_SIM-2; builds the app, and the server if missing)
 	@a="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && b="$$(IOS_SIM='$(IOS_SIM)-2' ios/scripts/sim.sh --boot)" && \
 		xcrun simctl install "$$a" "$(IOS_APP)" && xcrun simctl install "$$b" "$(IOS_APP)" && \
-		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		scripts/rust-port/ensure-server.sh && \
 		IOS_SIM_IDS="$$a,$$b" E2E_TARGET=../../ios/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 			$(if $(IOS_E2E_PORT),E2E_PORT=$(IOS_E2E_PORT)) ./web/integration/run.sh
 
@@ -737,7 +737,7 @@ android-test: ## Android JVM tests (session, media, UI, identity, trust, updater
 
 android-e2e: ## Native Android and Chromium on two dedicated, booted emulators (ANDROID_SERIALS)
 	@test -n "$(ANDROID_SERIALS)" || { echo "Set ANDROID_SERIALS to two dedicated emulator serials separated by a comma"; exit 2; }
-	@test -x server/bin/mumble-neo || $(MAKE) server
+	@scripts/rust-port/ensure-server.sh
 	$(ANDROID_GRADLE) assembleDebug
 	@ANDROID_SERIALS="$(ANDROID_SERIALS)" node android/test/install.mjs android/app/build/outputs/apk/debug/app-debug.apk
 	ANDROID_SERIALS="$(ANDROID_SERIALS)" E2E_TARGET=../../android/test/e2e-voice.mjs E2E_HOST=127.0.0.1 \

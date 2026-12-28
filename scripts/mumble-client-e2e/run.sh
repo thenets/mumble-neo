@@ -14,7 +14,7 @@
 #   MUMBLE_E2E_SOAK       main phase length per scenario, default 2m
 #   MUMBLE_E2E_FALLBACK   settle time after UDP is blocked/unblocked, default 30s
 #   MUMBLE_E2E_KEEP       1: keep the work directory even when everything passed
-#   MUMBLE_NEO_BIN        default server/bin/mumble-neo (built by make server)
+#   NEO_SERVER_BIN        the neo server binary, default server/bin/mumble-neo (make server)
 #   MUMBLE_SERVER_BIN     murmur binary, default mumble-server (or murmurd)
 #   MUMBLE_CLIENT_BIN     default mumble
 #
@@ -29,7 +29,7 @@ server_kind="${MUMBLE_E2E_SERVER:-neo}"
 scenarios="${MUMBLE_E2E_SCENARIOS:-udp,udp-blocked,udp-lost}"
 soak="${MUMBLE_E2E_SOAK:-2m}"
 fallback="${MUMBLE_E2E_FALLBACK:-30s}"
-neo_bin="${MUMBLE_NEO_BIN:-$root/server/bin/mumble-neo}"
+neo_bin=""   # set from NEO_SERVER_BIN (scripts/rust-port/server-bin.sh) when the server is neo
 client_bin="${MUMBLE_CLIENT_BIN:-mumble}"
 client_name="mumble-e2e"
 
@@ -65,7 +65,11 @@ murmur)
 	[ -n "$murmur_bin" ] && [ -x "$murmur_bin" ] || skip "no murmur (sudo apt-get install -y mumble-server)"
 	;;
 neo)
-	[ -x "$neo_bin" ] || skip "$neo_bin does not exist; run: make server"
+	. "$root/scripts/lib/neo-server-bin.sh"
+	rc=0; neo_resolve_server_bin || rc=$?
+	case "$rc" in 0) ;; 2) skip "the server binary does not exist; run: make server" ;; *) exit 1 ;; esac
+	neo_bin="$NEO_SERVER_BIN"
+	neo_announce_server
 	"$neo_bin" -h 2>&1 | grep -q -- -mumble-classic-listen ||
 		skip "$neo_bin has no -mumble-classic-listen flag (built before the classic gateway); run: make server"
 	;;

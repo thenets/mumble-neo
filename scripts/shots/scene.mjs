@@ -47,7 +47,18 @@ function flag(name, fallback) {
 
 const port = Number(flag('port', process.env.SHOTS_PORT ?? 18473))
 const viewer = flag('viewer', process.env.SHOTS_VIEWER ?? 'Sam')
-const serverBin = resolve(flag('server-bin', join(ROOT, 'server/bin/mumble-neo')))
+// One path: NEO_SERVER_BIN, or --server-bin (the same thing; naming two different files is an error).
+const envBin = process.env.NEO_SERVER_BIN ? resolve(process.env.NEO_SERVER_BIN) : ''
+const flagBin = flag('server-bin', '') ? resolve(flag('server-bin', '')) : ''
+if (envBin && flagBin && envBin !== flagBin) {
+  console.error(`NEO_SERVER_BIN=${envBin} and --server-bin ${flagBin} name different binaries; set one`)
+  process.exit(1)
+}
+const serverBin = envBin || flagBin || join(ROOT, 'server/bin/mumble-neo')
+if (!existsSync(serverBin)) {
+  console.error(`the server binary ${serverBin} does not exist (NEO_SERVER_BIN, --server-bin or make server)`)
+  process.exit(1)
+}
 const keptDataDir = flag('data-dir', process.env.SHOTS_DATA_DIR ?? '')
 const controlPort = port + 1
 

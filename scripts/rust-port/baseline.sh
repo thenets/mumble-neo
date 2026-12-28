@@ -2,7 +2,7 @@
 # Startup time, CPU and memory of a server binary in the voice scenario of
 # docs/rust-port/baseline.md, RUNS times (default 3), one line per run:
 #
-#   SERVER_BIN=server/bin/mumble-neo scripts/rust-port/baseline.sh
+#   NEO_SERVER_BIN=server/bin/mumble-neo scripts/rust-port/baseline.sh
 #
 # Each run: a fresh data dir and port; startup = process start to the first 200
 # from GET /healthz; then the idle process is sampled, then server/test/voicebench
@@ -15,7 +15,7 @@
 #   peak_rss_mb       highest resident set sampled (every 250 ms) in the scenario
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-bin="${SERVER_BIN:-$root/server/bin/mumble-neo}"
+bin="$("$root/scripts/rust-port/server-bin.sh")" || exit 1
 runs="${RUNS:-3}"
 talkers="${TALKERS:-4}"; listeners="${LISTENERS:-4}"; duration="${DURATION:-30s}"
 work="$(mktemp -d)"
