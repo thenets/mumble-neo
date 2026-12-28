@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use neo_server::{assets, certs, cli, meta, origin, quic, relay, server, store, web};
+use neo_server::{assets, certs, cli, config, meta, origin, quic, relay, server, session, store, web};
 
 /// What the HTTP handler needs from the command line and the store: the name
 /// and user limit in effect (an admin's stored setting wins over the flag, as
@@ -44,28 +44,20 @@ fn cert_hosts(a: &cli::Args) -> Vec<String> {
     hosts
 }
 
-/// Sessions are not served yet (the session layer is not ported): a client
-/// that gets this far is told so with close code 4, which clients treat as
-/// final (docs/protocol.md §7), rather than being left waiting.
-fn unserved_session(s: std::sync::Arc<quic::Session>) -> quic::HandlerFuture {
-    Box::pin(async move {
-        s.close_with_error(
-            neo_wire::CLOSE_UNIMPLEMENTED,
-            "this server cannot serve sessions yet",
-        );
-        s.closed().await;
-    })
-}
-
-/// The same placeholder for a relay session.
-fn unserved_relay_session(s: std::sync::Arc<relay::Session>) -> quic::HandlerFuture {
-    Box::pin(async move {
-        s.close_with_error(
-            neo_wire::CLOSE_UNIMPLEMENTED,
-            "this server cannot serve sessions yet",
-        );
-        s.closed().await;
-    })
+/// The configuration the session layer reads: Go's defaults, then the flags
+/// (`-server-name`, `-max-users`, `-server-password` and the rest of
+/// `config::FLAGS`), then checked as Go's `Validate` and `CheckSettings` do.
+fn session_config(a: &cli::Args) -> Result<config::Config, String> {
+    let mut cfg = config::Config::default();
+    cfg.server_name = a.server_name.clone();
+    cfg.max_users = a.max_users;
+    cfg.server_password = a.server_password.clone();
+    for (name, value) in &a.session {
+        cfg.set_flag(name, value)?;
+    }
+    cfg.validate()?;
+    cfg.check_settings()?;
+    Ok(cfg)
 }
 
 fn main() -> ExitCode {
@@ -111,6 +103,26 @@ fn main() -> ExitCode {
         }
     };
     let store = std::sync::Arc::new(store);
+    let log: std::sync::Arc<dyn Fn(&str) + Send + Sync> =
+        std::sync::Arc::new(|line| eprintln!("mumble-neo: {line}"));
+    // Channels, ACLs and bans are loaded from the store, and the admin
+    // bootstrap token is armed, before anything listens.
+    let cfg = match session_config(&a) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut sopts = session::Options::new(cfg, store.clone(), meta::VERSION);
+    sopts.log = log.clone();
+    let sessions = match session::Manager::start(sopts) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let assets = if a.web_dir.is_empty() {
         assets::Assets::Embedded
     } else {
@@ -136,6 +148,8 @@ fn main() -> ExitCode {
     let c = certs.clone();
     opts.certs = Some(Box::new(move || (c.hashes(), Some(c.not_after()))));
     opts.relay = true;
+    let m = sessions.clone();
+    opts.sessions = Some(Box::new(move || m.sessions()));
     let handler = std::sync::Arc::new(web::Handler::new(opts));
     if !handler.ui_build().is_empty() {
         eprintln!("mumble-neo: web client ui_build={}", handler.ui_build());
@@ -163,12 +177,10 @@ fn main() -> ExitCode {
         quic::DEFAULT_CONNECT_BURST,
         quic::DEFAULT_MAX_UNAUTH,
     ));
-    let log: std::sync::Arc<dyn Fn(&str) + Send + Sync> =
-        std::sync::Arc::new(|line| eprintln!("mumble-neo: {line}"));
-    let mut qopts = quic::Options::new(udp, certs, std::sync::Arc::new(unserved_session));
+    let mut qopts = quic::Options::new(udp, certs, sessions.quic_handler());
     qopts.admission = Some(admission.clone());
     qopts.log = log.clone();
-    let mut ropts = relay::Options::new(admission, std::sync::Arc::new(unserved_relay_session));
+    let mut ropts = relay::Options::new(admission, sessions.relay_handler());
     ropts.log = log;
     // Validated by cli::parse already.
     ropts.trusted_proxies = relay::parse_trusted_proxies(&a.trusted_proxies).unwrap_or_default();
@@ -194,6 +206,7 @@ fn main() -> ExitCode {
         eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
     }
     let result = server::serve_with(listener, handler, Some(relay));
+    sessions.shutdown();
     quic.shutdown();
     if let Err(e) = store.close() {
         eprintln!("mumble-neo: close store: {e}");

@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use neo_server::server;
-use neo_transport::{DialMode, DialOptions, Error, Transport, dial};
+use neo_transport::{CONTROL_STREAM, DialMode, DialOptions, Error, Transport, dial, write_message};
 
 struct Bin {
     child: Child,
@@ -113,10 +113,24 @@ fn info_advertises_the_relay_and_a_client_reaches_the_server_over_it() {
         .await
         .expect("relay session");
         assert_eq!(d.session.transport(), Transport::Relay);
-        // The session layer is not ported: the placeholder closes with code 4.
+        // The session layer is attached: a Hello of protocol 1 is rejected with
+        // WRONG_VERSION, close code 101.
+        let (mut send, _recv) = d.session.open_bi(CONTROL_STREAM).await.unwrap();
+        let m = neo_proto::neo::v1::ClientMessage {
+            req: 0,
+            msg: Some(neo_proto::neo::v1::client_message::Msg::Hello(
+                neo_proto::neo::v1::Hello {
+                    proto_major: 1,
+                    ..Default::default()
+                },
+            )),
+        };
+        write_message(&mut send, &prost::Message::encode_to_vec(&m))
+            .await
+            .unwrap();
         let e = tokio::time::timeout(Duration::from_secs(3), d.session.closed()).await.unwrap();
         assert!(
-            matches!(e, Error::Closed { code: 4, ref reason } if reason == "this server cannot serve sessions yet"),
+            matches!(e, Error::Closed { code: 101, ref reason } if reason == "protocol 1 is not supported (server speaks 2)"),
             "{e:?}"
         );
     });

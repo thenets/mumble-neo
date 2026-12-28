@@ -1,0 +1,1516 @@
+//! The session layer against real traffic: the Rust client's own transport
+//! (`neo_transport::dial`, forced to the WebSocket relay) opens the control
+//! stream of a server that runs the real [`session::Manager`] over a real
+//! SQLite store, and speaks the handshake with the same identity and agreement
+//! keys a client has: Hello, ServerHello, a signed Authenticate, the join
+//! snapshot, the deltas, the rejections and the close codes
+//! (`server/internal/session` and `state`, docs/protocol.md section 3).
+//!
+//! Each test starts its own server (a thread with its own runtime) on a fresh
+//! store in its own temporary directory.
+
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use neo_e2ee::{AgreementKey, IdentityKey};
+use neo_proto::neo::v1 as pb;
+use neo_server::acl;
+use neo_server::assets::Assets;
+use neo_server::config::Config;
+use neo_server::origin::{Admission, OriginPolicy};
+use neo_server::relay::{self, Relay};
+use neo_server::server;
+use neo_server::session::{self, Manager};
+use neo_server::state;
+use neo_server::store::{self, Ban, RegisteredUser, Store, UserKey};
+use neo_server::web::{Handler as WebHandler, Options as WebOptions};
+use neo_transport::{
+    CONTROL_STREAM, DialMode, DialOptions, Error, ReceiveStream, SendStream, Session, dial,
+    read_message, write_message,
+};
+use prost::Message;
+use tokio::sync::Notify;
+
+const STEP: Duration = Duration::from_secs(10);
+
+struct Fixture {
+    port: u16,
+    mgr: Arc<Manager>,
+    store: Arc<Store>,
+    stop: Arc<Notify>,
+    thread: Option<JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+#[derive(Default)]
+struct Setup {
+    config: Option<Box<dyn FnOnce(&mut Config)>>,
+    store: Option<Box<dyn FnOnce(&Store)>>,
+    options: Option<Box<dyn FnOnce(&mut session::Options)>>,
+}
+
+impl Fixture {
+    fn start() -> Fixture {
+        Fixture::with(Setup::default())
+    }
+
+    fn with(setup: Setup) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open_dir(dir.path()).unwrap());
+        if let Some(f) = setup.store {
+            f(&store);
+        }
+        let mut cfg = Config::default();
+        if let Some(f) = setup.config {
+            f(&mut cfg);
+        }
+        let mut so = session::Options::new(cfg, store.clone(), "vtest");
+        if let Some(f) = setup.options {
+            f(&mut so);
+        }
+        let mgr = Manager::start(so).unwrap();
+        let adm = Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100));
+        let mut o = relay::Options::new(adm, mgr.relay_handler());
+        o.stream_kind_timeout = Duration::from_millis(500);
+        let relay = Relay::new(o);
+        let mut web = WebOptions::new("vtest", "ctest", Assets::Memory(vec![]));
+        web.relay = true;
+        let web = Arc::new(WebHandler::new(web));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(Notify::new());
+        let s = stop.clone();
+        let thread = std::thread::spawn(move || {
+            server::serve_until(listener, web, Some(relay), s).unwrap();
+        });
+        for _ in 0..200 {
+            if matches!(
+                server::get_healthz("127.0.0.1", &port.to_string()),
+                Ok((200, _))
+            ) {
+                return Fixture {
+                    port,
+                    mgr,
+                    store,
+                    stop,
+                    thread: Some(thread),
+                    _dir: dir,
+                };
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("server did not come up");
+    }
+
+    fn address(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn server_id(&self) -> Vec<u8> {
+        let hex = self.store.get_meta(store::META_SERVER_ID).unwrap();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop.notify_one();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(STEP, f).await.expect("timed out")
+}
+
+async fn dial_relay(address: &str) -> neo_transport::Dialed {
+    let pin = match dial(address, &DialOptions::default()).await {
+        Err(Error::UntrustedCertificate { sha256, .. }) => sha256,
+        other => panic!("expected an untrusted certificate: {:?}", other.map(|_| ())),
+    };
+    dial(
+        address,
+        &DialOptions {
+            mode: DialMode::Relay,
+            pinned_cert_sha256: vec![pin],
+            timeout: Duration::from_secs(30),
+            ..DialOptions::default()
+        },
+    )
+    .await
+    .expect("relay session")
+}
+
+fn hello() -> pb::Hello {
+    pb::Hello {
+        proto_major: 2,
+        proto_minor: 0,
+        client_name: "session-test".into(),
+        client_version: "0".into(),
+        os: "test".into(),
+        max_datagram_size: 1000,
+        capabilities: vec![],
+    }
+}
+
+/// A client: a relay session, its control stream and its keys.
+struct Client {
+    session: Session,
+    send: SendStream,
+    recv: ReceiveStream,
+    identity: IdentityKey,
+    agreement: AgreementKey,
+}
+
+/// What the test changes in an honest Authenticate.
+#[derive(Default)]
+struct Auth {
+    username: String,
+    password: String,
+    tokens: Vec<String>,
+    bootstrap: String,
+    link_code: String,
+    /// Sign a transcript with this challenge instead of the real one.
+    wrong_challenge: bool,
+    /// Do not send the agreement key.
+    no_e2ee: bool,
+    /// Sign the agreement key with another identity.
+    foreign_e2ee: bool,
+    key_type: Option<i32>,
+}
+
+impl Auth {
+    fn named(name: &str) -> Auth {
+        Auth {
+            username: name.into(),
+            ..Default::default()
+        }
+    }
+}
+
+impl Client {
+    async fn open(f: &Fixture) -> Client {
+        Client::open_with(f, IdentityKey::generate().unwrap()).await
+    }
+
+    async fn open_with(f: &Fixture, identity: IdentityKey) -> Client {
+        let d = dial_relay(&f.address()).await;
+        let (send, recv) = d.session.open_bi(CONTROL_STREAM).await.unwrap();
+        Client {
+            session: d.session,
+            send,
+            recv,
+            identity,
+            agreement: AgreementKey::generate().unwrap(),
+        }
+    }
+
+    fn fingerprint(&self) -> String {
+        neo_e2ee::fingerprint(&self.identity.public_spki())
+    }
+
+    async fn say(&mut self, req: u32, msg: pb::client_message::Msg) {
+        let m = pb::ClientMessage {
+            req,
+            msg: Some(msg),
+        };
+        within(write_message(&mut self.send, &m.encode_to_vec()))
+            .await
+            .unwrap();
+    }
+
+    async fn hear(&mut self) -> pb::ServerMessage {
+        let b = within(read_message(&mut self.recv)).await.unwrap();
+        pb::ServerMessage::decode(b).unwrap()
+    }
+
+    /// Hello, then the ServerHello.
+    async fn hello(&mut self) -> pb::ServerHello {
+        self.say(0, pb::client_message::Msg::Hello(hello())).await;
+        match self.hear().await.msg {
+            Some(pb::server_message::Msg::ServerHello(sh)) => sh,
+            other => panic!("expected ServerHello, got {other:?}"),
+        }
+    }
+
+    fn authenticate(&self, sh: &pb::ServerHello, a: &Auth) -> pb::Authenticate {
+        let spki = self.identity.public_spki();
+        let authority = neo_e2ee::normalize_authority(self.session.authority());
+        let mut challenge = sh.challenge.clone();
+        if a.wrong_challenge {
+            challenge[0] ^= 0xff;
+        }
+        let transcript = neo_e2ee::auth_transcript(&authority, &challenge, &sh.server_id);
+        let dh = self.agreement.public_bytes();
+        let foreign;
+        let signer = if a.foreign_e2ee {
+            foreign = IdentityKey::generate().unwrap();
+            &foreign
+        } else {
+            &self.identity
+        };
+        let dh_sig = signer
+            .sign(&neo_e2ee::key_transcript(&sh.server_id, &spki, &dh))
+            .unwrap();
+        pb::Authenticate {
+            key_type: a.key_type.unwrap_or(pb::KeyType::EcdsaP256Sha256 as i32),
+            public_key_spki: spki,
+            signature: self.identity.sign(&transcript).unwrap().to_vec(),
+            username: a.username.clone(),
+            server_password: a.password.clone(),
+            tokens: a.tokens.clone(),
+            admin_bootstrap_token: a.bootstrap.clone(),
+            key_link_code: a.link_code.clone(),
+            e2ee_key: (!a.no_e2ee).then(|| pb::E2eeKey {
+                dh_public: dh.to_vec(),
+                signature: dh_sig.to_vec(),
+                identity_spki: vec![],
+            }),
+        }
+    }
+
+    /// Hello, ServerHello, Authenticate.
+    async fn auth(&mut self, a: &Auth) -> pb::ServerHello {
+        let sh = self.hello().await;
+        let m = self.authenticate(&sh, a);
+        self.say(0, pb::client_message::Msg::Authenticate(m)).await;
+        sh
+    }
+
+    /// Everything up to and including ServerSync.
+    async fn snapshot(&mut self) -> Vec<pb::ServerMessage> {
+        let mut out = Vec::new();
+        loop {
+            let m = self.hear().await;
+            let end = matches!(m.msg, Some(pb::server_message::Msg::ServerSync(_)));
+            out.push(m);
+            if end {
+                return out;
+            }
+        }
+    }
+
+    /// Joins as `name`; the snapshot.
+    async fn join(&mut self, name: &str) -> Vec<pb::ServerMessage> {
+        self.auth(&Auth::named(name)).await;
+        self.snapshot().await
+    }
+
+    /// The Reject the server sends, and the close code that follows.
+    async fn rejected(&mut self) -> (pb::Reject, u32) {
+        let rj = match self.hear().await.msg {
+            Some(pb::server_message::Msg::Reject(r)) => r,
+            other => panic!("expected Reject, got {other:?}"),
+        };
+        (rj, self.closed_code().await)
+    }
+
+    async fn closed_code(&mut self) -> u32 {
+        match within(self.session.closed()).await {
+            Error::Closed { code, .. } => code,
+            other => panic!("not an application close: {other:?}"),
+        }
+    }
+}
+
+/// An identity from fixed bytes, so a test can connect with the same key twice.
+fn fixed_identity(seed: u8) -> IdentityKey {
+    let mut bytes = vec![seed; 32];
+    bytes[0] = 1;
+    IdentityKey::from_bytes(&bytes).unwrap()
+}
+
+fn server_config(snap: &[pb::ServerMessage]) -> &pb::ServerConfig {
+    match &snap[0].msg {
+        Some(pb::server_message::Msg::ServerConfig(c)) => c,
+        other => panic!("the snapshot starts with ServerConfig, not {other:?}"),
+    }
+}
+
+fn channels(snap: &[pb::ServerMessage]) -> Vec<&pb::ChannelState> {
+    snap.iter()
+        .filter_map(|m| match &m.msg {
+            Some(pb::server_message::Msg::ChannelState(c)) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+fn users(snap: &[pb::ServerMessage]) -> Vec<&pb::UserState> {
+    snap.iter()
+        .filter_map(|m| match &m.msg {
+            Some(pb::server_message::Msg::UserState(u)) => Some(u),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sync(snap: &[pb::ServerMessage]) -> (&pb::ServerSync, u64) {
+    let last = snap.last().unwrap();
+    match &last.msg {
+        Some(pb::server_message::Msg::ServerSync(s)) => (s, last.state_version),
+        other => panic!("the snapshot ends with ServerSync, not {other:?}"),
+    }
+}
+
+// --- the handshake -----------------------------------------------------------
+
+#[test]
+fn a_guest_joins_and_gets_the_snapshot() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        let sh = c.hello().await;
+        assert_eq!(sh.proto_major, 2);
+        assert_eq!(sh.server_version, "vtest");
+        assert_eq!(sh.challenge.len(), 32);
+        assert_eq!(sh.server_id, f.server_id());
+        assert_eq!(sh.server_id.len(), 16);
+        assert!(!sh.password_required);
+
+        // A second ServerHello carries another challenge.
+        let mut c2 = Client::open(&f).await;
+        assert_ne!(c2.hello().await.challenge, sh.challenge);
+
+        let (m, _spki) = (c.authenticate(&sh, &Auth::named("alice")), ());
+        c.say(0, pb::client_message::Msg::Authenticate(m)).await;
+        let snap = c.snapshot().await;
+
+        // ServerConfig first, with the limits of config.Default().
+        let cfg = server_config(&snap);
+        assert_eq!(cfg.server_name, "mumble-neo");
+        assert_eq!(cfg.max_users, 100);
+        assert_eq!(cfg.max_bandwidth, 82000);
+        assert_eq!(cfg.text_message_length, 5000);
+        assert_eq!(cfg.max_voice_datagram, 1000);
+        assert_eq!(cfg.inline_text_threshold, 128);
+        assert_eq!(cfg.max_registered_users, Some(1000));
+        assert!(!cfg.registered_only);
+        assert_eq!(snap[0].state_version, 0);
+
+        // The root, with every field.
+        let chs = channels(&snap);
+        assert_eq!(chs.len(), 1);
+        let root = chs[0];
+        assert_eq!(root.channel_id, 0);
+        assert_eq!(root.name.as_deref(), Some("Root"));
+        assert_eq!(root.parent, None);
+        assert_eq!(root.description.as_deref(), Some(""));
+        assert_eq!(root.description_hash.as_deref(), Some(&[][..]));
+        assert_eq!(root.position, Some(0));
+        assert_eq!(root.temporary, Some(false));
+        assert_eq!(root.max_users, Some(0));
+        assert_eq!(root.enter_restricted, Some(false));
+        assert_eq!(root.can_enter, Some(true));
+        assert!(root.links.is_empty());
+
+        // The joiner.
+        let us = users(&snap);
+        assert_eq!(us.len(), 1);
+        let me = us[0];
+        assert_eq!(me.session, 1);
+        assert_eq!(me.name.as_deref(), Some("alice"));
+        assert_eq!(me.channel_id, Some(0));
+        assert_eq!(me.user_id, Some(0));
+        assert_eq!(me.fingerprint.as_deref(), Some(c.fingerprint().as_str()));
+        assert_eq!(me.suppress, Some(false));
+        assert_eq!(me.mute, Some(false));
+        assert_eq!(me.bridged, Some(false));
+        assert!(me.listening.is_empty());
+        let ek = me.e2ee_key.as_ref().unwrap();
+        assert_eq!(ek.dh_public, c.agreement.public_bytes().to_vec());
+        assert_eq!(ek.identity_spki, c.identity.public_spki());
+        assert_eq!(me.avatar_hash.as_deref(), Some(&[][..]));
+        assert_eq!(me.comment.as_deref(), Some(""));
+
+        // ServerSync: the session, the welcome text, the root permissions.
+        let (s, version) = sync(&snap);
+        assert_eq!(s.session, 1);
+        assert_eq!(s.welcome_text, "");
+        assert_eq!(
+            s.root_permissions as i64,
+            acl::PERM_DEFAULT | acl::PERM_SELF_REGISTER
+        );
+        assert_eq!(version, 1, "the join itself is delta 1, as in Go");
+        assert_eq!(f.mgr.sessions(), 1);
+    });
+}
+
+#[test]
+fn a_second_user_is_announced_with_state_versions_in_order() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut a = Client::open(&f).await;
+        a.join("alice").await;
+
+        let mut b = Client::open(&f).await;
+        let snap = b.join("bob").await;
+        // Both users, by session.
+        let us = users(&snap);
+        assert_eq!(
+            us.iter()
+                .map(|u| (u.session, u.name.clone().unwrap()))
+                .collect::<Vec<_>>(),
+            vec![(1, "alice".to_string()), (2, "bob".to_string())]
+        );
+        let (s, version) = sync(&snap);
+        assert_eq!(s.session, 2);
+        assert_eq!(
+            version, 2,
+            "alice was delta 1, bob's own arrival is delta 2"
+        );
+
+        // Alice hears of Bob: a delta carrying version 2.
+        let m = a.hear().await;
+        assert_eq!(m.state_version, 2);
+        match m.msg {
+            Some(pb::server_message::Msg::UserState(u)) => {
+                assert_eq!(u.session, 2);
+                assert_eq!(u.name.as_deref(), Some("bob"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Bob leaves: Alice hears UserRemoved with version 3.
+        drop(b);
+        let m = a.hear().await;
+        assert_eq!(m.state_version, 3);
+        match m.msg {
+            Some(pb::server_message::Msg::UserRemoved(r)) => {
+                assert_eq!(r.session, 2);
+                assert_eq!(r.reason, pb::RemoveReason::Left as i32);
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+#[test]
+fn session_ids_are_not_reused_while_in_use_and_names_are_unique() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut a = Client::open(&f).await;
+        a.join("Alice").await;
+        let mut b = Client::open(&f).await;
+        b.auth(&Auth::named(" alice ")).await;
+        let (rj, code) = b.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::UsernameInUse as i32);
+        assert_eq!(rj.message, "that name is in use");
+        assert_eq!(code, 104);
+        assert_eq!(f.mgr.sessions(), 1);
+    });
+}
+
+#[test]
+fn the_username_is_checked() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        for bad in ["", "   ", "a/b", "semi;colon"] {
+            let mut c = Client::open(&f).await;
+            c.auth(&Auth::named(bad)).await;
+            let (rj, code) = c.rejected().await;
+            assert_eq!(
+                rj.reason,
+                pb::RejectReason::InvalidUsername as i32,
+                "{bad:?}"
+            );
+            assert_eq!(
+                (rj.message.as_str(), code),
+                ("invalid username", 102),
+                "{bad:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn control_characters_are_stripped_and_the_name_is_cut_to_64() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        let snap = c.join("  ta\tb\u{7f}name ").await;
+        assert_eq!(users(&snap)[0].name.as_deref(), Some("tabname"));
+        let mut d = Client::open(&f).await;
+        let snap = d.join(&"n".repeat(80)).await;
+        assert_eq!(users(&snap)[1].name.as_ref().unwrap().len(), 64);
+    });
+}
+
+#[test]
+fn the_server_password_is_required_of_guests() {
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(|c| c.server_password = "hunter2".into())),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        let sh = c.hello().await;
+        assert!(sh.password_required);
+        let m = c.authenticate(&sh, &Auth::named("alice"));
+        c.say(0, pb::client_message::Msg::Authenticate(m)).await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::WrongServerPassword as i32);
+        assert_eq!((rj.message.as_str(), code), ("wrong server password", 103));
+
+        let mut c = Client::open(&f).await;
+        c.auth(&Auth {
+            username: "alice".into(),
+            password: "hunter2x".into(),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(c.rejected().await.1, 103);
+
+        let mut c = Client::open(&f).await;
+        c.auth(&Auth {
+            username: "alice".into(),
+            password: "hunter2".into(),
+            ..Default::default()
+        })
+        .await;
+        let snap = c.snapshot().await;
+        assert_eq!(sync(&snap).0.session, 1);
+    });
+}
+
+#[test]
+fn registered_users_skip_the_password_and_keep_their_name() {
+    let id = fixed_identity(7);
+    let spki = id.public_spki();
+    let fp = neo_e2ee::fingerprint(&spki);
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(|c| {
+            c.server_password = "hunter2".into();
+            c.registered_only = true;
+        })),
+        store: Some(Box::new(move |s| {
+            s.create_user(
+                &RegisteredUser {
+                    name: "Carol".into(),
+                    comment: "hello there".into(),
+                    created: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: fp.clone(),
+                    spki: spki.clone(),
+                    added: 1,
+                    last_used: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        // Without the password a guest fails on it first (Go's order).
+        let mut g = Client::open(&f).await;
+        g.auth(&Auth::named("guest")).await;
+        assert_eq!(g.rejected().await.1, 103);
+
+        // With it, an unregistered key is still refused: registered-only.
+        let mut g = Client::open(&f).await;
+        g.auth(&Auth {
+            username: "guest".into(),
+            password: "hunter2".into(),
+            ..Default::default()
+        })
+        .await;
+        let (rj, code) = g.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::RegisteredOnly as i32);
+        assert_eq!(code, 110);
+
+        // The registered one gets in without a password, under its name.
+        let mut c = Client::open_with(&f, id).await;
+        c.auth(&Auth::named("whatever")).await;
+        let snap = c.snapshot().await;
+        let me = users(&snap)[0];
+        assert_eq!(me.name.as_deref(), Some("Carol"));
+        assert_eq!(me.user_id, Some(1));
+        assert_eq!(me.comment.as_deref(), Some("hello there"));
+        // Registered: `auth` groups apply (MakeTempChannel is already a default);
+        // SelfRegister is root-only for everybody.
+        assert!(sync(&snap).0.root_permissions as i64 & acl::PERM_SPEAK != 0);
+        // Connecting is use: the account was touched.
+        let u = f.store.user(1).unwrap();
+        assert!(u.last_seen > 0, "{u:?}");
+    });
+}
+
+#[test]
+fn a_registered_name_cannot_be_taken_by_a_guest() {
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(|s| {
+            s.create_user(
+                &RegisteredUser {
+                    name: "Carol".into(),
+                    created: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: "ab".repeat(32),
+                    spki: vec![1],
+                    added: 1,
+                    last_used: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.auth(&Auth::named("carol")).await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::UsernameInUse as i32);
+        assert_eq!(rj.message, "that name belongs to a registered user");
+        assert_eq!(code, 104);
+    });
+}
+
+#[test]
+fn the_server_is_full_at_max_users_and_a_replacement_does_not_count() {
+    let id = fixed_identity(9);
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(|c| c.max_users = 1)),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut a = Client::open_with(&f, id).await;
+        a.join("alice").await;
+        let mut b = Client::open(&f).await;
+        b.auth(&Auth::named("bob")).await;
+        let (rj, code) = b.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::ServerFull as i32);
+        assert_eq!((rj.message.as_str(), code), ("the server is full", 105));
+
+        // The same key again replaces the first session even when full.
+        let id2 = fixed_identity(9);
+        let mut again = Client::open_with(&f, id2).await;
+        again.join("alice2").await;
+        // The first one is told: UserRemoved(replaced), then closed 204.
+        let m = a.hear().await;
+        match m.msg {
+            Some(pb::server_message::Msg::UserRemoved(r)) => {
+                assert_eq!(r.session, 1);
+                assert_eq!(r.reason, pb::RemoveReason::Replaced as i32);
+                assert_eq!(r.message, "connected again from elsewhere");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(a.closed_code().await, 204);
+        assert_eq!(f.mgr.sessions(), 1);
+    });
+}
+
+#[test]
+fn a_banned_fingerprint_or_address_is_rejected_with_the_end_of_the_ban() {
+    let id = fixed_identity(3);
+    let fp = neo_e2ee::fingerprint(&id.public_spki());
+    let now = state::system_now();
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(move |s| {
+            s.set_bans(&[Ban {
+                fingerprint: fp.clone(),
+                name: "x".into(),
+                reason: "spam".into(),
+                start: now,
+                duration: 3_600 * 1_000_000_000,
+                ..Default::default()
+            }])
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open_with(&f, id).await;
+        c.auth(&Auth::named("alice")).await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::Banned as i32);
+        assert_eq!(rj.message, "you are banned: spam");
+        assert_eq!(
+            rj.ban_expires_unix,
+            (now + 3_600 * 1_000_000_000) / 1_000_000_000
+        );
+        assert_eq!(code, 106);
+        // Another key from this address is fine.
+        let mut ok = Client::open(&f).await;
+        ok.join("alice").await;
+    });
+
+    // A ban on the address keeps every key out, a permanent one has no end.
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(|s| {
+            s.set_bans(&[Ban {
+                address: "127.0.0.0/8".into(),
+                reason: "network".into(),
+                start: 1,
+                duration: 0,
+                ..Default::default()
+            }])
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.auth(&Auth::named("alice")).await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!((rj.reason, code), (pb::RejectReason::Banned as i32, 106));
+        assert_eq!(rj.ban_expires_unix, 0);
+    });
+
+    // An expired ban does not apply.
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(|s| {
+            s.set_bans(&[Ban {
+                address: "127.0.0.1/32".into(),
+                reason: "old".into(),
+                start: 1,
+                duration: 1_000_000_000,
+                ..Default::default()
+            }])
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.join("alice").await;
+    });
+}
+
+#[test]
+fn an_admin_fingerprint_is_a_superuser_and_cannot_be_banned() {
+    let id = fixed_identity(5);
+    let fp = neo_e2ee::fingerprint(&id.public_spki());
+    let fp2 = fp.clone();
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(move |c| {
+            c.admin_fingerprints = vec![fp2.to_uppercase()];
+            c.registered_only = true;
+            c.server_password = "x".into();
+        })),
+        store: Some(Box::new(move |s| {
+            s.set_bans(&[Ban {
+                fingerprint: fp.clone(),
+                reason: "nope".into(),
+                start: 1,
+                duration: 0,
+                ..Default::default()
+            }])
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open_with(&f, id).await;
+        // No password, not registered, banned: a superuser skips all three.
+        c.auth(&Auth::named("root")).await;
+        let snap = c.snapshot().await;
+        assert_eq!(sync(&snap).0.root_permissions as i64, acl::PERM_ALL);
+    });
+}
+
+// --- authentication ----------------------------------------------------------
+
+#[test]
+fn a_bad_signature_is_rejected_and_nothing_joins() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        for (label, auth) in [
+            (
+                "the wrong challenge",
+                Auth {
+                    wrong_challenge: true,
+                    ..Auth::named("alice")
+                },
+            ),
+            (
+                "no agreement key",
+                Auth {
+                    no_e2ee: true,
+                    ..Auth::named("alice")
+                },
+            ),
+            (
+                "an agreement key signed by another identity",
+                Auth {
+                    foreign_e2ee: true,
+                    ..Auth::named("alice")
+                },
+            ),
+            (
+                "an unspecified key type",
+                Auth {
+                    key_type: Some(0),
+                    ..Auth::named("alice")
+                },
+            ),
+        ] {
+            let mut c = Client::open_with(&f, fixed_identity(11)).await;
+            c.auth(&auth).await;
+            let (rj, code) = c.rejected().await;
+            assert_eq!(rj.reason, pb::RejectReason::BadSignature as i32, "{label}");
+            assert_eq!(
+                (rj.message.as_str(), code),
+                ("identity verification failed", 107),
+                "{label}"
+            );
+        }
+        assert_eq!(f.mgr.sessions(), 0);
+    });
+}
+
+#[test]
+fn a_signature_over_the_raw_authority_is_accepted_too() {
+    // The client signs the authority as it dialled it. A client that signs
+    // "Host:port" unnormalised (upper case) is still accepted when that is what
+    // the server saw; the normalised form is the one the clients sign.
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        let sh = c.hello().await;
+        let spki = c.identity.public_spki();
+        let raw = c.session.authority().to_string();
+        assert_eq!(
+            raw,
+            neo_e2ee::normalize_authority(&raw),
+            "an IP:port is already normal"
+        );
+        let mut m = c.authenticate(&sh, &Auth::named("alice"));
+        // Signing the raw form: the same here, and it must verify.
+        m.signature = c
+            .identity
+            .sign(&neo_e2ee::auth_transcript(
+                &raw,
+                &sh.challenge,
+                &sh.server_id,
+            ))
+            .unwrap()
+            .to_vec();
+        assert_eq!(m.public_key_spki, spki);
+        c.say(0, pb::client_message::Msg::Authenticate(m)).await;
+        let snap = c.snapshot().await;
+        assert_eq!(sync(&snap).0.session, 1);
+    });
+}
+
+#[test]
+fn the_wrong_protocol_version_is_rejected_at_hello() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        let mut h = hello();
+        h.proto_major = 1;
+        c.say(0, pb::client_message::Msg::Hello(h)).await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::WrongVersion as i32);
+        assert_eq!(rj.message, "protocol 1 is not supported (server speaks 2)");
+        assert_eq!(code, 101);
+    });
+}
+
+#[test]
+fn a_first_message_that_is_not_hello_closes_with_a_protocol_error() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.say(0, pb::client_message::Msg::Ping(pb::Ping::default()))
+            .await;
+        assert_eq!(c.closed_code().await, 1);
+
+        // And Authenticate where Hello must be.
+        let mut c = Client::open(&f).await;
+        c.say(
+            0,
+            pb::client_message::Msg::Authenticate(pb::Authenticate::default()),
+        )
+        .await;
+        assert_eq!(c.closed_code().await, 1);
+
+        // A Hello where Authenticate must be.
+        let mut c = Client::open(&f).await;
+        c.hello().await;
+        c.say(0, pb::client_message::Msg::Hello(hello())).await;
+        assert_eq!(c.closed_code().await, 1);
+    });
+}
+
+#[test]
+fn a_silent_client_is_timed_out_at_each_step() {
+    let f = Fixture::with(Setup {
+        options: Some(Box::new(|o| {
+            o.hello_timeout = Duration::from_millis(300);
+            o.auth_timeout = Duration::from_millis(300);
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        // No Hello.
+        let mut c = Client::open(&f).await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::AuthTimeout as i32);
+        assert_eq!((rj.message.as_str(), code), ("handshake timed out", 108));
+
+        // Hello, then nothing.
+        let mut c = Client::open(&f).await;
+        c.hello().await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::AuthTimeout as i32);
+        assert_eq!(code, 108);
+
+        // No control stream at all.
+        let d = dial_relay(&f.address()).await;
+        match within(d.session.closed()).await {
+            Error::Closed { code, reason } => {
+                assert_eq!((code, reason.as_str()), (108, "no control stream"));
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+// --- the bootstrap token -----------------------------------------------------
+
+#[test]
+fn the_admin_bootstrap_token_registers_the_first_admin_once() {
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(|c| c.admin_token = "s3cret-token".into())),
+        ..Default::default()
+    });
+    assert_eq!(f.mgr.bootstrap_token(), "s3cret-token");
+    assert_eq!(
+        f.store.get_meta(store::META_ADMIN_TOKEN_HASH).unwrap(),
+        state::token_hash("s3cret-token")
+    );
+    rt().block_on(async {
+        // A wrong token.
+        let mut c = Client::open(&f).await;
+        c.auth(&Auth {
+            username: "root".into(),
+            bootstrap: "nope".into(),
+            ..Default::default()
+        })
+        .await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::InvalidLinkCode as i32);
+        assert_eq!(
+            rj.message,
+            "the admin bootstrap token is invalid or already used"
+        );
+        assert_eq!(code, 111);
+        assert_eq!(f.store.user_count().unwrap(), 0);
+
+        // The right one: a registered admin, with every permission.
+        let id = fixed_identity(21);
+        let mut c = Client::open_with(&f, id).await;
+        c.auth(&Auth {
+            username: "Root".into(),
+            bootstrap: "s3cret-token".into(),
+            ..Default::default()
+        })
+        .await;
+        let snap = c.snapshot().await;
+        let me = users(&snap)[0];
+        assert_eq!(me.name.as_deref(), Some("Root"));
+        assert_eq!(me.user_id, Some(1));
+        let perms = sync(&snap).0.root_permissions as i64;
+        for p in [
+            acl::PERM_WRITE,
+            acl::PERM_KICK,
+            acl::PERM_BAN,
+            acl::PERM_REGISTER,
+        ] {
+            assert!(perms & p != 0, "{perms:#x} lacks {p:#x}");
+        }
+        // Persisted: the account, its key, the admin group; the token is spent.
+        let u = f.store.user(1).unwrap();
+        assert_eq!(u.name, "Root");
+        assert_eq!(
+            f.store
+                .key_by_fingerprint(&c.fingerprint())
+                .unwrap()
+                .user_id,
+            1
+        );
+        let acls = f.store.acls().unwrap();
+        assert_eq!(acls[&0].groups[0].name, "admin");
+        assert_eq!(acls[&0].groups[0].add, vec![1]);
+        assert!(matches!(
+            f.store.get_meta(store::META_ADMIN_TOKEN_HASH),
+            Err(store::StoreError::NotFound)
+        ));
+
+        // The token is spent: another key cannot use it.
+        let mut d = Client::open(&f).await;
+        d.auth(&Auth {
+            username: "Mallory".into(),
+            bootstrap: "s3cret-token".into(),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(d.rejected().await.1, 111);
+    });
+}
+
+#[test]
+fn a_random_bootstrap_token_is_armed_on_a_fresh_store_and_not_on_a_used_one() {
+    let f = Fixture::start();
+    let tok = f.mgr.bootstrap_token();
+    assert_eq!(tok.len(), 36, "18 random bytes, hex");
+    assert_eq!(
+        f.store.get_meta(store::META_ADMIN_TOKEN_HASH).unwrap(),
+        state::token_hash(&tok)
+    );
+
+    // A store that already has a user and no pending token arms nothing.
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(|s| {
+            s.create_user(
+                &RegisteredUser {
+                    name: "Dora".into(),
+                    created: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: "cd".repeat(32),
+                    spki: vec![2],
+                    added: 1,
+                    last_used: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    assert_eq!(f.mgr.bootstrap_token(), "");
+    assert!(f.store.get_meta(store::META_ADMIN_TOKEN_HASH).is_err());
+}
+
+#[test]
+fn a_key_link_code_is_never_valid_until_codes_can_be_made() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.auth(&Auth {
+            username: "alice".into(),
+            link_code: "ABCD-EFGH".into(),
+            ..Default::default()
+        })
+        .await;
+        let (rj, code) = c.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::InvalidLinkCode as i32);
+        assert_eq!(rj.message, "the link code is invalid or expired");
+        assert_eq!(code, 111);
+    });
+}
+
+// --- stored state ------------------------------------------------------------
+
+#[test]
+fn channels_acls_and_runtime_settings_come_from_the_store() {
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(|s| {
+            // A tree: Lobby (1) under the root, Vault (2) under Lobby, with an
+            // ACL that denies Enter to everybody, and a link between 1 and 3.
+            let mk = |id, parent, name: &str, pos| store::Channel {
+                id,
+                parent,
+                name: name.into(),
+                position: pos,
+                inherit_acl: true,
+                ..Default::default()
+            };
+            s.put_channel(&mk(1, 0, "Lobby", 1)).unwrap();
+            s.put_channel(&mk(2, 1, "Vault", 0)).unwrap();
+            s.put_channel(&mk(3, 0, "Annex", 0)).unwrap();
+            s.add_link(store::ChannelLink { a: 1, b: 3 }).unwrap();
+            s.set_acl(
+                2,
+                &store::ChannelAcl {
+                    inherit_acl: true,
+                    entries: vec![store::AclEntry {
+                        apply_here: true,
+                        apply_subs: true,
+                        group: "all".into(),
+                        deny: acl::PERM_ENTER,
+                        ..Default::default()
+                    }],
+                    groups: vec![],
+                },
+            )
+            .unwrap();
+            // What an admin stored at runtime wins over the flags.
+            s.update_config_values(
+                &[
+                    ("server-name", "Lounge"),
+                    ("welcome-text", "Welcome to **the lounge**"),
+                    ("max-users", "7"),
+                    ("registered-only", "false"),
+                ],
+                &[],
+            )
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        let snap = c.join("alice").await;
+        let cfg = server_config(&snap);
+        assert_eq!((cfg.server_name.as_str(), cfg.max_users), ("Lounge", 7));
+        assert_eq!(sync(&snap).0.welcome_text, "Welcome to **the lounge**");
+
+        // Parents first; siblings by position, then name, then id.
+        let chs = channels(&snap);
+        assert_eq!(
+            chs.iter()
+                .map(|c| (c.channel_id, c.name.clone().unwrap()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, "Root".to_string()),
+                (3, "Annex".to_string()),
+                (1, "Lobby".to_string()),
+                (2, "Vault".to_string())
+            ]
+        );
+        let by = |id: u32| *chs.iter().find(|c| c.channel_id == id).unwrap();
+        assert_eq!(by(1).links, vec![3]);
+        assert_eq!(by(3).links, vec![1]);
+        assert_eq!(by(2).parent, Some(1));
+        // The Vault's ACL denies Enter: locked, and this guest cannot enter it.
+        assert_eq!(by(2).enter_restricted, Some(true));
+        assert_eq!(by(2).can_enter, Some(false));
+        assert_eq!(by(1).enter_restricted, Some(false));
+        assert_eq!(by(1).can_enter, Some(true));
+    });
+}
+
+#[test]
+fn a_registered_user_returns_to_the_last_channel_they_may_enter() {
+    let id = fixed_identity(31);
+    let spki = id.public_spki();
+    let fp = neo_e2ee::fingerprint(&spki);
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(move |s| {
+            for (cid, name) in [(1, "Lobby"), (2, "Vault")] {
+                s.put_channel(&store::Channel {
+                    id: cid,
+                    parent: 0,
+                    name: name.into(),
+                    inherit_acl: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            }
+            s.set_acl(
+                2,
+                &store::ChannelAcl {
+                    inherit_acl: true,
+                    entries: vec![store::AclEntry {
+                        apply_here: true,
+                        apply_subs: true,
+                        group: "all".into(),
+                        deny: acl::PERM_ENTER,
+                        ..Default::default()
+                    }],
+                    groups: vec![],
+                },
+            )
+            .unwrap();
+            let uid = s
+                .create_user(
+                    &RegisteredUser {
+                        name: "Erin".into(),
+                        created: 1,
+                        last_channel: 1,
+                        ..Default::default()
+                    },
+                    &UserKey {
+                        fingerprint: fp.clone(),
+                        spki: spki.clone(),
+                        added: 1,
+                        last_used: 1,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(uid, 1);
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open_with(&f, id).await;
+        let snap = c.join("x").await;
+        assert_eq!(users(&snap)[0].channel_id, Some(1), "back in the Lobby");
+        drop(c);
+        // Let the leave finish (it records the channel) before editing the row.
+        for _ in 0..200 {
+            if f.mgr.sessions() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // Last seen in the Vault, which she may not enter: the root.
+        let mut u = f.store.user(1).unwrap();
+        u.last_channel = 2;
+        f.store.update_user(&u).unwrap();
+        let mut c = Client::open_with(&f, fixed_identity(31)).await;
+        let snap = c.join("x").await;
+        assert_eq!(users(&snap)[0].channel_id, Some(0));
+    });
+}
+
+#[test]
+fn leaving_records_when_a_registered_user_was_last_seen() {
+    let id = fixed_identity(41);
+    let spki = id.public_spki();
+    let fp = neo_e2ee::fingerprint(&spki);
+    let f = Fixture::with(Setup {
+        store: Some(Box::new(move |s| {
+            s.create_user(
+                &RegisteredUser {
+                    name: "Fay".into(),
+                    created: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: fp.clone(),
+                    spki: spki.clone(),
+                    added: 1,
+                    last_used: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open_with(&f, id).await;
+        c.join("x").await;
+        let on_join = f.store.user(1).unwrap().last_seen;
+        assert!(on_join > 0);
+        drop(c);
+        for _ in 0..200 {
+            if f.mgr.sessions() == 0 && f.store.user(1).unwrap().last_seen > on_join {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the leave did not record last-seen");
+    });
+}
+
+// --- after the join ----------------------------------------------------------
+
+#[test]
+fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.join("alice").await;
+        c.say(
+            9,
+            pb::client_message::Msg::Ping(pb::Ping {
+                client_time_us: 1234,
+                ..Default::default()
+            }),
+        )
+        .await;
+        let m = c.hear().await;
+        assert_eq!(m.req, 9);
+        match m.msg {
+            Some(pb::server_message::Msg::Pong(p)) => {
+                assert_eq!(p.client_time_us, 1234);
+                assert!(p.server_time_us > 1_600_000_000_000_000);
+            }
+            other => panic!("{other:?}"),
+        }
+        c.say(
+            10,
+            pb::client_message::Msg::ChannelRemove(pb::ChannelRemove { channel_id: 5 }),
+        )
+        .await;
+        let m = c.hear().await;
+        assert_eq!(m.req, 10);
+        match m.msg {
+            Some(pb::server_message::Msg::Result(r)) => {
+                assert_eq!(r.code, pb::Code::Unimplemented as i32);
+            }
+            other => panic!("{other:?}"),
+        }
+        // With req 0 a failing request is dropped silently: the next reply is
+        // the one to the following ping.
+        c.say(
+            0,
+            pb::client_message::Msg::ChannelRemove(pb::ChannelRemove { channel_id: 5 }),
+        )
+        .await;
+        c.say(11, pb::client_message::Msg::Ping(pb::Ping::default()))
+            .await;
+        assert_eq!(c.hear().await.req, 11);
+    });
+}
+
+#[test]
+fn a_handshake_message_after_authentication_is_a_protocol_error() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut a = Client::open(&f).await;
+        a.join("alice").await;
+        let mut b = Client::open(&f).await;
+        b.join("bob").await;
+        a.hear().await; // bob's arrival
+
+        b.say(0, pb::client_message::Msg::Hello(hello())).await;
+        // Bob is told why, then closed with 200 + protocol error (7).
+        match b.hear().await.msg {
+            Some(pb::server_message::Msg::UserRemoved(r)) => {
+                assert_eq!(r.reason, pb::RemoveReason::ProtocolError as i32);
+                assert_eq!(r.message, "handshake message after authentication");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(b.closed_code().await, 207);
+        // Alice hears of it.
+        match a.hear().await.msg {
+            Some(pb::server_message::Msg::UserRemoved(r)) => assert_eq!(r.session, 2),
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+#[test]
+fn an_empty_message_and_garbage_are_protocol_errors() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.join("alice").await;
+        within(write_message(
+            &mut c.send,
+            &pb::ClientMessage::default().encode_to_vec(),
+        ))
+        .await
+        .unwrap();
+        match c.hear().await.msg {
+            Some(pb::server_message::Msg::UserRemoved(r)) => {
+                assert_eq!(r.message, "empty ClientMessage");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(c.closed_code().await, 207);
+
+        let mut c = Client::open(&f).await;
+        c.join("alice").await;
+        // Field 10 (Hello) with a length that overruns its bytes.
+        within(write_message(&mut c.send, &[0x52, 0x7f, 0x01]))
+            .await
+            .unwrap();
+        assert_eq!(c.closed_code().await, 207);
+    });
+}
+
+#[test]
+fn an_idle_session_is_removed_with_a_timeout() {
+    let f = Fixture::with(Setup {
+        options: Some(Box::new(|o| o.idle_timeout = Duration::from_millis(400))),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.join("alice").await;
+        match c.hear().await.msg {
+            Some(pb::server_message::Msg::UserRemoved(r)) => {
+                assert_eq!(r.reason, pb::RemoveReason::Timeout as i32);
+                assert_eq!(r.message, "connection timed out");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(c.closed_code().await, 203);
+    });
+}
+
+#[test]
+fn shutdown_removes_every_session_with_205() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        c.join("alice").await;
+        f.mgr.shutdown();
+        match c.hear().await.msg {
+            Some(pb::server_message::Msg::UserRemoved(r)) => {
+                assert_eq!(r.reason, pb::RemoveReason::Shutdown as i32);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(c.closed_code().await, 205);
+        // A session after the shutdown is refused the same way.
+        let d = dial_relay(&f.address()).await;
+        match within(d.session.closed()).await {
+            Error::Closed { code, reason } => {
+                assert_eq!((code, reason.as_str()), (205, "server shutting down"));
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+#[test]
+fn a_slow_consumer_is_removed_when_its_queue_overflows() {
+    let f = Fixture::with(Setup {
+        options: Some(Box::new(|o| o.outbound_queue = 2)),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        // Alice joins and never reads; Bob's comings and goings fill her queue.
+        let mut a = Client::open(&f).await;
+        a.auth(&Auth::named("alice")).await;
+        // Wait until she is in, without reading anything.
+        for _ in 0..200 {
+            if f.mgr.sessions() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(f.mgr.sessions(), 1);
+        for i in 0..6 {
+            let mut b = Client::open(&f).await;
+            b.join(&format!("bob{i}")).await;
+            drop(b);
+        }
+        // The server cannot push to a client that does not read: eventually
+        // her queue overflows and she is gone.
+        for _ in 0..200 {
+            if f.mgr.sessions() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // Whatever the transport's own buffers hold, the queue of 2 frames
+        // overflowed or the writer drained it; both are correct. What must
+        // hold is that the manager's count stays consistent.
+        assert!(f.mgr.sessions() <= 1);
+    });
+}

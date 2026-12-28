@@ -47,6 +47,11 @@ pub struct Args {
     /// `-trusted-proxies`: comma separated reverse proxy addresses or CIDRs
     /// whose `X-Forwarded-For` is believed for relay clients (default none).
     pub trusted_proxies: Vec<String>,
+    /// The other configuration flags the session layer reads
+    /// (`config::FLAGS`: `-registered-only`, `-admin-token`, `-welcome-text`,
+    /// the limits, ...), as (name, value) in the order given; a flag not on
+    /// the command line is read from its `MUMBLE_NEO_<NAME>` variable.
+    pub session: Vec<(String, String)>,
     /// Flags accepted but not acted on, in the order given (for a log line).
     pub ignored: Vec<String>,
 }
@@ -74,6 +79,7 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         allowed_origins: Vec::new(),
         allow_any_origin: false,
         trusted_proxies: Vec::new(),
+        session: Vec::new(),
         ignored: Vec::new(),
     };
     let (mut allowed_origins, mut allow_any_origin) = (None, None);
@@ -118,6 +124,21 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             "allowed-origins" => allowed_origins = Some(value(name)?),
             "trusted-proxies" => trusted_proxies = Some(value(name)?),
             "allow-any-origin" => allow_any_origin = Some(bool_value(name, inline.as_deref())?),
+            n if crate::config::flag_kind(n).is_some() => {
+                let v = if crate::config::flag_kind(n) == Some(true) {
+                    match inline.as_deref() {
+                        None => "true".to_string(),
+                        Some(v) => {
+                            bool_value(n, Some(v))?;
+                            v.to_string()
+                        }
+                    }
+                } else {
+                    value(n)?
+                };
+                out.session.retain(|(k, _)| k != n);
+                out.session.push((n.to_string(), v));
+            }
             n if IGNORED_BOOL.contains(&n) => {
                 bool_value(n, inline.as_deref())?;
                 out.ignored.push(arg.clone());
@@ -130,6 +151,13 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         }
     }
     let from_env = |flag: &str| env(&env_name(flag)).filter(|v| !v.is_empty());
+    for (name, _) in crate::config::FLAGS {
+        if !out.session.iter().any(|(k, _)| k == name)
+            && let Some(v) = from_env(name)
+        {
+            out.session.push((name.to_string(), v));
+        }
+    }
     out.listen = listen
         .or_else(|| from_env("listen"))
         .unwrap_or_else(|| DEFAULT_LISTEN.into());

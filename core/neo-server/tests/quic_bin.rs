@@ -138,11 +138,29 @@ async fn dial(
     ep.connect(b.build()).await
 }
 
-/// The close the server's placeholder handler sends: code 4, "reserved: server
-/// cannot serve sessions" (docs/protocol.md §7).
+/// What the session layer answers to a Hello of protocol 1 on the control
+/// stream: the close 101 (reject WRONG_VERSION), which shows a session handler
+/// is attached (docs/protocol.md §3, §7).
 async fn closed_unimplemented(r: Result<wtransport::Connection, ConnectingError>) -> (u64, String) {
     let e = match r {
-        Ok(c) => c.closed().await,
+        Ok(c) => {
+            // Stream kind 0 (control), then one length-prefixed ClientMessage.
+            let m = neo_proto::neo::v1::ClientMessage {
+                req: 0,
+                msg: Some(neo_proto::neo::v1::client_message::Msg::Hello(
+                    neo_proto::neo::v1::Hello {
+                        proto_major: 1,
+                        ..Default::default()
+                    },
+                )),
+            };
+            let body = prost::Message::encode_to_vec(&m);
+            let mut bytes = vec![0u8, body.len() as u8];
+            bytes.extend_from_slice(&body);
+            let (mut send, _recv) = c.open_bi().await.unwrap().await.unwrap();
+            send.write_all(&bytes).await.unwrap();
+            c.closed().await
+        }
         Err(ConnectingError::ConnectionError(e)) => e,
         Err(e) => panic!("not a session: {e:?}"),
     };
@@ -187,7 +205,7 @@ fn info_announces_the_quic_certificates_and_a_client_can_pin_them() {
         let (code, reason) = closed_unimplemented(dial(&i, None).await).await;
         assert_eq!(
             (code, reason.as_str()),
-            (4, "this server cannot serve sessions yet")
+            (101, "protocol 1 is not supported (server speaks 2)")
         );
         // Pinning only the second (next) certificate is not enough now: the
         // server serves the first.
@@ -206,7 +224,7 @@ fn the_origin_flags_decide_who_may_open_a_session() {
     let (i, _) = info(&bin);
     rt().block_on(async {
         let same = format!("https://127.0.0.1:{}", bin.port);
-        assert_eq!(closed_unimplemented(dial(&i, Some(&same)).await).await.0, 4);
+        assert_eq!(closed_unimplemented(dial(&i, Some(&same)).await).await.0, 101);
         let e = dial(&i, Some("https://evil.example")).await.err();
         assert!(matches!(e, Some(ConnectingError::SessionRejected)), "{e:?}");
     });
@@ -218,7 +236,7 @@ fn the_origin_flags_decide_who_may_open_a_session() {
             closed_unimplemented(dial(&i, Some("https://evil.example")).await)
                 .await
                 .0,
-            4
+            101
         );
         let e = dial(&i, Some("https://other.example")).await.err();
         assert!(matches!(e, Some(ConnectingError::SessionRejected)), "{e:?}");
@@ -231,7 +249,7 @@ fn the_origin_flags_decide_who_may_open_a_session() {
             closed_unimplemented(dial(&i, Some("https://anything.example")).await)
                 .await
                 .0,
-            4
+            101
         );
     });
 }

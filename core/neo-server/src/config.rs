@@ -1,0 +1,625 @@
+//! The configuration the session layer reads (Go: `server/internal/config`):
+//! the defaults of `config.Default()`, the flags that set them, and the
+//! runtime settings an admin stored in the config table, which win over the
+//! flags (`WithStored`).
+//!
+//! Only what joins, the snapshot and the permission engine use is here. The
+//! flags are named as in Go and read in Go's syntax (`-registered-only`,
+//! `-max-users 20`, `-camera=false`).
+
+use std::collections::BTreeMap;
+
+use regex::bytes::{Regex, RegexBuilder};
+
+pub const MAX_SERVER_NAME_BYTES: usize = 128;
+pub const MAX_USERS_LIMIT: u32 = 100_000;
+pub const MIN_BANDWIDTH: u32 = 8000;
+pub const MAX_BANDWIDTH_LIMIT: u32 = 1_000_000;
+pub const MAX_TEXT_LENGTH: u32 = 200_000;
+pub const MAX_AVATAR_BYTES_LIMIT: u32 = 16 << 20;
+pub const MAX_ATTACH_BYTES_LIMIT: u32 = 256 << 20;
+pub const MAX_MESSAGE_LIMIT: u32 = 1000;
+pub const MAX_MESSAGE_BURST: u32 = 10_000;
+pub const MAX_CHANNEL_NESTING: u32 = 1000;
+pub const MAX_REGISTERED_USERS_LIMIT: u32 = 1_000_000;
+pub const MAX_CAMERAS_PER_CHANNEL_LIMIT: u32 = 64;
+const WELCOME_TEXT_FLAG: &str = "welcome-text";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub server_name: String,
+    pub welcome_text: String,
+    pub welcome_text_file: String,
+    pub server_password: String,
+    pub registered_only: bool,
+    pub admin_token: String,
+    /// Lower-case hex fingerprints with superuser rights.
+    pub admin_fingerprints: Vec<String>,
+    pub max_users: u32,
+    pub max_bandwidth: u32,
+    pub text_message_length: u32,
+    pub max_avatar_bytes: u32,
+    pub max_attachment_bytes: u32,
+    pub blob_uploads_in_flight_bytes: u64,
+    pub max_comment_length: u32,
+    pub inline_text_threshold: u32,
+    pub max_registered_users: u32,
+    pub message_limit: u32,
+    pub message_burst: u32,
+    pub plugin_message_limit: u32,
+    pub plugin_message_burst: u32,
+    pub channel_nesting_limit: u32,
+    pub max_listeners_per_user: u32,
+    pub username_regex: String,
+    pub channel_name_regex: String,
+    pub default_channel: u32,
+    pub remember_channel: bool,
+    pub allow_recording: bool,
+    pub suggest_positional: bool,
+    pub suggest_push_to_talk: bool,
+    pub screen_share: bool,
+    pub max_video_bandwidth: u32,
+    pub max_video_frame_bytes: u32,
+    pub max_video_width: u32,
+    pub max_video_height: u32,
+    pub max_video_fps: u32,
+    pub max_screen_shares_per_channel: u32,
+    pub max_share_audio_bandwidth: u32,
+    pub camera: bool,
+    pub max_camera_bandwidth: u32,
+    pub max_camera_frame_bytes: u32,
+    pub max_camera_width: u32,
+    pub max_camera_height: u32,
+    pub max_camera_fps: u32,
+    pub max_cameras_per_channel: u32,
+}
+
+impl Default for Config {
+    /// `config.Default()`.
+    fn default() -> Self {
+        Config {
+            server_name: "mumble-neo".into(),
+            welcome_text: String::new(),
+            welcome_text_file: String::new(),
+            server_password: String::new(),
+            registered_only: false,
+            admin_token: String::new(),
+            admin_fingerprints: Vec::new(),
+            max_users: 100,
+            max_bandwidth: 82000,
+            text_message_length: 5000,
+            max_avatar_bytes: 128 << 10,
+            max_attachment_bytes: 4 << 20,
+            blob_uploads_in_flight_bytes: 64 << 20,
+            max_comment_length: 5000,
+            inline_text_threshold: 128,
+            max_registered_users: 1000,
+            message_limit: 1,
+            message_burst: 5,
+            plugin_message_limit: 4,
+            plugin_message_burst: 15,
+            channel_nesting_limit: 10,
+            max_listeners_per_user: 0,
+            username_regex: r"[ \-=\w\[\]\{\}\(\)\@\|\.]+".into(),
+            channel_name_regex: r"[ \-=\w\#\[\]\{\}\(\)\@\|]+".into(),
+            default_channel: 0,
+            remember_channel: true,
+            allow_recording: false,
+            suggest_positional: false,
+            suggest_push_to_talk: false,
+            screen_share: true,
+            max_video_bandwidth: 4_000_000,
+            max_video_frame_bytes: 1 << 20,
+            max_video_width: 1920,
+            max_video_height: 1080,
+            max_video_fps: 30,
+            max_screen_shares_per_channel: 2,
+            max_share_audio_bandwidth: 138_000,
+            camera: true,
+            max_camera_bandwidth: 2_000_000,
+            max_camera_frame_bytes: 256 << 10,
+            max_camera_width: 1280,
+            max_camera_height: 720,
+            max_camera_fps: 30,
+            max_cameras_per_channel: 16,
+        }
+    }
+}
+
+/// The runtime settings (Go: `config.Settings`): the flag name, which is also
+/// the key in the store's config table.
+pub const SETTINGS: &[&str] = &[
+    "server-name",
+    "max-users",
+    "registered-only",
+    "max-bandwidth",
+    "allow-recording",
+    "screen-share",
+    "text-message-length",
+    "max-attachment-bytes",
+    "max-avatar-bytes",
+    "message-limit",
+    "message-burst",
+    "channel-nesting-limit",
+    WELCOME_TEXT_FLAG,
+    "camera",
+    "max-registered-users",
+];
+
+/// The flags of [`Config::set_flag`] that `cli` passes on as they are, and
+/// whether each is a boolean (which takes no separate value on the command
+/// line). `-server-name`, `-max-users` and `-server-password` are not here:
+/// `cli::Args` has its own fields for them (the HTTP side reads them too).
+pub const FLAGS: &[(&str, bool)] = &[
+    ("welcome-text", false),
+    ("welcome-text-file", false),
+    ("registered-only", true),
+    ("admin-token", false),
+    ("admin-fingerprints", false),
+    ("max-bandwidth", false),
+    ("text-message-length", false),
+    ("max-avatar-bytes", false),
+    ("max-attachment-bytes", false),
+    ("max-comment-length", false),
+    ("inline-text-threshold", false),
+    ("max-registered-users", false),
+    ("message-limit", false),
+    ("message-burst", false),
+    ("plugin-message-limit", false),
+    ("plugin-message-burst", false),
+    ("channel-nesting-limit", false),
+    ("max-listeners-per-user", false),
+    ("username-regex", false),
+    ("channel-name-regex", false),
+    ("default-channel", false),
+    ("remember-channel", true),
+    ("allow-recording", true),
+    ("suggest-positional", true),
+    ("suggest-push-to-talk", true),
+    ("screen-share", true),
+    ("camera", true),
+];
+
+/// Whether `name` is a flag of [`FLAGS`]; `Some(is_bool)` if so.
+pub fn flag_kind(name: &str) -> Option<bool> {
+    FLAGS.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
+}
+
+/// Go's `strconv.ParseBool`.
+fn parse_bool(v: &str) -> Result<bool, String> {
+    match v {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
+        _ => Err("parse error".into()),
+    }
+}
+
+/// Go's `strconv.ParseUint(s, 0, 32)`: a prefix picks the base, `_` may
+/// separate digits.
+fn parse_u32(v: &str) -> Result<u32, String> {
+    let (digits, radix) = if let Some(r) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        (r, 16)
+    } else if let Some(r) = v.strip_prefix("0b").or_else(|| v.strip_prefix("0B")) {
+        (r, 2)
+    } else if let Some(r) = v.strip_prefix("0o").or_else(|| v.strip_prefix("0O")) {
+        (r, 8)
+    } else if v.len() > 1 && v.starts_with('0') {
+        (&v[1..], 8)
+    } else {
+        (v, 10)
+    };
+    let cleaned: String;
+    let digits = if radix != 10 || v.contains('_') {
+        cleaned = digits.replace('_', "");
+        cleaned.as_str()
+    } else {
+        digits
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("parse error".into());
+    }
+    u32::from_str_radix(digits, radix).map_err(|_| "parse error".into())
+}
+
+fn parse_u64(v: &str) -> Result<u64, String> {
+    v.parse::<u64>().map_err(|_| "parse error".into())
+}
+
+fn in_range(v: u32, lo: u32, hi: u32) -> Option<String> {
+    (v < lo || v > hi).then(|| format!("must be between {lo} and {hi}"))
+}
+
+impl Config {
+    /// Sets one flag from its text, as Go's `flag` package would. Booleans
+    /// accept `strconv.ParseBool`'s spellings.
+    pub fn set_flag(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let bad = |e: String| format!("invalid value {value:?} for flag -{name}: {e}");
+        match name {
+            "server-name" => self.server_name = value.into(),
+            "welcome-text" => self.welcome_text = value.into(),
+            "welcome-text-file" => self.welcome_text_file = value.into(),
+            "admin-token" => self.admin_token = value.into(),
+            "admin-fingerprints" => {
+                self.admin_fingerprints = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }
+            "username-regex" => self.username_regex = value.into(),
+            "channel-name-regex" => self.channel_name_regex = value.into(),
+            "registered-only" => self.registered_only = parse_bool(value).map_err(bad)?,
+            "remember-channel" => self.remember_channel = parse_bool(value).map_err(bad)?,
+            "allow-recording" => self.allow_recording = parse_bool(value).map_err(bad)?,
+            "suggest-positional" => self.suggest_positional = parse_bool(value).map_err(bad)?,
+            "suggest-push-to-talk" => self.suggest_push_to_talk = parse_bool(value).map_err(bad)?,
+            "screen-share" => self.screen_share = parse_bool(value).map_err(bad)?,
+            "camera" => self.camera = parse_bool(value).map_err(bad)?,
+            "blob-uploads-in-flight-bytes" => {
+                self.blob_uploads_in_flight_bytes = parse_u64(value).map_err(bad)?
+            }
+            _ => {
+                let slot = match name {
+                    "max-users" => &mut self.max_users,
+                    "max-bandwidth" => &mut self.max_bandwidth,
+                    "text-message-length" => &mut self.text_message_length,
+                    "max-avatar-bytes" => &mut self.max_avatar_bytes,
+                    "max-attachment-bytes" => &mut self.max_attachment_bytes,
+                    "max-comment-length" => &mut self.max_comment_length,
+                    "inline-text-threshold" => &mut self.inline_text_threshold,
+                    "max-registered-users" => &mut self.max_registered_users,
+                    "message-limit" => &mut self.message_limit,
+                    "message-burst" => &mut self.message_burst,
+                    "plugin-message-limit" => &mut self.plugin_message_limit,
+                    "plugin-message-burst" => &mut self.plugin_message_burst,
+                    "channel-nesting-limit" => &mut self.channel_nesting_limit,
+                    "max-listeners-per-user" => &mut self.max_listeners_per_user,
+                    "default-channel" => &mut self.default_channel,
+                    _ => return Err(format!("flag provided but not defined: -{name}")),
+                };
+                *slot = parse_u32(value).map_err(bad)?;
+            }
+        }
+        if name == WELCOME_TEXT_FLAG {
+            self.welcome_text_file.clear();
+        }
+        Ok(())
+    }
+
+    /// The first problem with a runtime setting's value, naming it by its
+    /// ServerConfigSet field (Go: `CheckSettings`).
+    pub fn check_settings(&self) -> Result<(), String> {
+        let checks: [(&str, Option<String>); 12] = [
+            (
+                "server_name",
+                if self.server_name.trim().is_empty() {
+                    Some("must not be empty".into())
+                } else if self.server_name.len() > MAX_SERVER_NAME_BYTES {
+                    Some(format!("must be at most {MAX_SERVER_NAME_BYTES} bytes"))
+                } else {
+                    None
+                },
+            ),
+            ("max_users", in_range(self.max_users, 1, MAX_USERS_LIMIT)),
+            (
+                "max_bandwidth",
+                in_range(self.max_bandwidth, MIN_BANDWIDTH, MAX_BANDWIDTH_LIMIT),
+            ),
+            ("screen_share_enabled", self.check_screen_share()),
+            (
+                "text_message_length",
+                in_range(self.text_message_length, 1, MAX_TEXT_LENGTH),
+            ),
+            (
+                "max_attachment_bytes",
+                in_range(self.max_attachment_bytes, 0, MAX_ATTACH_BYTES_LIMIT),
+            ),
+            (
+                "max_avatar_bytes",
+                in_range(self.max_avatar_bytes, 0, MAX_AVATAR_BYTES_LIMIT),
+            ),
+            (
+                "message_limit",
+                in_range(self.message_limit, 0, MAX_MESSAGE_LIMIT),
+            ),
+            (
+                "message_burst",
+                in_range(self.message_burst, 1, MAX_MESSAGE_BURST),
+            ),
+            (
+                "channel_nesting_limit",
+                in_range(self.channel_nesting_limit, 1, MAX_CHANNEL_NESTING),
+            ),
+            ("camera_enabled", self.check_camera()),
+            (
+                "max_registered_users",
+                in_range(self.max_registered_users, 0, MAX_REGISTERED_USERS_LIMIT),
+            ),
+        ];
+        for (field, why) in checks {
+            if let Some(why) = why {
+                return Err(format!("{field} {why}"));
+            }
+        }
+        if self.blob_uploads_in_flight_bytes != 0
+            && self.blob_uploads_in_flight_bytes < u64::from(self.max_blob_bytes())
+        {
+            return Err(format!(
+                "max_attachment_bytes and max_avatar_bytes must not exceed -blob-uploads-in-flight-bytes ({})",
+                self.blob_uploads_in_flight_bytes
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_screen_share(&self) -> Option<String> {
+        if !self.screen_share {
+            return None;
+        }
+        let c = self;
+        if c.max_video_width < 16
+            || c.max_video_width > 7680
+            || c.max_video_width % 2 != 0
+            || c.max_video_height < 16
+            || c.max_video_height > 4320
+            || c.max_video_height % 2 != 0
+        {
+            Some("needs -max-video-width (16..7680) and -max-video-height (16..4320) even and in range".into())
+        } else if c.max_video_fps == 0 || c.max_video_fps > 60 {
+            Some("needs -max-video-fps between 1 and 60".into())
+        } else if c.max_video_bandwidth < 100_000 {
+            Some(format!(
+                "needs -max-video-bandwidth of at least 100000 bit/s ({})",
+                c.max_video_bandwidth
+            ))
+        } else if c.max_video_frame_bytes < 16 << 10 || c.max_video_frame_bytes > 16 << 20 {
+            Some("needs -max-video-frame-bytes between 16 KiB and 16 MiB".into())
+        } else if c.max_screen_shares_per_channel == 0 {
+            Some("needs -max-screen-shares-per-channel of at least 1".into())
+        } else if c.max_share_audio_bandwidth < 16000 {
+            Some(format!(
+                "needs -max-share-audio-bandwidth of at least 16000 bit/s ({})",
+                c.max_share_audio_bandwidth
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn check_camera(&self) -> Option<String> {
+        if !self.camera {
+            return None;
+        }
+        let c = self;
+        if c.max_camera_width < 16
+            || c.max_camera_width > 3840
+            || c.max_camera_width % 2 != 0
+            || c.max_camera_height < 16
+            || c.max_camera_height > c.max_camera_width
+            || c.max_camera_height % 2 != 0
+        {
+            Some(format!(
+                "needs an even -max-camera-width of 16..3840 and an even -max-camera-height of 16..-max-camera-width ({}x{})",
+                c.max_camera_width, c.max_camera_height
+            ))
+        } else if c.max_camera_fps == 0 || c.max_camera_fps > 60 {
+            Some(format!(
+                "needs -max-camera-fps of 1..60 ({})",
+                c.max_camera_fps
+            ))
+        } else if c.max_camera_bandwidth < 100_000 {
+            Some(format!(
+                "needs -max-camera-bandwidth of at least 100000 bit/s ({})",
+                c.max_camera_bandwidth
+            ))
+        } else if c.max_camera_frame_bytes < 16 << 10 || c.max_camera_frame_bytes > 16 << 20 {
+            Some(format!(
+                "needs -max-camera-frame-bytes of 16 KiB..16 MiB ({})",
+                c.max_camera_frame_bytes
+            ))
+        } else if c.max_cameras_per_channel == 0
+            || c.max_cameras_per_channel > MAX_CAMERAS_PER_CHANNEL_LIMIT
+        {
+            Some(format!(
+                "needs -max-cameras-per-channel of 1..{MAX_CAMERAS_PER_CHANNEL_LIMIT} ({})",
+                c.max_cameras_per_channel
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// The largest blob a client may store (Go: `MaxBlobBytes`).
+    pub fn max_blob_bytes(&self) -> u32 {
+        self.max_avatar_bytes
+            .max(self.max_attachment_bytes)
+            .max(self.max_comment_length)
+    }
+
+    /// A copy with the stored runtime settings applied one at a time: a key
+    /// that is not a runtime setting, does not parse, or would make the
+    /// configuration invalid (the flags changed since it was stored) is
+    /// skipped and reported; the rest still apply (Go: `WithStored`).
+    pub fn with_stored(&self, stored: &BTreeMap<String, String>) -> (Config, Vec<String>) {
+        let mut out = self.clone();
+        let mut skipped = Vec::new();
+        for name in SETTINGS {
+            let Some(v) = stored.get(*name) else { continue };
+            let mut next = out.clone();
+            if let Err(e) = next.set_flag(name, v) {
+                skipped.push(e);
+                continue;
+            }
+            if let Err(e) = next.check_settings() {
+                skipped.push(format!("stored -{name} {v:?}: {e}"));
+                continue;
+            }
+            if let Err(e) = next.validate() {
+                skipped.push(format!("stored -{name} {v:?}: {e}"));
+                continue;
+            }
+            out = next;
+        }
+        for k in stored.keys() {
+            if !SETTINGS.contains(&k.as_str()) {
+                skipped.push(format!("stored -{k} is not a runtime setting"));
+            }
+        }
+        (out, skipped)
+    }
+
+    /// The checks of Go's `Validate` that the fields here can break.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_users == 0 {
+            return Err("-max-users must be at least 1".into());
+        }
+        compile_full(&self.username_regex).map_err(|e| format!("-username-regex: {e}"))?;
+        compile_full(&self.channel_name_regex).map_err(|e| format!("-channel-name-regex: {e}"))?;
+        for fp in &self.admin_fingerprints {
+            if !is_fingerprint(fp) {
+                return Err(format!(
+                    "-admin-fingerprints: {fp:?} is not a 64-character hex SHA-256"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The welcome text: the file's content when `-welcome-text-file` is set.
+    pub fn welcome(&self) -> Result<String, String> {
+        if self.welcome_text_file.is_empty() {
+            return Ok(self.welcome_text.clone());
+        }
+        std::fs::read_to_string(&self.welcome_text_file)
+            .map_err(|e| format!("-welcome-text-file: {e}"))
+    }
+}
+
+fn is_fingerprint(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Compiles `expr` anchored so it must match the whole string (Go's
+/// `CompileFull`). RE2's classes are ASCII (`\w` is `[0-9A-Za-z_]`), so the
+/// engine runs with Unicode classes off, on bytes; a name that is not ASCII
+/// is matched by what its UTF-8 bytes do.
+///
+/// Known difference: a pattern with a non-ASCII literal, or a `.` over a
+/// multi-byte character, is read by bytes here and by runes in Go.
+pub fn compile_full(expr: &str) -> Result<Regex, String> {
+    RegexBuilder::new(&format!("^(?:{expr})$"))
+        .unicode(false)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_gos() {
+        let c = Config::default();
+        assert_eq!(c.server_name, "mumble-neo");
+        assert_eq!(c.max_users, 100);
+        assert_eq!(c.max_bandwidth, 82000);
+        assert_eq!(c.max_attachment_bytes, 4 << 20);
+        assert_eq!(c.max_avatar_bytes, 128 << 10);
+        assert_eq!(c.inline_text_threshold, 128);
+        assert_eq!((c.message_limit, c.message_burst), (1, 5));
+        assert!(c.remember_channel && c.screen_share && c.camera);
+        assert!(c.check_settings().is_ok());
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn the_default_name_patterns_are_ascii_like_re2() {
+        let re = compile_full(&Config::default().username_regex).unwrap();
+        for ok in [
+            "alice",
+            "Bob Smith",
+            "a.b-c",
+            "x[1]",
+            "n@m",
+            "a|b",
+            "under_score",
+        ] {
+            assert!(re.is_match(ok.as_bytes()), "{ok}");
+        }
+        for bad in ["", "tab\tname", "José", "a/b", "a;b", "名前"] {
+            assert!(!re.is_match(bad.as_bytes()), "{bad:?}");
+        }
+        let ch = compile_full(&Config::default().channel_name_regex).unwrap();
+        assert!(ch.is_match(b"Room #1"));
+        assert!(!ch.is_match(b"dot.name"), "channels have no dot");
+    }
+
+    #[test]
+    fn flags_parse_as_go_does() {
+        let mut c = Config::default();
+        c.set_flag("max-users", "0x10").unwrap();
+        assert_eq!(c.max_users, 16);
+        c.set_flag("max-users", "010").unwrap();
+        assert_eq!(c.max_users, 8);
+        c.set_flag("max-users", "1_000").unwrap();
+        assert_eq!(c.max_users, 1000);
+        assert!(c.set_flag("max-users", "-1").is_err());
+        assert!(c.set_flag("max-users", "").is_err());
+        assert!(c.set_flag("max-users", "4294967296").is_err());
+        c.set_flag("camera", "F").unwrap();
+        assert!(!c.camera);
+        assert!(c.set_flag("camera", "yes").is_err());
+        assert!(c.set_flag("nope", "1").is_err());
+        c.set_flag(
+            "admin-fingerprints",
+            &format!("{}, {}", "a".repeat(64), "b".repeat(64)),
+        )
+        .unwrap();
+        assert_eq!(c.admin_fingerprints.len(), 2);
+    }
+
+    #[test]
+    fn welcome_text_flag_drops_the_file() {
+        let mut c = Config::default();
+        c.set_flag("welcome-text-file", "/nonexistent").unwrap();
+        assert!(c.welcome().is_err());
+        c.set_flag("welcome-text", "hi").unwrap();
+        assert_eq!(c.welcome().unwrap(), "hi");
+    }
+
+    #[test]
+    fn stored_settings_win_and_bad_ones_are_skipped() {
+        let base = Config::default();
+        let stored: BTreeMap<String, String> = [
+            ("server-name", "Lounge"),
+            ("max-users", "0"), // out of range: skipped
+            ("registered-only", "true"),
+            ("message-burst", "not a number"), // does not parse: skipped
+            ("listen", ":1"),                  // not a runtime setting: skipped
+            ("welcome-text", "Welcome!"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let (c, skipped) = base.with_stored(&stored);
+        assert_eq!(c.server_name, "Lounge");
+        assert!(c.registered_only);
+        assert_eq!(c.max_users, 100);
+        assert_eq!(c.message_burst, 5);
+        assert_eq!(c.welcome_text, "Welcome!");
+        assert_eq!(skipped.len(), 3, "{skipped:?}");
+    }
+
+    #[test]
+    fn a_stored_value_that_breaks_a_flag_limit_is_skipped() {
+        // The in-flight upload budget (a flag) is smaller than the new size.
+        let mut base = Config::default();
+        base.blob_uploads_in_flight_bytes = 1 << 20;
+        let stored: BTreeMap<String, String> =
+            [("max-attachment-bytes".to_string(), "8388608".to_string())].into();
+        let (c, skipped) = base.with_stored(&stored);
+        assert_eq!(c.max_attachment_bytes, 4 << 20);
+        assert_eq!(skipped.len(), 1);
+    }
+}

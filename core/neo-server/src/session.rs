@@ -1,0 +1,856 @@
+//! One session end to end (Go: `server/internal/session`): accepts the control
+//! stream, performs Hello -> ServerHello (32-byte challenge, server id) ->
+//! Authenticate within the 5 s / 10 s deadlines, verifies the signatures,
+//! submits the join to the state owner ([`crate::state`]), then reads the
+//! control stream.
+//!
+//! The same code serves a WebTransport session and a relay session: both are
+//! given as a [`Transport`], which only has to hand out the control stream and
+//! close the session.
+//!
+//! **Ported:** the handshake and its deadlines, the signature checks
+//! (`identity.Verify` over the transcript, the end-to-end agreement key), the
+//! admission and the snapshot, one outbound queue per session drained by one
+//! writer that batches frames, the reject and close codes, the idle timeout,
+//! and the replies a client needs to stay connected: `Ping` is answered with
+//! `Pong`.
+//!
+//! **Not ported yet:** every other request of an admitted session
+//! (`state/dispatch.go` and the `handle_*` files) is answered with
+//! `CODE_UNIMPLEMENTED`, as Go answers a message it does not know; voice
+//! datagrams, fallback streams, blob streams and the status counters.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use neo_proto::neo::v1 as pb;
+use neo_wire::{
+    CLOSE_FRAME_TOO_LARGE, CLOSE_INTERNAL, CLOSE_NORMAL, CLOSE_PROTOCOL_ERROR, CloseCode,
+    RejectReason, RemoveReason,
+};
+use prost::Message;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
+
+use crate::config::Config;
+use crate::state::{self, Conn, Join, JoinResult, MAX_FRAME_SIZE, State};
+use crate::store::Store;
+
+/// The session protocol's major version (`Hello.proto_major`).
+pub const PROTO_MAJOR: u32 = 2;
+/// The size of `ServerHello.challenge`.
+pub const CHALLENGE_SIZE: usize = 32;
+/// The size of `ServerHello.server_id`.
+pub const SERVER_ID_SIZE: usize = 16;
+
+pub const DEFAULT_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// A session that sent no control message for this long is removed.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a rejected or removed session waits for the client to close after
+/// the last frame before the server closes it.
+pub const REJECT_LINGER: Duration = Duration::from_millis(250);
+/// The per-session control frame queue length. A full queue removes the
+/// session as `SlowConsumer`.
+pub const DEFAULT_OUTBOUND_QUEUE: usize = 1024;
+/// Bounds how many queued bytes the writer joins into one write.
+const MAX_BATCH: usize = 256 << 10;
+
+pub type BoxRead = Box<dyn AsyncRead + Send + Unpin>;
+pub type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
+
+/// What a session needs from its transport.
+#[async_trait]
+pub trait Transport: Send + Sync + 'static {
+    /// The first client stream, which must be the control stream; `None` when
+    /// the session ended first, `Some(None)` when it was another kind.
+    async fn accept_control(&self) -> Option<Option<(BoxWrite, BoxRead)>>;
+    /// The host[:port] the client dialled.
+    fn authority(&self) -> String;
+    fn remote_addr(&self) -> std::net::SocketAddr;
+    /// The handshake finished: the session no longer counts against the
+    /// unauthenticated cap.
+    fn authenticated(&self);
+    /// Closes with an application code (only the first call counts).
+    fn close_with_error(&self, code: CloseCode, msg: &str);
+    /// Resolves when the session ends.
+    async fn closed(&self);
+    fn rtt(&self) -> Duration;
+    fn kind(&self) -> pb::SessionTransport;
+}
+
+/// A WebTransport session.
+pub struct QuicTransport(pub Arc<crate::quic::Session>);
+/// A WebSocket relay session.
+pub struct RelayTransport(pub Arc<crate::relay::Session>);
+
+#[async_trait]
+impl Transport for QuicTransport {
+    async fn accept_control(&self) -> Option<Option<(BoxWrite, BoxRead)>> {
+        let (kind, send, recv) = self.0.accept_stream().await?;
+        if kind != neo_wire::StreamKind::Control {
+            return Some(None);
+        }
+        Some(Some((Box::new(send), Box::new(recv))))
+    }
+    fn authority(&self) -> String {
+        self.0.authority().to_string()
+    }
+    fn remote_addr(&self) -> std::net::SocketAddr {
+        self.0.remote_addr()
+    }
+    fn authenticated(&self) {
+        self.0.authenticated()
+    }
+    fn close_with_error(&self, code: CloseCode, msg: &str) {
+        self.0.close_with_error(code, msg)
+    }
+    async fn closed(&self) {
+        self.0.closed().await
+    }
+    fn rtt(&self) -> Duration {
+        self.0.rtt()
+    }
+    fn kind(&self) -> pb::SessionTransport {
+        pb::SessionTransport::Quic
+    }
+}
+
+#[async_trait]
+impl Transport for RelayTransport {
+    async fn accept_control(&self) -> Option<Option<(BoxWrite, BoxRead)>> {
+        let (kind, send, recv) = self.0.accept_stream().await?;
+        if kind != neo_wire::StreamKind::Control {
+            return Some(None);
+        }
+        Some(Some((Box::new(send), Box::new(recv))))
+    }
+    fn authority(&self) -> String {
+        self.0.authority().to_string()
+    }
+    fn remote_addr(&self) -> std::net::SocketAddr {
+        self.0.remote_addr()
+    }
+    fn authenticated(&self) {
+        self.0.authenticated()
+    }
+    fn close_with_error(&self, code: CloseCode, msg: &str) {
+        self.0.close_with_error(code, msg)
+    }
+    async fn closed(&self) {
+        self.0.closed().await
+    }
+    fn rtt(&self) -> Duration {
+        self.0.rtt()
+    }
+    fn kind(&self) -> pb::SessionTransport {
+        pb::SessionTransport::Relay
+    }
+}
+
+// --- frames --------------------------------------------------------------
+
+#[derive(Debug)]
+pub enum FrameError {
+    /// A clean end of stream before any byte of a frame.
+    Eof,
+    /// The stream ended inside a frame.
+    Truncated,
+    /// The declared size exceeds 256 KiB.
+    TooLarge,
+    Decode(String),
+    Io(String),
+}
+
+/// Reads one uvarint-length-delimited protobuf frame.
+pub async fn read_frame<M: Message + Default, R: AsyncRead + Unpin>(
+    r: &mut R,
+) -> Result<M, FrameError> {
+    let mut len: u64 = 0;
+    for i in 0..10 {
+        let mut b = [0u8; 1];
+        match r.read_exact(&mut b).await {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Err(if i == 0 {
+                    FrameError::Eof
+                } else {
+                    FrameError::Truncated
+                });
+            }
+            Err(e) => return Err(FrameError::Io(e.to_string())),
+        }
+        len |= u64::from(b[0] & 0x7f) << (7 * i);
+        if b[0] & 0x80 == 0 {
+            if len > MAX_FRAME_SIZE as u64 {
+                return Err(FrameError::TooLarge);
+            }
+            let mut buf = vec![0u8; len as usize];
+            return match r.read_exact(&mut buf).await {
+                Ok(_) => M::decode(buf.as_slice()).map_err(|e| FrameError::Decode(e.to_string())),
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    Err(FrameError::Truncated)
+                }
+                Err(e) => Err(FrameError::Io(e.to_string())),
+            };
+        }
+    }
+    Err(FrameError::Decode("varint overflows 64 bits".into()))
+}
+
+// --- one session's outbound side --------------------------------------------
+
+/// The state owner's handle on a session: a bounded queue and a close request.
+struct Handle {
+    tx: mpsc::Sender<Vec<u8>>,
+    close: Mutex<Option<(CloseCode, String)>>,
+    close_req: AtomicBool,
+    wake: Notify,
+}
+
+impl Handle {
+    fn closing(&self) -> bool {
+        self.close_req.load(Ordering::SeqCst)
+    }
+}
+
+impl Conn for Handle {
+    fn send(&self, frame: Vec<u8>) -> bool {
+        if self.closing() {
+            return true; // closing: drop silently
+        }
+        match self.tx.try_send(frame) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => false,
+            // The writer is gone: the session is over.
+            Err(mpsc::error::TrySendError::Closed(_)) => true,
+        }
+    }
+
+    fn close(&self, code: CloseCode, msg: &str) {
+        if self.close_req.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        *self.close.lock().unwrap() = Some((code, msg.to_string()));
+        self.wake.notify_one();
+    }
+}
+
+/// Drains the queue to the control stream, batching what is waiting. When a
+/// close is requested it flushes what is queued, lingers briefly so the client
+/// reads it, then closes the session with the requested code.
+async fn writer<T: Transport>(
+    t: Arc<T>,
+    h: Arc<Handle>,
+    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut w: BoxWrite,
+) {
+    async fn write(w: &mut BoxWrite, batch: &mut Vec<u8>, deadline: Duration) -> bool {
+        if batch.is_empty() {
+            return true;
+        }
+        let r = tokio::time::timeout(deadline, async {
+            w.write_all(batch).await?;
+            w.flush().await
+        })
+        .await;
+        batch.clear();
+        matches!(r, Ok(Ok(())))
+    }
+    fn collect(rx: &mut mpsc::Receiver<Vec<u8>>, batch: &mut Vec<u8>) {
+        while batch.len() < MAX_BATCH {
+            match rx.try_recv() {
+                Ok(f) => batch.extend_from_slice(&f),
+                Err(_) => return,
+            }
+        }
+    }
+    async fn finish<T: Transport>(t: &Arc<T>, h: &Handle, linger: bool) {
+        if linger {
+            tokio::select! {
+                _ = tokio::time::sleep(REJECT_LINGER) => {}
+                _ = t.closed() => {}
+            }
+        }
+        let (code, msg) = h
+            .close
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or((CLOSE_NORMAL, String::new()));
+        t.close_with_error(code, &msg);
+    }
+
+    let mut batch: Vec<u8> = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = h.wake.notified() => {
+                loop {
+                    collect(&mut rx, &mut batch);
+                    if batch.is_empty() || !write(&mut w, &mut batch, Duration::from_secs(1)).await {
+                        break;
+                    }
+                }
+                finish(&t, &h, true).await;
+                return;
+            }
+            f = rx.recv() => {
+                let Some(f) = f else { return };
+                batch.clear();
+                batch.extend_from_slice(&f);
+                collect(&mut rx, &mut batch);
+                if !write(&mut w, &mut batch, Duration::from_secs(10)).await {
+                    h.close(CLOSE_INTERNAL, "control stream write failed");
+                    finish(&t, &h, false).await;
+                    return;
+                }
+            }
+            _ = t.closed() => return,
+        }
+    }
+}
+
+// --- the manager -----------------------------------------------------------
+
+pub struct Options {
+    pub config: Config,
+    pub store: Arc<Store>,
+    /// The server version sent in `ServerHello`.
+    pub version: String,
+    pub log: Arc<dyn Fn(&str) + Send + Sync>,
+    pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    pub hello_timeout: Duration,
+    pub auth_timeout: Duration,
+    pub idle_timeout: Duration,
+    pub outbound_queue: usize,
+}
+
+impl Options {
+    pub fn new(config: Config, store: Arc<Store>, version: &str) -> Options {
+        Options {
+            config,
+            store,
+            version: version.to_string(),
+            log: Arc::new(|_| {}),
+            now: Arc::new(state::system_now),
+            hello_timeout: DEFAULT_HELLO_TIMEOUT,
+            auth_timeout: DEFAULT_AUTH_TIMEOUT,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            outbound_queue: DEFAULT_OUTBOUND_QUEUE,
+        }
+    }
+}
+
+/// Owns the state and serves sessions (Go: `session.Manager`).
+pub struct Manager {
+    state: Mutex<State>,
+    server_id: Vec<u8>,
+    version: String,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    hello_timeout: Duration,
+    auth_timeout: Duration,
+    idle_timeout: Duration,
+    outbound_queue: usize,
+    admitted: AtomicUsize,
+    closed: AtomicBool,
+}
+
+impl Manager {
+    /// Loads the state (channels, ACLs, bans, the bootstrap token) from the
+    /// store and reads the installation id.
+    pub fn start(opts: Options) -> Result<Arc<Manager>, String> {
+        let id_hex = opts
+            .store
+            .get_meta(crate::store::META_SERVER_ID)
+            .map_err(|e| format!("read server id: {e}"))?;
+        let server_id = unhex(&id_hex)
+            .filter(|b| b.len() == SERVER_ID_SIZE)
+            .ok_or_else(|| format!("server id {id_hex:?} is not 16 hex bytes"))?;
+        let state = State::new(state::Options {
+            config: opts.config,
+            store: opts.store,
+            server_id: server_id.clone(),
+            now: opts.now.clone(),
+            log: opts.log.clone(),
+        })?;
+        Ok(Arc::new(Manager {
+            state: Mutex::new(state),
+            server_id,
+            version: opts.version,
+            log: opts.log,
+            now: opts.now,
+            hello_timeout: opts.hello_timeout,
+            auth_timeout: opts.auth_timeout,
+            idle_timeout: opts.idle_timeout,
+            outbound_queue: opts.outbound_queue.max(1),
+            admitted: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+        }))
+    }
+
+    /// Admitted sessions (for `/healthz`).
+    pub fn sessions(&self) -> usize {
+        self.admitted.load(Ordering::SeqCst)
+    }
+
+    /// The admin bootstrap token armed at this start ("" if none).
+    pub fn bootstrap_token(&self) -> String {
+        self.state.lock().unwrap().bootstrap_token().to_string()
+    }
+
+    /// Runs `f` on the state (tests, status).
+    pub fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut self.state.lock().unwrap())
+    }
+
+    /// Ends every session with `Shutdown`; later sessions are refused the
+    /// same way.
+    pub fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.state.lock().unwrap().shutdown();
+    }
+
+    fn log(&self, line: &str) {
+        (self.log)(line);
+    }
+
+    /// The handler of a WebTransport session.
+    pub fn quic_handler(self: &Arc<Self>) -> crate::quic::Handler {
+        let m = self.clone();
+        Arc::new(move |s| {
+            let m = m.clone();
+            Box::pin(async move { m.serve(Arc::new(QuicTransport(s))).await })
+        })
+    }
+
+    /// The handler of a relay session.
+    pub fn relay_handler(self: &Arc<Self>) -> crate::relay::Handler {
+        let m = self.clone();
+        Arc::new(move |s| {
+            let m = m.clone();
+            Box::pin(async move { m.serve(Arc::new(RelayTransport(s))).await })
+        })
+    }
+
+    /// Serves one session until it ends.
+    pub async fn serve<T: Transport>(self: &Arc<Self>, t: Arc<T>) {
+        if self.closed.load(Ordering::SeqCst) {
+            t.close_with_error(
+                CloseCode::remove(RemoveReason::Shutdown),
+                "server shutting down",
+            );
+            return;
+        }
+        let start = Instant::now();
+        let control = tokio::time::timeout(self.hello_timeout, async {
+            tokio::select! {
+                c = t.accept_control() => c,
+                _ = t.closed() => None,
+            }
+        })
+        .await;
+        let (w, mut r) = match control {
+            Ok(Some(Some(streams))) => streams,
+            Ok(Some(None)) => {
+                t.close_with_error(
+                    CLOSE_PROTOCOL_ERROR,
+                    "the first stream must be the control stream",
+                );
+                return;
+            }
+            Ok(None) => return,
+            Err(_) => {
+                t.close_with_error(
+                    CloseCode::reject(RejectReason::AuthTimeout),
+                    "no control stream",
+                );
+                return;
+            }
+        };
+        let (tx, rx) = mpsc::channel(self.outbound_queue);
+        let h = Arc::new(Handle {
+            tx,
+            close: Mutex::new(None),
+            close_req: AtomicBool::new(false),
+            wake: Notify::new(),
+        });
+        let wtask = tokio::spawn(writer(t.clone(), h.clone(), rx, w));
+
+        let admitted = self.handshake(&t, &h, &mut r, start).await;
+        if let Some(session) = admitted {
+            self.admitted.fetch_add(1, Ordering::SeqCst);
+            t.authenticated();
+            let (reason, msg) = self.read_control(&t, &h, &mut r, session).await;
+            self.state.lock().unwrap().leave(session, reason, &msg);
+            self.admitted.fetch_sub(1, Ordering::SeqCst);
+        }
+        // Whatever happened, the session ends here.
+        h.close(CLOSE_NORMAL, "");
+        let _ = wtask.await;
+        let (code, msg) = h
+            .close
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or((CLOSE_NORMAL, String::new()));
+        t.close_with_error(code, &msg);
+    }
+
+    fn reject_with(&self, h: &Handle, rj: pb::Reject) {
+        let msg = pb::ServerMessage {
+            msg: Some(pb::server_message::Msg::Reject(rj.clone())),
+            ..Default::default()
+        };
+        if let Ok(f) = state::encode_frame(&msg) {
+            h.send(f);
+        }
+        h.close(
+            CloseCode(neo_wire::CLOSE_REJECT_BASE + rj.reason as u32),
+            &rj.message,
+        );
+    }
+
+    /// Hello -> ServerHello -> Authenticate -> Join. Returns the session id
+    /// once admitted; otherwise the session is already being closed.
+    async fn handshake<T: Transport>(
+        &self,
+        t: &Arc<T>,
+        h: &Arc<Handle>,
+        r: &mut BoxRead,
+        start: Instant,
+    ) -> Option<u32> {
+        let timeout = |this: &Self| {
+            this.reject_with(
+                h,
+                pb::Reject {
+                    reason: pb::RejectReason::AuthTimeout as i32,
+                    message: "handshake timed out".into(),
+                    ban_expires_unix: 0,
+                },
+            )
+        };
+        macro_rules! next_msg {
+            ($deadline:expr) => {
+                match tokio::time::timeout_at(
+                    $deadline,
+                    read_frame::<pb::ClientMessage, _>(&mut *r),
+                )
+                .await
+                {
+                    Err(_) => {
+                        timeout(self);
+                        return None;
+                    }
+                    Ok(Err(FrameError::TooLarge)) => {
+                        h.close(CLOSE_FRAME_TOO_LARGE, "control frame too large");
+                        return None;
+                    }
+                    Ok(Err(_)) => {
+                        h.close(CLOSE_NORMAL, "");
+                        return None;
+                    }
+                    Ok(Ok(m)) => m,
+                }
+            };
+        }
+
+        let m = next_msg!(start + self.hello_timeout);
+        let Some(pb::client_message::Msg::Hello(hello)) = m.msg else {
+            h.close(CLOSE_PROTOCOL_ERROR, "expected Hello");
+            return None;
+        };
+        if hello.proto_major != PROTO_MAJOR {
+            self.reject_with(
+                h,
+                pb::Reject {
+                    reason: pb::RejectReason::WrongVersion as i32,
+                    message: format!(
+                        "protocol {} is not supported (server speaks {PROTO_MAJOR})",
+                        hello.proto_major
+                    ),
+                    ban_expires_unix: 0,
+                },
+            );
+            return None;
+        }
+
+        let mut challenge = vec![0u8; CHALLENGE_SIZE];
+        let _ = getrandom::fill(&mut challenge);
+        let password_required = !self
+            .state
+            .lock()
+            .unwrap()
+            .config()
+            .server_password
+            .is_empty();
+        let sh = pb::ServerMessage {
+            msg: Some(pb::server_message::Msg::ServerHello(pb::ServerHello {
+                proto_major: PROTO_MAJOR,
+                proto_minor: 0,
+                server_version: self.version.clone(),
+                challenge: challenge.clone(),
+                server_id: self.server_id.clone(),
+                password_required,
+            })),
+            ..Default::default()
+        };
+        let sent = state::encode_frame(&sh).is_ok_and(|f| h.send(f));
+        if !sent {
+            h.close(CLOSE_INTERNAL, "could not send ServerHello");
+            return None;
+        }
+
+        let m = next_msg!(Instant::now() + self.auth_timeout);
+        let Some(pb::client_message::Msg::Authenticate(auth)) = m.msg else {
+            h.close(CLOSE_PROTOCOL_ERROR, "expected Authenticate");
+            return None;
+        };
+        let bad_sig = |why: &str| -> Option<u32> {
+            self.log(&format!("session: bad signature: {why}"));
+            self.reject_with(
+                h,
+                pb::Reject {
+                    reason: pb::RejectReason::BadSignature as i32,
+                    message: "identity verification failed".into(),
+                    ban_expires_unix: 0,
+                },
+            );
+            None
+        };
+        if auth.key_type != pb::KeyType::EcdsaP256Sha256 as i32 {
+            return bad_sig("key type");
+        }
+        let raw = t.authority();
+        let norm = neo_e2ee::normalize_authority(&raw);
+        let spki = &auth.public_key_spki;
+        let signed = |authority: &str| {
+            neo_e2ee::verify_signature(
+                spki,
+                &neo_e2ee::auth_transcript(authority, &challenge, &self.server_id),
+                &auth.signature,
+            )
+        };
+        if let Err(e) = signed(&norm)
+            && (raw == norm || signed(&raw).is_err())
+        {
+            return bad_sig(&format!("{e:?}"));
+        }
+        // The end-to-end encryption agreement key (docs/e2ee.md section 2.1):
+        // required, there is no unencrypted client.
+        let Some(ek) = auth.e2ee_key.clone() else {
+            return bad_sig("no e2ee key");
+        };
+        if let Err(e) =
+            neo_e2ee::verify_agreement_key(spki, &self.server_id, &ek.dh_public, &ek.signature)
+        {
+            return bad_sig(&format!("e2ee key: {e:?}"));
+        }
+
+        let fingerprint = neo_e2ee::fingerprint(spki);
+        let public_key = spki.clone();
+        let e2ee_key = pb::E2eeKey {
+            dh_public: ek.dh_public.clone(),
+            signature: ek.signature.clone(),
+            identity_spki: public_key.clone(),
+        };
+        let join = Join {
+            conn: h.clone(),
+            hello,
+            public_key,
+            e2ee_key,
+            auth,
+            fingerprint,
+            addr: state::unmap(t.remote_addr().ip()),
+            bridged: false,
+            transport: t.kind(),
+        };
+        let result = self.state.lock().unwrap().join(join);
+        match result {
+            JoinResult::Joined(session) => Some(session),
+            JoinResult::Reject(rj) => {
+                self.reject_with(h, rj);
+                None
+            }
+            JoinResult::Err(e) => {
+                self.log(&format!("session: join failed: {e}"));
+                h.close(CLOSE_INTERNAL, "internal error");
+                None
+            }
+        }
+    }
+
+    /// Reads requests until the stream ends; returns why.
+    async fn read_control<T: Transport>(
+        &self,
+        t: &Arc<T>,
+        h: &Arc<Handle>,
+        r: &mut BoxRead,
+        session: u32,
+    ) -> (RemoveReason, String) {
+        loop {
+            let m = match tokio::time::timeout(
+                self.idle_timeout,
+                read_frame::<pb::ClientMessage, _>(r),
+            )
+            .await
+            {
+                Err(_) => return (RemoveReason::Timeout, "connection timed out".into()),
+                Ok(Ok(m)) => m,
+                Ok(Err(FrameError::TooLarge)) => {
+                    h.close(CLOSE_FRAME_TOO_LARGE, "control frame too large");
+                    return (
+                        RemoveReason::ProtocolError,
+                        "control frame too large".into(),
+                    );
+                }
+                Ok(Err(FrameError::Decode(_))) => {
+                    h.close(
+                        CloseCode::remove(RemoveReason::ProtocolError),
+                        "malformed control message",
+                    );
+                    return (
+                        RemoveReason::ProtocolError,
+                        "malformed control message".into(),
+                    );
+                }
+                Ok(Err(_)) => return (RemoveReason::Left, String::new()),
+            };
+            use pb::client_message::Msg;
+            match m.msg {
+                None => return (RemoveReason::ProtocolError, "empty ClientMessage".into()),
+                Some(Msg::Hello(_) | Msg::Authenticate(_)) => {
+                    return (
+                        RemoveReason::ProtocolError,
+                        "handshake message after authentication".into(),
+                    );
+                }
+                Some(Msg::Ping(p)) => {
+                    let pong = pb::Pong {
+                        client_time_us: p.client_time_us,
+                        server_time_us: ((self.now)() / 1000) as u64,
+                        dgram_recv: 0,
+                        dgram_lost: 0,
+                        quic_rtt_us: t.rtt().as_micros().min(u128::from(u32::MAX)) as u32,
+                    };
+                    self.reply(h, session, m.req, pb::server_message::Msg::Pong(pong));
+                }
+                Some(_) => {
+                    if m.req != 0 {
+                        self.reply(
+                            h,
+                            session,
+                            m.req,
+                            pb::server_message::Msg::Result(pb::Result {
+                                code: pb::Code::Unimplemented as i32,
+                                message: "this request is not implemented yet".into(),
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends one reply to a request; a full queue removes the session.
+    fn reply(&self, h: &Arc<Handle>, session: u32, req: u32, msg: pb::server_message::Msg) {
+        let m = pb::ServerMessage {
+            req,
+            msg: Some(msg),
+            ..Default::default()
+        };
+        let Ok(frame) = state::encode_frame(&m) else {
+            return;
+        };
+        if !h.send(frame) {
+            self.state.lock().unwrap().leave(
+                session,
+                RemoveReason::SlowConsumer,
+                "outbound queue full",
+            );
+        }
+    }
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_ids_decode() {
+        assert_eq!(unhex("00ff10").unwrap(), vec![0, 255, 16]);
+        assert!(unhex("0").is_none());
+        assert!(unhex("zz").is_none());
+    }
+
+    #[tokio::test]
+    async fn frames_round_trip_and_end_cleanly() {
+        let m = pb::ClientMessage {
+            req: 7,
+            msg: Some(pb::client_message::Msg::Ping(pb::Ping {
+                client_time_us: 99,
+                ..Default::default()
+            })),
+        };
+        let mut bytes = m.encode_length_delimited_to_vec();
+        bytes.extend_from_slice(&m.encode_length_delimited_to_vec());
+        let mut r = bytes.as_slice();
+        let a: pb::ClientMessage = read_frame(&mut r).await.unwrap();
+        assert_eq!(a, m);
+        let _: pb::ClientMessage = read_frame(&mut r).await.unwrap();
+        assert!(matches!(
+            read_frame::<pb::ClientMessage, _>(&mut r).await,
+            Err(FrameError::Eof)
+        ));
+    }
+
+    #[tokio::test]
+    async fn frame_errors_are_told_apart() {
+        // Truncated: declares 5 bytes, has 2.
+        let mut r: &[u8] = &[5, 1, 2];
+        assert!(matches!(
+            read_frame::<pb::ClientMessage, _>(&mut r).await,
+            Err(FrameError::Truncated)
+        ));
+        // Truncated inside the length.
+        let mut r: &[u8] = &[0x80];
+        assert!(matches!(
+            read_frame::<pb::ClientMessage, _>(&mut r).await,
+            Err(FrameError::Truncated)
+        ));
+        // Over 256 KiB.
+        let mut big = Vec::new();
+        let mut n = (MAX_FRAME_SIZE + 1) as u64;
+        while n >= 0x80 {
+            big.push((n as u8 & 0x7f) | 0x80);
+            n >>= 7;
+        }
+        big.push(n as u8);
+        let mut r = big.as_slice();
+        assert!(matches!(
+            read_frame::<pb::ClientMessage, _>(&mut r).await,
+            Err(FrameError::TooLarge)
+        ));
+        // Not a protobuf message: a field header with a bad wire type.
+        let mut r: &[u8] = &[2, 0xff, 0xff];
+        assert!(matches!(
+            read_frame::<pb::ClientMessage, _>(&mut r).await,
+            Err(FrameError::Decode(_))
+        ));
+    }
+}

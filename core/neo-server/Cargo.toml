@@ -32,6 +32,13 @@ async-trait = "0.1"
 sha2 = "0.10"
 # Stream kinds and close codes: the same crate the clients use.
 neo-wire = { path = "../neo-wire" }
+# The session layer: the protobuf messages, the identity and agreement-key
+# checks the clients sign with, and the username patterns (RE2 is a subset of
+# the regex crate's syntax).
+neo-proto = { path = "../neo-proto" }
+neo-e2ee = { path = "../neo-e2ee" }
+prost = "0.14"
+regex = "1"
 # gzip of the text and WebAssembly assets (Go: compress/gzip, best compression).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 

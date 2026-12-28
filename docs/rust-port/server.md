@@ -57,11 +57,11 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   `Alt-Svc` is sent: `wtransport` answers only the WebTransport CONNECT, so
   plain HTTP/3 requests (the web client, `/api/v1/info` over h3) are **not
   served** and a browser following `h3=` would find nothing.
-- **Sessions are not served yet.** The session layer is not ported: the
-  server's handler closes every accepted session with code 4 ("this server
-  cannot serve sessions yet"), which clients treat as final. The `Handler`
-  (`quic::Handler`) is where it plugs in. The relay uses the same handler
-  shape (`relay::Handler`) and closes with the same code.
+- **Sessions: join only** (see "Sessions, authentication and state" below).
+  `quic::Handler` and `relay::Handler` are filled by `session::Manager`; the
+  handshake, admission and the join snapshot work, and after the join only
+  `Ping` is answered. Everything else a client can request after joining is
+  answered `UNIMPLEMENTED` (or ignored when `req` is 0).
 
 ## The WebSocket relay (`relay.rs`)
 
@@ -90,7 +90,8 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
 - **The TCP listener is async now** (tokio, TLS by `tokio-rustls`), because
   the TLS stream must outlive the HTTP upgrade. Plain HTTP behaviour is
   unchanged (the parity tests still pass).
-- **Sessions are not served yet**: the binary's handler closes with code 4.
+- **Sessions** use the same `session::Manager` as WebTransport, through
+  `relay::Handler` (an adapter over the relay's streams).
 - **Not covered end to end**: the server's 10 s PING / 30 s idle timeout and
   the stream-kind timeout over the relay (the client library always writes
   the kind byte at once); they are in the mux and unit-tested only.
@@ -107,6 +108,53 @@ the certificate by hash against a listener per test: path, origin, rate, cap,
 stream kinds, datagrams, close codes, shutdown, rotation) and `quic_bin.rs`
 (the binary: `info` → hashes → session, and the origin flags). Run them with
 `cargo test -p neo-server`; each test starts and stops its own server.
+
+## Sessions, authentication and state (`session.rs`, `state.rs`, `acl.rs`, `config.rs`)
+
+Ports of `server/internal/session`, `state` (join path), `acl` and the parts
+of `config` the join needs. Both transports feed one `session::Manager`.
+
+- **Handshake.** Hello (5 s) → ServerHello (32-byte challenge, 16-byte server
+  id, `password_required`, protocol 2) → Authenticate (10 s). The signature is
+  ECDSA P-256 over `"mumble-neo/1 auth\0"` + authority + challenge + server
+  id (normalised authority, then the raw one); the E2EE agreement key must be
+  present and signed by the same identity. Failures are a `Reject` and the
+  close code 100 + reason (wrong version 101, … bad signature 107, timeout
+  108, registered-only 110, link code 111).
+- **Admission order** (as in Go): bans (an `-admin-fingerprints` key is exempt)
+  → registered-key lookup → link code / admin bootstrap token → server
+  password (registered users skip it) → registered-only → username (sanitise,
+  regex, not a registered name) → replacement of the same key/account (close
+  204) → name in use → `max-users` → snapshot.
+- **Snapshot.** `ServerConfig`, `ChannelState`s parents first, `UserState`s,
+  `ServerSync` as one write; everyone else gets a `UserState` delta with a new
+  `state_version` (the join itself is a delta, as in Go). A registered user
+  returns to its last channel when `remember-channel` is on and Enter is allowed.
+- **Permissions.** `acl.rs` is the murmur port: path walk, `inherit_acl`,
+  group expressions (`! ~ # $`, `all auth strong in out sub`), root-only bits,
+  superuser = all, and a per-session cache with a generation counter.
+- **Settings.** Runtime settings stored in the `config` table win over flags;
+  the session flags (`-username-regex`, `-remember-channel`, `-welcome-text`,
+  limits, …) are accepted on the command line and as `MUMBLE_NEO_<NAME>`.
+- **Admin bootstrap token.** Armed at start on an empty store (or from
+  `-admin-token`), redeemed once: creates the account and key, joins the
+  `admin` group at the root, deletes the token.
+- **After the join:** `Ping` → `Pong`; a malformed or empty message, or a
+  Hello/Authenticate, removes the user with a protocol error (207); idle
+  60 s → timeout (203); a full outbound queue → slow consumer.
+
+Not ported yet, and visible to clients: every request after the join except
+`Ping` (answered `UNIMPLEMENTED`), voice and video relaying (`ServerConfig`
+advertises `screen_share.enabled` and `camera.enabled` as false), key link
+codes (none can exist, so every `key_link_code` is "invalid or expired"), and
+messages to channels and users. One known difference: Go's RE2 `\w` is ASCII,
+and the port compiles the regex with Unicode off to match, but non-ASCII
+literals and `.` over multi-byte characters behave differently.
+
+Tests: `tests/session.rs` (28 tests with the real client transport over the
+relay: handshake, snapshot contents and versions, every reject code, bans,
+registered users, bootstrap token, replacement, shutdown) and the unit tests
+in the four modules.
 
 ## Choosing the binary
 
