@@ -474,6 +474,115 @@ fn a_failed_migration_leaves_the_old_version_in_place() {
     assert_eq!(s.schema_version().unwrap(), LATEST);
 }
 
+fn raw_schema_version(path: &Path) -> String {
+    Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_migration_that_fails_rolls_back_and_the_next_open_retries_it() {
+    // An index named like the one 0007 creates is in its way: the
+    // migration's ALTER TABLE runs, its CREATE INDEX fails, and the whole
+    // migration rolls back (Go: one transaction per migration).
+    let dir = copy_fixture(6);
+    let path = dir.path().join(FILE_NAME);
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch("CREATE INDEX blobs_pending ON blobs(created)")
+        .unwrap();
+    let before = row_counts(&c);
+    drop(c);
+    match Store::open_dir(dir.path()) {
+        Err(e) => assert!(
+            e.to_string().contains("migration 0007_blob_pending.sql"),
+            "{e}"
+        ),
+        Ok(_) => panic!("the migration did not fail"),
+    }
+    let c = Connection::open(&path).unwrap();
+    assert_eq!(raw_schema_version(&path), "6");
+    assert!(
+        !has_column(&c, "blobs", "pending_until"),
+        "the ALTER TABLE was rolled back"
+    );
+    assert_eq!(row_counts(&c), before);
+    // The obstacle gone, the next open runs the migration again.
+    c.execute_batch("DROP INDEX blobs_pending").unwrap();
+    drop(c);
+    let s = Store::open_dir(dir.path()).unwrap();
+    assert_eq!(s.schema_version().unwrap(), LATEST);
+    assert_upgraded(&s, 6);
+}
+
+#[test]
+fn a_failed_upgrade_keeps_the_migrations_before_the_one_that_failed() {
+    // From schema 4, 0005 commits, 0006 fails (an index in the way of its
+    // users_last_used): the database stays at 5, as Go leaves it.
+    let dir = copy_fixture(4);
+    let path = dir.path().join(FILE_NAME);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE INDEX users_last_used ON blobs(created)")
+        .unwrap();
+    let e = Store::open_dir(dir.path()).err().expect("0006 must fail");
+    assert!(
+        e.to_string().contains("migration 0006_user_last_used.sql"),
+        "{e}"
+    );
+    assert_eq!(raw_schema_version(&path), "5");
+    let c = Connection::open(&path).unwrap();
+    assert!(has_column(&c, "guest_avatars", "last_used"), "0005 stays");
+    assert!(!has_column(&c, "users", "last_used"), "0006 rolled back");
+    c.execute_batch("DROP INDEX users_last_used").unwrap();
+    drop(c);
+    let s = Store::open_dir(dir.path()).unwrap();
+    assert_upgraded(&s, 4);
+}
+
+#[test]
+fn a_key_without_spki_bytes_is_stored_as_null_like_go() {
+    // Go writes a nil SPKI as NULL; scripts/rust-port/store-roundtrip.sh
+    // compares the rows each side writes.
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open_dir(dir.path()).unwrap();
+    let id = s
+        .create_user(
+            &RegisteredUser {
+                name: "nokey".into(),
+                ..RegisteredUser::default()
+            },
+            &UserKey {
+                fingerprint: "aa".into(),
+                ..UserKey::default()
+            },
+        )
+        .unwrap();
+    s.add_key(&UserKey {
+        fingerprint: "bb".into(),
+        user_id: id,
+        spki: vec![1],
+        ..UserKey::default()
+    })
+    .unwrap();
+    drop(s);
+    let c = Connection::open(dir.path().join(FILE_NAME)).unwrap();
+    let kinds: Vec<String> = c
+        .prepare("SELECT typeof(spki) FROM user_keys ORDER BY fingerprint")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(kinds, ["null", "blob"]);
+    let s = Store::open_dir(dir.path()).unwrap();
+    assert!(s.key_by_fingerprint("aa").unwrap().spki.is_empty());
+}
+
 #[test]
 fn users_keys_and_names_follow_the_go_contract() {
     let dir = copy_fixture(7);

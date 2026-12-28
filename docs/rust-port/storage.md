@@ -17,7 +17,11 @@ the Rust store is deliberately stricter or different.
   timeout; writes on one connection with `BEGIN IMMEDIATE`, reads on a separate
   read-only one. Close checkpoints the WAL.
 - **Values.** Times are Unix nanoseconds (0 = unset), hashes are 32-byte BLOBs
-  (NULL = none), permission masks are integers.
+  (NULL = none), permission masks are integers. A key with no SPKI bytes is
+  stored as NULL, as Go stores a nil slice (both read it back as empty).
+- **Failed migrations.** Each migration is one transaction: one that fails
+  leaves no trace, the ones before it stay committed, and the next open
+  retries it.
 - **Errors.** UNIQUE and PRIMARY KEY violations are `Conflict`, a missing row
   is `NotFound`, a closed store is `Closed`, as the Go sentinels.
 
@@ -103,6 +107,36 @@ NEO_UPDATE_FIXTURES=1 go test ./internal/store/sqlite -run 'TestRegenerate'
 ```
 
 Checks: `go test ./internal/store/...`, and in `core/`:
-`cargo test -p neo-server` (`tests/store.rs` upgrades every `vN` fixture and
-checks restart; `tests/restart.rs` reopens a store; `tests/parity.rs` is
-everything above).
+`cargo test -p neo-server` (`tests/store.rs` upgrades every `vN` fixture,
+checks restart, and makes a migration fail and retries it;
+`tests/restart.rs` reopens a store; `tests/parity.rs` is everything above).
+
+## The round trip
+
+`scripts/rust-port/store-roundtrip.sh` makes each store reopen what the other
+wrote, in both directions. Needs Go, cargo and Node (for `node:sqlite`), works
+in one scratch directory, which it removes, and listens on nothing.
+`NEO_ROUNDTRIP_KEEP=DIR` keeps the dumps and the log.
+
+The operations are `server/internal/store/sqlite/crossimpl_test.go` and
+`core/neo-server/tests/cross_impl.rs` (skipped unless the script runs them):
+`seed` fills a fresh database with boundary values (uint32 ids and
+`max_users`, int32 positions, all-ones permission masks, int64 times, a ban
+expiring at the largest int64); `mutate` updates, deletes (with the cascades
+to keys, group members, ACL entries, links and groups), publishes, expires
+and prunes pending blobs, and tries writes that must fail whole (a duplicate
+name or key leaves no user, key or used id); `dump` prints everything the
+store API returns. `scripts/rust-port/store-raw.mjs` prints every row with its
+storage class through a third SQLite. The script checks:
+
+1. Go seeds; Go and Rust read it the same. Rust mutates it and Go mutates a
+   copy: both read the same from each, and the rows are identical. The same
+   with Rust seeding, and both directions end identical.
+2. Every fixture `v1` to `v7`, upgraded by Go and by Rust: each reads the
+   other's upgrade the same, and the rows are identical (the clock values
+   migrations 0005 and 0006 write are compared as "now").
+3. Schema 8 is refused by both, and the file is left as it was.
+4. A migration that fails (an index in the way of 0007's, and of 0006's in an
+   upgrade from schema 4, which stops at 5): no trace, the same rows from Go
+   and Rust, and once the index is gone the retry reaches schema 7 and each
+   reads the other's result the same.

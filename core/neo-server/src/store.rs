@@ -1667,7 +1667,9 @@ fn insert_key(tx: &Transaction, k: &UserKey) -> Result<()> {
         params![
             norm_fp(&k.fingerprint),
             k.user_id,
-            k.spki,
+            // No key bytes are NULL, as Go writes a nil SPKI (read back as
+            // empty either way).
+            (!k.spki.is_empty()).then_some(&k.spki),
             k.added,
             k.last_used
         ],
