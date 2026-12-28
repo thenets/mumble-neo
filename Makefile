@@ -192,6 +192,13 @@ public-guard: ## Nothing private in the tracked files (scripts/public-guard.sh t
 	scripts/public-guard.sh tree
 	scripts/public-guard.test.sh
 
+.PHONY: parity
+GO_SERVER   ?= server/bin/mumble-neo
+RUST_SERVER ?= core/target/release/mumble-neo
+CASE        ?= join-admission
+parity: ## One recorded client scenario against two server binaries, transcripts compared: make parity GO_SERVER=... RUST_SERVER=... CASE=join-admission [REPEAT=10 PARITY_SHOW=1]
+	scripts/rust-port/parity-case.sh "$(CASE)" "$(GO_SERVER)" "$(RUST_SERVER)"
+
 .PHONY: notices notices-check
 # docs/licensing.md. Both read the Go module cache (go list may download a
 # module, as a build would) and web/node_modules.
