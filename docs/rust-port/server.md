@@ -79,7 +79,10 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   policy, per-IP token bucket, unauthenticated-session cap) is built in `main`
   and handed to both listeners, so a client cannot double its budget by
   switching transports. Order: Origin 403, rate 429, cap 503 (WebTransport
-  answers the cap with 429: its CONNECT layer has no 503).
+  answers the cap with 429: its CONNECT layer has no 503), and only then the
+  WebSocket version and key (400), as in Go: a malformed key costs a rate
+  token and briefly a slot. The key must be base64 of 16 bytes and appear
+  once. Details and the differential: `ws-handshake-parity.md`.
 - **Behind a proxy.** `-trusted-proxies` (env `MUMBLE_NEO_TRUSTED_PROXIES`,
   comma-separated IPs or CIDRs): the client address is the right-most
   untrusted `X-Forwarded-For` hop, the authority a trusted proxy's right-most

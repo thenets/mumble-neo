@@ -512,6 +512,202 @@ fn the_rate_limit_and_the_unauthenticated_cap_answer_429_and_503() {
     });
 }
 
+/// Status and body of one upgrade request, with `extra` as its header lines.
+fn answer(port: u16, extra: &str) -> (u16, String) {
+    let (code, _, body) = server::get("127.0.0.1", &port.to_string(), "/neo/v1/ws", extra).unwrap();
+    (code, body)
+}
+
+const SUB: &str = "Sec-WebSocket-Protocol: neo.v1\r\n";
+const GOOD_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+
+/// The upgrade headers with the key line (and optionally the version) chosen
+/// by the test.
+fn handshake(version: &str, key_lines: &str) -> String {
+    format!("Connection: Upgrade\r\nUpgrade: websocket\r\n{SUB}{version}{key_lines}")
+}
+
+const V13: &str = "Sec-WebSocket-Version: 13\r\n";
+
+/// The Go reference (`websocket.Accept` behind relay.go) refuses a malformed
+/// key with its own message: base64 of exactly 16 bytes, not repeated. The
+/// differential script `scripts/rust-port/ws-handshake-parity.sh` compares the
+/// two servers' answers byte for byte; these are the same cases, offline.
+#[test]
+fn malformed_keys_are_refused_with_the_go_messages() {
+    let f = Fixture::start(echo());
+    let key = |k: &str| format!("Sec-WebSocket-Key: {k}\r\n");
+    let violation = |m: &str| (400, format!("WebSocket protocol violation: {m}\n"));
+    let invalid = |k: &str| {
+        violation(&format!(
+            "invalid Sec-WebSocket-Key {k}, must be a 16 byte base64 encoded string"
+        ))
+    };
+
+    for (what, lines, want) in [
+        (
+            "absent",
+            String::new(),
+            violation("missing Sec-WebSocket-Key"),
+        ),
+        ("empty", key(""), violation("missing Sec-WebSocket-Key")),
+        ("short", key("abc"), invalid("\"abc\"")),
+        (
+            "15 bytes",
+            key("dGhlIHNhbXBsZSBub25j"),
+            invalid("\"dGhlIHNhbXBsZSBub25j\""),
+        ),
+        (
+            "unpadded 16 bytes",
+            key("AAAAAAAAAAAAAAAAAAAAAA"),
+            invalid("\"AAAAAAAAAAAAAAAAAAAAAA\""),
+        ),
+        (
+            "17 bytes",
+            key("AAAAAAAAAAAAAAAAAAAAAAA="),
+            invalid("\"AAAAAAAAAAAAAAAAAAAAAAA=\""),
+        ),
+        (
+            "18 bytes in 24 characters",
+            key("AAAAAAAAAAAAAAAAAAAAAAAA"),
+            invalid("\"AAAAAAAAAAAAAAAAAAAAAAAA\""),
+        ),
+        (
+            "24 characters outside the alphabet",
+            key("!!!!!!!!!!!!!!!!!!!!!!=="),
+            invalid("\"!!!!!!!!!!!!!!!!!!!!!!==\""),
+        ),
+        (
+            "url-safe alphabet",
+            key("____________________=="),
+            invalid("\"____________________==\""),
+        ),
+        (
+            "padding in the middle",
+            key("AAAAAAAAAA==AAAAAAAAAA=="),
+            invalid("\"AAAAAAAAAA==AAAAAAAAAA==\""),
+        ),
+        ("quote", key("a\"b"), invalid("\"a\\\"b\"")),
+        ("backslash", key("a\\b"), invalid("\"a\\\\b\"")),
+        ("non-ASCII, quoted as is", key("ключ"), invalid("\"ключ\"")),
+        (
+            "twice, the same",
+            key(GOOD_KEY) + &key(GOOD_KEY),
+            violation("multiple Sec-WebSocket-Key headers"),
+        ),
+        (
+            "twice, empty first",
+            key("") + &key(GOOD_KEY),
+            violation("multiple Sec-WebSocket-Key headers"),
+        ),
+        (
+            "twice, bad first",
+            key("abc") + &key(GOOD_KEY),
+            violation("multiple Sec-WebSocket-Key headers"),
+        ),
+    ] {
+        assert_eq!(answer(f.port, &handshake(V13, &lines)), want, "{what}");
+    }
+}
+
+/// With several faults at once the first check in Go's order answers:
+/// method/upgrade headers, subprotocol, Origin (403), rate (429), cap (503),
+/// then the WebSocket library's version and key.
+#[test]
+fn several_faults_at_once_are_answered_in_gos_order() {
+    let f = Fixture::start(echo());
+    let evil = "Origin: https://evil.example\r\n";
+    let bad_key = format!("Sec-WebSocket-Key: abc\r\n");
+    let bad_version = "Sec-WebSocket-Version: 8\r\n";
+    let status = |extra: String| answer(f.port, &extra).0;
+
+    // The version comes before the key.
+    let (code, body) = answer(f.port, &handshake(bad_version, &bad_key));
+    assert_eq!(code, 400);
+    assert!(
+        body.starts_with("unsupported WebSocket protocol version (only 13 is supported): \"8\""),
+        "{body}"
+    );
+    // No version at all is the same refusal, with an empty value.
+    let (code, body) = answer(f.port, &handshake("", &bad_key));
+    assert_eq!(code, 400);
+    assert!(body.ends_with(": \"\"\n"), "{body}");
+
+    // The origin is judged before the version and the key.
+    assert_eq!(
+        status(handshake(bad_version, &format!("{bad_key}{evil}"))),
+        403
+    );
+    assert_eq!(status(handshake(V13, &format!("{bad_key}{evil}"))), 403);
+    assert_eq!(status(handshake(V13, evil)), 403);
+    // The subprotocol before the origin.
+    assert_eq!(
+        status(format!(
+            "Connection: Upgrade\r\nUpgrade: websocket\r\n{bad_version}{bad_key}{evil}"
+        )),
+        400
+    );
+    // The upgrade headers before the key.
+    assert_eq!(
+        status(format!("Connection: Upgrade\r\n{SUB}{V13}{bad_key}")),
+        400
+    );
+}
+
+/// A malformed handshake is refused after the rate and the cap are applied:
+/// it spends a rate token and, while it is judged, a slot (given back).
+#[test]
+fn a_refused_key_spends_a_rate_token_and_gives_its_slot_back() {
+    let hold: relay::Handler =
+        Arc::new(|s: Arc<relay::Session>| Box::pin(async move { s.closed().await }));
+    let bad_key = "Sec-WebSocket-Key: abc\r\n";
+    let bad_version = "Sec-WebSocket-Version: 8\r\n";
+    let evil = "Origin: https://evil.example\r\n";
+
+    // Rate: a burst of 3 and a very slow refill. Three refused keys use it up.
+    let adm = Arc::new(Admission::new(OriginPolicy::default(), 0.001, 3, 100));
+    let f = Fixture::start_with(hold.clone(), adm.clone(), |_| {});
+    for _ in 0..3 {
+        assert_eq!(answer(f.port, &handshake(V13, bad_key)).0, 400);
+    }
+    assert_eq!(
+        adm.unauthenticated(),
+        0,
+        "each refused key gave its slot back"
+    );
+    for extra in [
+        handshake(V13, bad_key),
+        handshake(bad_version, bad_key),
+        handshake(V13, &format!("Sec-WebSocket-Key: {GOOD_KEY}\r\n")),
+    ] {
+        assert_eq!(answer(f.port, &extra).0, 429);
+    }
+    // A foreign Origin is refused before the rate is looked at (and spends nothing).
+    assert_eq!(
+        answer(f.port, &handshake(V13, &format!("{bad_key}{evil}"))).0,
+        403
+    );
+    drop(f);
+
+    // Cap: with the only slot held, a malformed key is 503, not 400.
+    let adm = Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 1));
+    let f = Fixture::start_with(hold, adm.clone(), |_| {});
+    rt().block_on(async {
+        let first = dial_relay(&f.address()).await.unwrap();
+        assert_eq!(adm.unauthenticated(), 1);
+        assert_eq!(answer(f.port, &handshake(V13, bad_key)).0, 503);
+        assert_eq!(answer(f.port, &handshake(bad_version, bad_key)).0, 503);
+        // A refused key does not free the held slot, nor take another.
+        assert_eq!(adm.unauthenticated(), 1);
+        drop(first);
+        wait_until(|| adm.unauthenticated() == 0).await;
+        // With the slot free the key is judged, and the slot stays free.
+        assert_eq!(answer(f.port, &handshake(V13, bad_key)).0, 400);
+        assert_eq!(adm.unauthenticated(), 0);
+        assert!(dial_relay(&f.address()).await.is_ok());
+    });
+}
+
 /// Regression for the intermittent cap failure: a dial that gives up (client
 /// timeout) must not leave an unauthenticated slot taken, so the next dial
 /// gets in, and the cap count is exact on every round. Bounded: 10 rounds,

@@ -141,6 +141,94 @@ pub struct Relay {
     sessions: Mutex<HashMap<u64, Arc<Session>>>,
 }
 
+/// Why the WebSocket library's own checks refuse an upgrade (always 400).
+struct UpgradeError {
+    message: String,
+    /// Extra header lines, each ending in CRLF.
+    extra: &'static str,
+}
+
+/// The checks the Go reference's WebSocket library (`websocket.Accept`) makes
+/// on the headers, in its order: the version (the first header, trimmed, must
+/// be exactly `13`), then the key (not repeated, not empty, and base64 for
+/// exactly 16 bytes). Returns the key.
+fn check_upgrade_headers<'a>(req: &'a Request<'_>) -> Result<&'a str, UpgradeError> {
+    let version = req.header("Sec-WebSocket-Version").map(str::trim);
+    if version != Some("13") {
+        return Err(UpgradeError {
+            message: format!(
+                "unsupported WebSocket protocol version (only 13 is supported): {}",
+                go_quote(version.unwrap_or(""))
+            ),
+            extra: "Sec-WebSocket-Version: 13\r\n",
+        });
+    }
+    let violation = |m: String| UpgradeError {
+        message: format!("WebSocket protocol violation: {m}"),
+        extra: "",
+    };
+    // Repeated headers are refused before an empty one is noticed.
+    let count = req
+        .headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case("Sec-WebSocket-Key"))
+        .count();
+    if count > 1 {
+        return Err(violation("multiple Sec-WebSocket-Key headers".into()));
+    }
+    let key = req.header("Sec-WebSocket-Key").unwrap_or("").trim();
+    if key.is_empty() {
+        return Err(violation("missing Sec-WebSocket-Key".into()));
+    }
+    if !is_16_byte_base64(key) {
+        return Err(violation(format!(
+            "invalid Sec-WebSocket-Key {}, must be a 16 byte base64 encoded string",
+            go_quote(key)
+        )));
+    }
+    Ok(key)
+}
+
+/// Whether `s` is standard base64 (with padding) of exactly 16 bytes: 22
+/// alphabet characters and `==`. As Go's `base64.StdEncoding` it does not
+/// insist that the unused bits of the last character are zero.
+fn is_16_byte_base64(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 24
+        && b[..22]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/')
+        && &b[22..] == b"=="
+}
+
+/// `s` as Go's `%q` writes it: double quoted, `\"` and `\\`, the usual control
+/// escapes, `\xNN` for other ASCII controls, `\u` for other non-printing
+/// characters, everything else as is.
+fn go_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{b}' => out.push_str("\\v"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn header_has_token(req: &Request, name: &str, token: &str) -> bool {
     req.headers
         .iter()
@@ -232,27 +320,6 @@ impl Relay {
         if !header_has_token(req, "Sec-WebSocket-Protocol", RELAY_SUBPROTOCOL) {
             return http_error(&mut io, 400, "subprotocol neo.v1 required").await;
         }
-        let version = req.header("Sec-WebSocket-Version").map(str::trim);
-        if version != Some("13") {
-            // As the Go reference's WebSocket library answers it.
-            let msg = format!(
-                "unsupported WebSocket protocol version (only 13 is supported): {:?}",
-                version.unwrap_or("")
-            );
-            return http_error_with(&mut io, 400, &msg, "Sec-WebSocket-Version: 13\r\n").await;
-        }
-        let key = req.header("Sec-WebSocket-Key").unwrap_or("").trim();
-        if key.is_empty() {
-            return http_error(
-                &mut io,
-                400,
-                "WebSocket protocol violation: missing Sec-WebSocket-Key",
-            )
-            .await;
-        }
-        if key.len() != 24 {
-            return http_error(&mut io, 400, "not a WebSocket handshake").await;
-        }
         if self.closed.load(Ordering::SeqCst) {
             return http_error(&mut io, 503, "server shutting down").await;
         }
@@ -285,6 +352,20 @@ impl Relay {
             ));
             return http_error(&mut io, 503, "server busy").await;
         }
+        // The WebSocket library's own checks come last in Go, after the
+        // origin, the rate and the unauthenticated slot: a request they refuse
+        // has spent a rate token and held a slot (which is given back).
+        let key = match check_upgrade_headers(req) {
+            Ok(k) => k,
+            Err(e) => {
+                adm.release();
+                log(&format!(
+                    "relay upgrade from {remote} failed: {}",
+                    e.message
+                ));
+                return http_error_with(&mut io, 400, &e.message, e.extra).await;
+            }
+        };
         let accept = base64(&Sha1::digest(format!("{key}{WS_GUID}").as_bytes()));
         let head = format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {RELAY_SUBPROTOCOL}\r\n\r\n"
@@ -699,6 +780,70 @@ fn reset_bidi(mut send: SendStream, recv: ReceiveStream, code: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_base64_of_sixteen_bytes() {
+        assert!(is_16_byte_base64("dGhlIHNhbXBsZSBub25jZQ=="));
+        assert!(is_16_byte_base64("AAAAAAAAAAAAAAAAAAAAAA=="));
+        // The unused bits of the last character need not be zero (as in Go).
+        assert!(is_16_byte_base64("AAAAAAAAAAAAAAAAAAAAAB=="));
+        assert!(is_16_byte_base64("+/+/+/+/+/+/+/+/+/+/+/=="));
+        for bad in [
+            "",
+            "abc",
+            "AAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAA=",
+            "AAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "!!!!!!!!!!!!!!!!!!!!!!==",
+            "____________________==",
+            "AAAAAAAAAA==AAAAAAAAAA==",
+            "AAAAAAAAAAAA AAAAAAAAAA==",
+            "ключключключключ==",
+        ] {
+            assert!(!is_16_byte_base64(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn go_quote_matches_percent_q() {
+        assert_eq!(go_quote("abc"), "\"abc\"");
+        assert_eq!(go_quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(go_quote("a\tb\n"), "\"a\\tb\\n\"");
+        assert_eq!(go_quote("\u{1}\u{7f}"), "\"\\x01\\x7f\"");
+        assert_eq!(go_quote("\u{85}"), "\"\\u0085\"");
+        assert_eq!(go_quote("ключ"), "\"ключ\"");
+    }
+
+    #[test]
+    fn the_version_is_judged_before_the_key_and_a_repeated_key_before_an_empty_one() {
+        let h = |v: &[(&str, &str)]| {
+            check_upgrade_headers(&req(v))
+                .map(str::to_string)
+                .map_err(|e| e.message)
+        };
+        assert_eq!(
+            h(&[
+                ("Sec-WebSocket-Version", "13"),
+                ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            ]),
+            Ok("dGhlIHNhbXBsZSBub25jZQ==".to_string())
+        );
+        assert!(
+            h(&[("Sec-WebSocket-Version", "8"), ("Sec-WebSocket-Key", "abc")])
+                .unwrap_err()
+                .starts_with("unsupported WebSocket protocol version")
+        );
+        assert_eq!(
+            h(&[
+                ("Sec-WebSocket-Version", "13"),
+                ("Sec-WebSocket-Key", ""),
+                ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            ])
+            .unwrap_err(),
+            "WebSocket protocol violation: multiple Sec-WebSocket-Key headers"
+        );
+    }
 
     fn req<'a>(headers: &[(&str, &str)]) -> Request<'a> {
         Request {
