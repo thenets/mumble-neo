@@ -138,6 +138,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|cert| cert.sha256.len() == 32 && !cert.pin_mismatch)
         .ok_or_else(|| format!("expected a TOFU prompt: {}", failed.error))?;
     options.pinned_cert_sha256.push(pin.sha256);
+    // The Failed status is delivered a moment before the session thread
+    // clears its running flag, and the setting is refused while it is set.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while client.is_running() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
     if client.camera_set_enabled(true) != 0 {
         return Err("camera_set_enabled failed".into());
     }

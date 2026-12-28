@@ -2,6 +2,7 @@
 mod blob;
 mod camera;
 mod failure;
+mod screen;
 mod session;
 mod voice;
 pub use camera::{CameraFrame, CameraLayerOrder, CameraOrder};
@@ -9,6 +10,7 @@ use neo_proto::{libneo::v1 as abi, neo::v1 as pb};
 use neo_transport as net;
 use p256::pkcs8::DecodePublicKey;
 use prost::Message;
+pub use screen::ScreenEvent;
 use session::Live;
 use std::{
     future::Future,
@@ -36,6 +38,13 @@ pub trait Sink: Send + Sync + 'static {
     fn event(&self, kind: i32, payload: Vec<u8>, droppable: bool);
     fn voice(&self, frame: VoiceFrame);
     fn camera(&self, frame: CameraFrame);
+    /// One frame of a watched screen share (`Client::screen_watch`).
+    fn screen_frame(&self, _frame: CameraFrame) {}
+    /// One decrypted share audio packet of a watched share (`opus`, `seq` in
+    /// 10 ms units, `sender` the sharer).
+    fn share_audio(&self, _frame: VoiceFrame) {}
+    /// What happened to our screen share or to a watch.
+    fn screen_event(&self, _event: ScreenEvent) {}
     #[allow(clippy::result_unit_err)]
     fn sign(&self, msg: &[u8]) -> Result<[u8; 64], ()>;
 }
@@ -110,6 +119,7 @@ struct Inner {
     req: Arc<AtomicU32>,
     blobs: blob::Blobs,
     camera: camera::Camera,
+    screen: screen::Screen,
 }
 pub struct Client {
     inner: Arc<Inner>,
@@ -153,6 +163,7 @@ impl Client {
                 req: Arc::default(),
                 blobs: Default::default(),
                 camera: Default::default(),
+                screen: Default::default(),
             }),
             runner: Mutex::default(),
             closed: false.into(),
@@ -243,7 +254,17 @@ impl Client {
             None | Some(
                 Hello(_) | Authenticate(_) | CameraStart(_) | CameraStop(_) | CameraWatch(_)
             )
-        ) || msg.encoded_len() > net::MAX_MESSAGE_SIZE
+        ) || (self.inner.screen.enabled()
+            && matches!(
+                msg.msg,
+                Some(
+                    ScreenShareStart(_)
+                        | ScreenShareUpdate(_)
+                        | ScreenShareStop(_)
+                        | ScreenShareWatch(_)
+                )
+            ))
+            || msg.encoded_len() > net::MAX_MESSAGE_SIZE
         {
             return -1;
         }

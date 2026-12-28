@@ -169,6 +169,45 @@ pub fn encode_client_voice(v: &ClientVoice<'_>) -> Vec<u8> {
     o.extend(v.body);
     o
 }
+/// Share audio, c->s: `[0x20|flags][seq u16][body]` (docs/protocol.md section 9).
+pub fn encode_client_share_audio(terminator: bool, seq: u16, body: &[u8]) -> Vec<u8> {
+    let mut o = vec![(TYPE_SHARE_AUDIO << 4) | if terminator { FLAG_TERMINATOR } else { 0 }];
+    o.extend(seq.to_be_bytes());
+    o.extend(body);
+    o
+}
+/// Share audio, s->c: `[0x20|flags][uvarint sender][seq u16][body]`. The
+/// result has `context` 0 and no position.
+pub fn parse_server_share_audio(b: &[u8]) -> Result<ServerVoice<'_>> {
+    if b.is_empty() {
+        return Err(Error::ShortDatagram);
+    }
+    if b.len() > MAX_VOICE_BODY {
+        return Err(Error::DatagramTooLarge);
+    }
+    if b[0] >> 4 != TYPE_SHARE_AUDIO {
+        return Err(Error::DatagramType);
+    }
+    if b[0] & 15 & !FLAG_TERMINATOR != 0 {
+        return Err(Error::ReservedFlags);
+    }
+    let (sender, n) = read_varint(&b[1..])?;
+    if sender > u32::MAX as u64 {
+        return Err(Error::BadSender);
+    }
+    let rest = &b[1 + n..];
+    if rest.len() < 2 {
+        return Err(Error::ShortDatagram);
+    }
+    Ok(ServerVoice {
+        context: 0,
+        sender: sender as u32,
+        seq: u16::from_be_bytes([rest[0], rest[1]]),
+        terminator: b[0] & FLAG_TERMINATOR != 0,
+        position: None,
+        body: &rest[2..],
+    })
+}
 pub fn encode_server_voice(v: &ServerVoice<'_>) -> Vec<u8> {
     let mut o = vec![header(v.terminator, v.position.is_some()), v.context];
     put_varint(v.sender as u64, &mut o);
@@ -425,6 +464,28 @@ mod tests {
             read_voice_stream_body(&stream).unwrap(),
             (b.as_slice(), stream.len())
         );
+    }
+    #[test]
+    fn share_audio_wire() {
+        let up = encode_client_share_audio(true, 0x0102, &[7, 8]);
+        assert_eq!(up, [0x21, 1, 2, 7, 8]);
+        // The server rewrites it to [type|flags][sender][seq][body].
+        let down = [0x21, 0xac, 0x02, 1, 2, 7, 8];
+        let v = parse_server_share_audio(&down).unwrap();
+        assert_eq!(
+            (v.sender, v.seq, v.terminator, v.context, v.body),
+            (300, 0x0102, true, 0, &[7u8, 8][..])
+        );
+        assert_eq!(parse_server_share_audio(&[0x02]), Err(Error::DatagramType));
+        assert_eq!(
+            parse_server_share_audio(&[0x22, 1, 0, 0]),
+            Err(Error::ReservedFlags)
+        );
+        assert_eq!(
+            parse_server_share_audio(&[0x20, 1, 0]),
+            Err(Error::ShortDatagram)
+        );
+        assert_eq!(parse_server_share_audio(&[]), Err(Error::ShortDatagram));
     }
     #[test]
     fn limits_and_codes() {
