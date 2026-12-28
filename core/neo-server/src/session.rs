@@ -104,6 +104,15 @@ pub trait Transport: Send + Sync + 'static {
     async fn timed_out(&self) -> bool {
         false
     }
+    /// One datagram; never waits.
+    fn send_datagram(&self, b: &[u8]) -> Result<(), String>;
+    async fn receive_datagram(&self) -> Result<Vec<u8>, String>;
+    /// The largest datagram the path allows now (0: no datagram support).
+    fn max_datagram_size(&self) -> usize;
+    /// The next client-opened unidirectional stream and its kind.
+    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxRead)>;
+    /// Opens a server-to-client unidirectional stream, kind byte written.
+    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxWrite, String>;
 }
 
 /// A WebTransport session.
@@ -144,6 +153,22 @@ impl Transport for QuicTransport {
     async fn timed_out(&self) -> bool {
         self.0.timed_out().await
     }
+    fn send_datagram(&self, b: &[u8]) -> Result<(), String> {
+        self.0.send_datagram(b)
+    }
+    async fn receive_datagram(&self) -> Result<Vec<u8>, String> {
+        self.0.receive_datagram().await
+    }
+    fn max_datagram_size(&self) -> usize {
+        self.0.max_datagram_size().unwrap_or(0)
+    }
+    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxRead)> {
+        let (kind, recv) = self.0.accept_uni_stream().await?;
+        Some((kind, Box::new(recv)))
+    }
+    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxWrite, String> {
+        Ok(Box::new(self.0.open_uni_stream(kind).await?))
+    }
 }
 
 #[async_trait]
@@ -176,6 +201,145 @@ impl Transport for RelayTransport {
     fn kind(&self) -> pb::SessionTransport {
         pb::SessionTransport::Relay
     }
+    fn send_datagram(&self, b: &[u8]) -> Result<(), String> {
+        self.0.send_datagram(b)
+    }
+    async fn receive_datagram(&self) -> Result<Vec<u8>, String> {
+        self.0.receive_datagram().await
+    }
+    fn max_datagram_size(&self) -> usize {
+        RELAY_MAX_DATAGRAM
+    }
+    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxRead)> {
+        let (kind, recv) = self.0.accept_uni_stream().await?;
+        Some((kind, Box::new(recv)))
+    }
+    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxWrite, String> {
+        Ok(Box::new(self.0.open_uni_stream(kind).await?))
+    }
+}
+
+/// The relay carries datagrams of at most this many bytes.
+const RELAY_MAX_DATAGRAM: usize = 1200;
+
+// --- voice -----------------------------------------------------------------
+
+/// What `write_voice_stream_body` frames and the fallback queue holds.
+const FALLBACK_QUEUE: usize = 256;
+const FALLBACK_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const FALLBACK_RETRY_MIN: Duration = Duration::from_millis(250);
+const FALLBACK_RETRY_MAX: Duration = Duration::from_secs(5);
+const FALLBACK_HEALTHY: Duration = Duration::from_secs(10);
+
+/// Delivers voice to one session (Go: `session.sink`): a datagram when it
+/// fits, otherwise the lazily opened 0x13 fallback stream.
+struct SessionSink<T: Transport> {
+    t: Arc<T>,
+    /// The client's `Hello.max_datagram_size`, capped at the voice limit.
+    max: Arc<AtomicUsize>,
+    fb: mpsc::Sender<Vec<u8>>,
+    fb_down: Arc<AtomicBool>,
+}
+
+impl<T: Transport> crate::voice::Sink for SessionSink<T> {
+    fn send_datagram(&self, b: &[u8]) -> Result<(), crate::voice::SinkError> {
+        use crate::voice::SinkError;
+        if b.len() > self.t.max_datagram_size() {
+            return Err(SinkError::TooLarge);
+        }
+        self.t.send_datagram(b).map_err(|_| SinkError::Failed)
+    }
+
+    fn send_fallback(&self, b: &[u8]) -> Result<(), crate::voice::SinkError> {
+        use crate::voice::SinkError;
+        if self.fb_down.load(Ordering::SeqCst) {
+            return Err(SinkError::Failed);
+        }
+        let mut framed = Vec::with_capacity(b.len() + 3);
+        neo_wire::append_voice_stream_body(&mut framed, b);
+        self.fb.try_send(framed).map_err(|_| SinkError::Failed)
+    }
+
+    fn max_datagram_size(&self) -> usize {
+        self.max.load(Ordering::SeqCst)
+    }
+}
+
+/// Owns the server's 0x13 stream for the whole session. It opens one when a
+/// frame is queued; when opening or writing fails it drops what is queued,
+/// waits a backoff (doubling) and opens a fresh stream for the next frame.
+async fn fallback_writer<T: Transport>(
+    t: Arc<T>,
+    mut rx: mpsc::Receiver<Vec<u8>>,
+    down: Arc<AtomicBool>,
+) {
+    fn drain(rx: &mut mpsc::Receiver<Vec<u8>>) {
+        while rx.try_recv().is_ok() {}
+    }
+    let mut backoff = FALLBACK_RETRY_MIN;
+    loop {
+        let Some(first) = rx.recv().await else { return };
+        let opened = Instant::now();
+        let failed = async {
+            let mut w = t
+                .open_uni(neo_wire::StreamKind::VoiceDown)
+                .await
+                .map_err(|_| ())?;
+            let mut batch = first;
+            loop {
+                while batch.len() < 64 << 10 {
+                    match rx.try_recv() {
+                        Ok(f) => batch.extend_from_slice(&f),
+                        Err(_) => break,
+                    }
+                }
+                let wrote = tokio::time::timeout(FALLBACK_WRITE_TIMEOUT, async {
+                    w.write_all(&batch).await?;
+                    w.flush().await
+                })
+                .await;
+                if !matches!(wrote, Ok(Ok(()))) {
+                    return Err(());
+                }
+                batch = match rx.recv().await {
+                    Some(f) => f,
+                    None => return Ok(()),
+                };
+            }
+        }
+        .await;
+        if failed.is_ok() {
+            return;
+        }
+        if opened.elapsed() >= FALLBACK_HEALTHY {
+            backoff = FALLBACK_RETRY_MIN;
+        }
+        down.store(true, Ordering::SeqCst);
+        drain(&mut rx);
+        tokio::time::sleep(backoff).await;
+        drain(&mut rx);
+        down.store(false, Ordering::SeqCst);
+        backoff = (backoff * 2).min(FALLBACK_RETRY_MAX);
+    }
+}
+
+/// Reads one length-delimited voice body off a 0x03 fallback stream.
+async fn read_voice_body(r: &mut BoxRead) -> Result<Vec<u8>, ()> {
+    let mut len: u64 = 0;
+    for i in 0..10 {
+        let mut b = [0u8; 1];
+        r.read_exact(&mut b).await.map_err(|_| ())?;
+        len |= u64::from(b[0] & 0x7f) << (7 * i);
+        if b[0] & 0x80 == 0 {
+            if len == 0 || len > neo_wire::MAX_VOICE_BODY as u64 {
+                return Err(());
+            }
+            let mut body = vec![0u8; len as usize];
+            r.read_exact(&mut body).await.map_err(|_| ())?;
+            return Ok(body);
+        }
+    }
+    Err(())
 }
 
 // --- frames --------------------------------------------------------------
@@ -236,6 +400,10 @@ struct Handle {
     close: Mutex<Option<(CloseCode, String)>>,
     close_req: AtomicBool,
     wake: Notify,
+    /// Where voice for this session goes.
+    voice: Arc<dyn crate::voice::Sink>,
+    /// `Hello.max_datagram_size`, capped; shared with `voice`.
+    max_dgram: Arc<AtomicUsize>,
 }
 
 impl Handle {
@@ -263,6 +431,10 @@ impl Conn for Handle {
         }
         *self.close.lock().unwrap() = Some((code, msg.to_string()));
         self.wake.notify_one();
+    }
+
+    fn voice(&self) -> Option<Arc<dyn crate::voice::Sink>> {
+        Some(self.voice.clone())
     }
 }
 
@@ -354,6 +526,9 @@ pub struct Options {
     pub auth_timeout: Duration,
     pub idle_timeout: Duration,
     pub outbound_queue: usize,
+    /// A test hook that sees every voice body the server accepted (see
+    /// [`crate::voice::Router::set_tap`]).
+    pub voice_tap: Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>,
 }
 
 impl Options {
@@ -368,12 +543,14 @@ impl Options {
             auth_timeout: DEFAULT_AUTH_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             outbound_queue: DEFAULT_OUTBOUND_QUEUE,
+            voice_tap: None,
         }
     }
 }
 
 /// Owns the state and serves sessions (Go: `session.Manager`).
 pub struct Manager {
+    router: Arc<crate::voice::Router>,
     state: Mutex<State>,
     server_id: Vec<u8>,
     version: String,
@@ -398,14 +575,18 @@ impl Manager {
         let server_id = unhex(&id_hex)
             .filter(|b| b.len() == SERVER_ID_SIZE)
             .ok_or_else(|| format!("server id {id_hex:?} is not 16 hex bytes"))?;
+        let router = Arc::new(crate::voice::Router::new());
+        router.set_tap(opts.voice_tap);
         let state = State::new(state::Options {
             config: opts.config,
             store: opts.store,
             server_id: server_id.clone(),
             now: opts.now.clone(),
             log: opts.log.clone(),
+            router: router.clone(),
         })?;
         Ok(Arc::new(Manager {
+            router,
             state: Mutex::new(state),
             server_id,
             version: opts.version,
@@ -500,11 +681,21 @@ impl Manager {
             }
         };
         let (tx, rx) = mpsc::channel(self.outbound_queue);
+        let (fb_tx, fb_rx) = mpsc::channel(FALLBACK_QUEUE);
+        let fb_down = Arc::new(AtomicBool::new(false));
+        let max_dgram = Arc::new(AtomicUsize::new(0));
         let h = Arc::new(Handle {
             tx,
             close: Mutex::new(None),
             close_req: AtomicBool::new(false),
             wake: Notify::new(),
+            voice: Arc::new(SessionSink {
+                t: t.clone(),
+                max: max_dgram.clone(),
+                fb: fb_tx,
+                fb_down: fb_down.clone(),
+            }),
+            max_dgram,
         });
         let wtask = tokio::spawn(writer(t.clone(), h.clone(), rx, w));
 
@@ -512,8 +703,16 @@ impl Manager {
         if let Some(session) = admitted {
             self.admitted.fetch_add(1, Ordering::SeqCst);
             t.authenticated();
+            let media = [
+                tokio::spawn(self.clone().read_datagrams(t.clone(), session)),
+                tokio::spawn(self.clone().accept_uni(t.clone(), session)),
+                tokio::spawn(fallback_writer(t.clone(), fb_rx, fb_down)),
+            ];
             let (reason, msg) = self.read_control(&t, &h, &mut r, session).await;
             self.state.lock().unwrap().leave(session, reason, &msg);
+            for m in &media {
+                m.abort();
+            }
             self.admitted.fetch_sub(1, Ordering::SeqCst);
         }
         // Whatever happened, the session ends here.
@@ -605,6 +804,11 @@ impl Manager {
             );
             return None;
         }
+
+        h.max_dgram.store(
+            (hello.max_datagram_size as usize).min(neo_wire::MAX_VOICE_DATAGRAM),
+            Ordering::SeqCst,
+        );
 
         let mut challenge = vec![0u8; CHALLENGE_SIZE];
         let _ = getrandom::fill(&mut challenge);
@@ -866,6 +1070,56 @@ impl Manager {
                     }
                 }
             }
+        }
+    }
+
+    /// Reads the session's datagrams: voice is routed, pings are echoed.
+    async fn read_datagrams<T: Transport>(self: Arc<Self>, t: Arc<T>, session: u32) {
+        while let Ok(b) = t.receive_datagram().await {
+            if b.is_empty() {
+                continue;
+            }
+            match b[0] >> 4 {
+                neo_wire::TYPE_PING => {
+                    if b.len() == neo_wire::PING_SIZE {
+                        let _ = t.send_datagram(&b);
+                    }
+                }
+                neo_wire::TYPE_VOICE => self.route_voice(session, &b),
+                _ => {}
+            }
+        }
+    }
+
+    /// Routes one c->s voice body (a datagram, or read off a 0x03 stream).
+    fn route_voice(&self, session: u32, body: &[u8]) {
+        if self.router.route(session, body).is_ok() {
+            self.router.tap(session, body);
+        }
+    }
+
+    /// Serves the client's unidirectional streams. 0x03 voice fallback
+    /// streams carry voice bodies; at most one is read at a time: a new one
+    /// replaces (stops) the previous, so a client can recover from a stream
+    /// it gave up on.
+    async fn accept_uni<T: Transport>(self: Arc<Self>, t: Arc<T>, session: u32) {
+        let mut current: Option<tokio::task::JoinHandle<()>> = None;
+        while let Some((kind, mut r)) = t.accept_uni().await {
+            if kind != neo_wire::StreamKind::VoiceUp {
+                continue; // reset by dropping it
+            }
+            if let Some(c) = current.take() {
+                c.abort();
+            }
+            let m = self.clone();
+            current = Some(tokio::spawn(async move {
+                while let Ok(body) = read_voice_body(&mut r).await {
+                    m.route_voice(session, &body);
+                }
+            }));
+        }
+        if let Some(c) = current {
+            c.abort();
         }
     }
 

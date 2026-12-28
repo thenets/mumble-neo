@@ -79,6 +79,11 @@ pub trait Conn: Send + Sync {
     /// Flushes what is queued (best effort, bounded) and closes the session
     /// with `code`. Safe to call more than once.
     fn close(&self, code: CloseCode, msg: &str);
+    /// Where this session's voice is delivered; `None` for a session that
+    /// cannot receive voice (tests).
+    fn voice(&self) -> Option<Arc<dyn crate::voice::Sink>> {
+        None
+    }
 }
 
 /// What the session layer hands over once it has verified the signature.
@@ -175,6 +180,8 @@ pub struct Client {
     pub can_enter: BTreeMap<ChannelId, bool>,
     pub screen_share_v2: bool,
     pub camera_v1: bool,
+    /// The session's voice targets 1..30 (`VoiceTargetSet`).
+    pub targets: BTreeMap<u8, Vec<crate::voice::TargetEntry>>,
 }
 
 impl acl::Subject for Client {
@@ -209,6 +216,8 @@ pub struct Options {
     /// Nanoseconds since the Unix epoch.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
+    /// Gets a new routing table after every change that affects voice.
+    pub router: Arc<crate::voice::Router>,
 }
 
 pub fn system_now() -> i64 {
@@ -241,6 +250,10 @@ pub struct State {
     link_codes: BTreeMap<String, (UserId, i64)>,
     /// Sessions whose queue overflowed during the current operation.
     slow: Vec<u32>,
+    /// Voice routing: rebuilt after a change, with the buckets it keeps.
+    voice_dirty: bool,
+    voice_gen: u64,
+    builder: crate::voice::Builder,
 }
 
 /// What `State::new` found while loading.
@@ -281,6 +294,9 @@ impl State {
             bootstrap_token: String::new(),
             link_codes: BTreeMap::new(),
             slow: Vec::new(),
+            voice_dirty: true,
+            voice_gen: 0,
+            builder: crate::voice::Builder::new(),
             opts,
         };
         st.load_settings()?;
@@ -617,6 +633,7 @@ impl State {
     /// Advances `state_version` for a delta about to be sent.
     fn bump(&mut self) -> u64 {
         self.version += 1;
+        self.voice_dirty = true;
         self.version
     }
 
@@ -653,6 +670,67 @@ impl State {
                 self.remove(s, RemoveReason::SlowConsumer, "outbound queue full", None);
             }
         }
+        if self.voice_dirty || self.perms.generation() != self.voice_gen {
+            self.voice_dirty = false;
+            self.voice_gen = self.perms.generation();
+            self.publish_voice();
+        }
+    }
+
+    /// Resolves who hears whom into a new routing table (Go:
+    /// `publishVoice`).
+    fn publish_voice(&mut self) {
+        use crate::voice::{ChannelIn, Input, UserIn};
+        let channels = self
+            .chans
+            .0
+            .values()
+            .map(|c| ChannelIn {
+                id: c.ch.id as u32,
+                parent: c.ch.parent as u32,
+                links: c.links.iter().map(|l| *l as u32).collect(),
+            })
+            .collect();
+        let users = self
+            .clients
+            .values()
+            .map(|c| UserIn {
+                session: c.session,
+                channel: c.channel as u32,
+                sink: c.conn.voice(),
+                mute: c.mute,
+                deaf: c.deaf,
+                suppress: c.suppress,
+                self_mute: c.self_mute,
+                self_deaf: c.self_deaf,
+                plugin_context: c.plugin_context.clone(),
+                listening: c.listening.keys().map(|l| *l as u32).collect(),
+                targets: c.targets.clone(),
+            })
+            .collect();
+        let max_bandwidth = self.cfg.max_bandwidth;
+        let mut builder = std::mem::take(&mut self.builder);
+        let me = std::cell::RefCell::new(&mut *self);
+        let snapshot = builder.build(Input {
+            max_bandwidth,
+            channels,
+            users,
+            can_speak: &mut |s, ch| me.borrow_mut().has(s, ChannelId::from(ch), acl::PERM_SPEAK),
+            can_whisper: &mut |s, ch| {
+                me.borrow_mut()
+                    .has(s, ChannelId::from(ch), acl::PERM_WHISPER)
+            },
+            in_group: &mut |s, ch, group| {
+                let st = me.borrow();
+                let ch = ChannelId::from(ch);
+                st.clients
+                    .get(&s)
+                    .is_some_and(|c| acl::is_member(&st.chans, ch, ch, group, c))
+            },
+        });
+        drop(me);
+        self.builder = builder;
+        self.opts.router.publish(snapshot);
     }
 
     // --- join ------------------------------------------------------------
@@ -824,6 +902,7 @@ impl State {
             avatar_hash: [0; 32],
             plugin_identity: String::new(),
             plugin_context: Vec::new(),
+            targets: BTreeMap::new(),
             listening: BTreeMap::new(),
             can_enter: BTreeMap::new(),
         };

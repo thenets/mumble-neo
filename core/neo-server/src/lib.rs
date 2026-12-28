@@ -15,4 +15,6 @@ pub mod server;
 pub mod session;
 pub mod state;
 pub mod store;
+pub mod voice;
+pub mod vp9;
 pub mod web;

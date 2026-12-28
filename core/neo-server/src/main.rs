@@ -116,6 +116,13 @@ fn main() -> ExitCode {
     };
     let mut sopts = session::Options::new(cfg, store.clone(), meta::VERSION);
     sopts.log = log.clone();
+    sopts.voice_tap = match neo_server::voice::tap_from_env() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let sessions = match session::Manager::start(sopts) {
         Ok(m) => m,
         Err(e) => {

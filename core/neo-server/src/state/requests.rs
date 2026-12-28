@@ -174,6 +174,9 @@ impl State {
                 | Msg::PermissionQuery(_)
                 | Msg::Tokens(_)
                 | Msg::PluginData(_)
+                | Msg::VoiceTarget(_)
+                | Msg::SenderKeys(_)
+                | Msg::KeyRequest(_)
         )
     }
 
@@ -200,6 +203,9 @@ impl State {
             Msg::PermissionQuery(m) => self.permission_query(&mut call, m),
             Msg::Tokens(m) => self.tokens_set(&call, m),
             Msg::PluginData(m) => self.plugin_data(&call, m),
+            Msg::VoiceTarget(m) => self.voice_target_set(&call, m),
+            Msg::SenderKeys(m) => self.sender_keys(&call, m),
+            Msg::KeyRequest(m) => self.key_request(&call, m),
             _ => Err(status(pb::Code::Unimplemented, "this request")),
         };
         self.finish(&call, out);
@@ -1507,6 +1513,192 @@ impl State {
             }
             self.send_frame(*r, &frame);
         }
+        Ok(())
+    }
+}
+
+// --- voice targets and end-to-end keys -------------------------------------
+
+/// Limits on one `VoiceTargetSet` (checked before anything else).
+const MAX_TARGET_ENTRIES_PER_MESSAGE: usize = 32;
+const MAX_TARGET_SESSIONS_PER_ENTRY: usize = 256;
+const MAX_GROUP_NAME: usize = 256;
+/// The most entries one `E2eeSenderKeys` may carry.
+const MAX_SENDER_KEY_ENTRIES: usize = 1024;
+/// A wrapped sender key: nonce(12) || ciphertext(32) || tag(16).
+const WRAPPED_SIZE: usize = 12 + 32 + 16;
+/// The audio stream of screen share audio.
+const STREAM_SHARE_AUDIO: u32 = 32;
+
+impl State {
+    /// `VoiceTargetSet` (Go: `handleVoiceTargetSet`): id 1..30; stores the
+    /// target (an empty list clears it). The routing table resolves it.
+    pub(super) fn voice_target_set(&mut self, call: &Call, m: pb::VoiceTargetSet) -> Res {
+        use crate::voice::{
+            MAX_TARGET_ENTRIES, MAX_TARGET_GROUPS, MAX_TARGET_SESSIONS, TargetEntry,
+        };
+        let invalid = |m: &str| status(pb::Code::InvalidArgument, m);
+        if !(1..=30).contains(&m.id) {
+            return Err(invalid("voice target id must be 1..30"));
+        }
+        let id = m.id as u8;
+        if m.targets.is_empty() {
+            if let Some(c) = self.clients.get_mut(&call.session) {
+                c.targets.remove(&id);
+            }
+            self.voice_dirty = true;
+            return Ok(());
+        }
+        if m.targets.len() > MAX_TARGET_ENTRIES_PER_MESSAGE {
+            return Err(invalid("too many target entries"));
+        }
+        let mut entries: Vec<TargetEntry> = Vec::new();
+        for t in &m.targets {
+            if t.sessions.len() > MAX_TARGET_SESSIONS_PER_ENTRY || t.group.len() > MAX_GROUP_NAME {
+                return Err(invalid("voice target entry too large"));
+            }
+            let mut sessions = t.sessions.clone();
+            sessions.sort_unstable();
+            sessions.dedup();
+            let channel = match t.channel_id {
+                Some(ch) => {
+                    if !self.chans.0.contains_key(&ChannelId::from(ch)) {
+                        return Err(not_found_channel(ch));
+                    }
+                    Some(ch)
+                }
+                None => None,
+            };
+            // A group, links or children only mean something on a channel.
+            let (group, links, children) = if channel.is_some() {
+                (t.group.clone(), t.links, t.children)
+            } else {
+                (String::new(), false, false)
+            };
+            if sessions.is_empty() && channel.is_none() {
+                continue; // reaches nobody
+            }
+            let e = TargetEntry {
+                sessions,
+                channel,
+                group,
+                links,
+                children,
+            };
+            if !entries.contains(&e) {
+                entries.push(e);
+            }
+        }
+        // Per-session totals, counting this definition instead of the old one.
+        let (mut n_entries, mut n_sessions) = (entries.len(), 0usize);
+        let mut groups: BTreeSet<String> = BTreeSet::new();
+        let mut count = |es: &[TargetEntry]| {
+            for e in es {
+                n_sessions += e.sessions.len();
+                if !e.group.is_empty() {
+                    groups.insert(e.group.clone());
+                }
+            }
+        };
+        count(&entries);
+        if let Some(c) = self.clients.get(&call.session) {
+            for (oid, oes) in &c.targets {
+                if *oid != id {
+                    n_entries += oes.len();
+                    count(oes);
+                }
+            }
+        }
+        if n_entries > MAX_TARGET_ENTRIES {
+            return Err(status(
+                pb::Code::InvalidArgument,
+                format!("at most {MAX_TARGET_ENTRIES} voice target entries in all"),
+            ));
+        }
+        if n_sessions > MAX_TARGET_SESSIONS {
+            return Err(status(
+                pb::Code::InvalidArgument,
+                format!("at most {MAX_TARGET_SESSIONS} whispered sessions in all voice targets"),
+            ));
+        }
+        if groups.len() > MAX_TARGET_GROUPS {
+            return Err(status(
+                pb::Code::InvalidArgument,
+                format!("at most {MAX_TARGET_GROUPS} distinct voice target groups"),
+            ));
+        }
+        if let Some(c) = self.clients.get_mut(&call.session) {
+            c.targets.insert(id, entries);
+        }
+        self.voice_dirty = true;
+        Ok(())
+    }
+
+    /// `E2eeSenderKeys` (Go: `handleSenderKeys`): each listed, connected
+    /// recipient gets its own wrapped copy as `E2eeSenderKey`. The server
+    /// only carries keys it cannot read.
+    pub(super) fn sender_keys(&mut self, call: &Call, m: pb::E2eeSenderKeys) -> Res {
+        let invalid = |m: String| status(pb::Code::InvalidArgument, m);
+        if !(m.stream <= 30 || m.stream == STREAM_SHARE_AUDIO) {
+            return Err(invalid(format!("stream {} cannot be distributed", m.stream)));
+        }
+        if m.key_id == 0 {
+            return Err(invalid("key_id 0".into()));
+        }
+        if m.entries.is_empty() || m.entries.len() > MAX_SENDER_KEY_ENTRIES {
+            return Err(invalid(format!("1 to {MAX_SENDER_KEY_ENTRIES} entries")));
+        }
+        let mut seen = BTreeSet::new();
+        for e in &m.entries {
+            if e.wrapped.len() != WRAPPED_SIZE {
+                return Err(invalid(format!(
+                    "wrapped key of {} bytes, want {WRAPPED_SIZE}",
+                    e.wrapped.len()
+                )));
+            }
+            if e.session == call.session {
+                return Err(invalid("a key for yourself".into()));
+            }
+            if !seen.insert(e.session) {
+                return Err(invalid(format!("session {} listed twice", e.session)));
+            }
+        }
+        for e in &m.entries {
+            if !self.clients.contains_key(&e.session) {
+                continue;
+            }
+            let frame = encode_frame(&pb::ServerMessage {
+                msg: Some(Out::SenderKey(pb::E2eeSenderKey {
+                    sender: call.session,
+                    stream: m.stream,
+                    key_id: m.key_id,
+                    wrapped: e.wrapped.clone(),
+                })),
+                ..Default::default()
+            })
+            .map_err(|_| status(pb::Code::Internal, "encode sender key"))?;
+            self.send_frame(e.session, &frame);
+        }
+        Ok(())
+    }
+
+    /// `E2eeKeyRequest` (Go: `handleKeyRequest`): relays a request for a
+    /// sender's current keys to that sender, naming the requester.
+    pub(super) fn key_request(&mut self, call: &Call, m: pb::E2eeKeyRequest) -> Res {
+        if m.session == call.session {
+            return Err(status(pb::Code::InvalidArgument, "a key request to yourself"));
+        }
+        if !self.clients.contains_key(&m.session) {
+            return Err(status(pb::Code::NotFound, format!("no session {}", m.session)));
+        }
+        let frame = encode_frame(&pb::ServerMessage {
+            msg: Some(Out::KeyRequest(pb::E2eeKeyRequest {
+                session: call.session,
+            })),
+            ..Default::default()
+        })
+        .map_err(|_| status(pb::Code::Internal, "encode key request"))?;
+        self.send_frame(m.session, &frame);
         Ok(())
     }
 }

@@ -2653,7 +2653,7 @@ fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
         }
         c.say(
             10,
-            pb::client_message::Msg::VoiceTarget(pb::VoiceTargetSet::default()),
+            pb::client_message::Msg::ScreenShareStart(pb::ScreenShareStart::default()),
         )
         .await;
         let m = c.hear().await;
@@ -2668,7 +2668,7 @@ fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
         // the one to the following ping.
         c.say(
             0,
-            pb::client_message::Msg::VoiceTarget(pb::VoiceTargetSet::default()),
+            pb::client_message::Msg::ScreenShareStart(pb::ScreenShareStart::default()),
         )
         .await;
         c.say(11, pb::client_message::Msg::Ping(pb::Ping::default()))
@@ -3005,5 +3005,152 @@ fn a_slow_consumer_is_removed_when_its_queue_overflows() {
         // overflowed or the writer drained it; both are correct. What must
         // hold is that the manager's count stays consistent.
         assert!(f.mgr.sessions() <= 1);
+    });
+}
+
+// --- voice -------------------------------------------------------------------
+
+fn voice_datagram(target: u8, seq: u16, body: &[u8]) -> bytes::Bytes {
+    bytes::Bytes::from(neo_wire::encode_client_voice(&neo_wire::ClientVoice {
+        target,
+        seq,
+        terminator: false,
+        position: None,
+        body,
+    }))
+}
+
+/// The next voice datagram `c` receives, if one arrives within `ms`.
+async fn voice_in(c: &Client, ms: u64) -> Option<(u32, u16, Vec<u8>)> {
+    let d = tokio::time::timeout(Duration::from_millis(ms), c.session.receive_datagram())
+        .await
+        .ok()?
+        .ok()?;
+    let v = neo_wire::parse_server_voice(&d).unwrap();
+    Some((v.sender, v.seq, v.body.to_vec()))
+}
+
+fn mute_req(session: u32, mute: bool) -> Req {
+    Req::UserState(pb::UserStateChange {
+        session,
+        mute: Some(mute),
+        ..Default::default()
+    })
+}
+
+async fn voice_between_users(f: &Fixture) {
+    let (mut admin, _) = join_admin(f).await;
+    let (a, sa) = join_as(f, "a").await;
+    let (b, _) = join_as(f, "b").await;
+    let body: Vec<u8> = (0..60u8).collect();
+
+    // A frame reaches the other user, tagged with the sender, and not the sender.
+    a.session.send_datagram(voice_datagram(0, 1, &body)).unwrap();
+    assert_eq!(voice_in(&b, 3000).await, Some((sa, 1, body.clone())));
+    assert_eq!(voice_in(&a, 300).await, None);
+
+    // A body below the minimum is not an encrypted frame: dropped.
+    a.session.send_datagram(voice_datagram(0, 2, &[7; 10])).unwrap();
+    assert_eq!(voice_in(&b, 300).await, None);
+
+    // A target nobody defined is dropped.
+    a.session.send_datagram(voice_datagram(5, 3, &body)).unwrap();
+    assert_eq!(voice_in(&b, 300).await, None);
+
+    // A muted user is not relayed, an unmuted one is again.
+    admin.ok(mute_req(sa, true)).await;
+    a.session.send_datagram(voice_datagram(0, 4, &body)).unwrap();
+    assert_eq!(voice_in(&b, 400).await, None);
+    admin.ok(mute_req(sa, false)).await;
+    a.session.send_datagram(voice_datagram(0, 5, &body)).unwrap();
+    assert_eq!(voice_in(&b, 3000).await.map(|v| v.1), Some(5));
+
+    // A body too big for a datagram goes up and down by the fallback streams.
+    let big: Vec<u8> = (0..1200u32).map(|i| i as u8).collect();
+    let mut up = a.session.open_uni(neo_wire::StreamKind::VoiceUp as u8).await.unwrap();
+    let mut framed = Vec::new();
+    neo_wire::append_voice_stream_body(
+        &mut framed,
+        &neo_wire::encode_client_voice(&neo_wire::ClientVoice {
+            target: 0,
+            seq: 6,
+            terminator: false,
+            position: None,
+            body: &big,
+        }),
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut up, &framed).await.unwrap();
+    tokio::io::AsyncWriteExt::flush(&mut up).await.unwrap();
+    let (kind, mut down) = within(b.session.accept_uni()).await.unwrap();
+    assert_eq!(kind, neo_wire::StreamKind::VoiceDown as u8);
+    let mut got = Vec::new();
+    let mut buf = [0u8; 2048];
+    let v = loop {
+        let n = within(tokio::io::AsyncReadExt::read(&mut down, &mut buf)).await.unwrap();
+        assert!(n > 0, "the fallback stream ended before a frame");
+        got.extend_from_slice(&buf[..n]);
+        if let Ok((one, _)) = neo_wire::read_voice_stream_body(&got) {
+            break neo_wire::parse_server_voice(one).unwrap().body.to_vec();
+        }
+    };
+    assert_eq!(v, big);
+}
+
+#[test]
+fn voice_is_relayed_muted_and_falls_back_to_streams_over_the_relay() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(voice_between_users(&f));
+}
+
+#[test]
+fn voice_is_relayed_muted_and_falls_back_to_streams_over_webtransport() {
+    let fp = neo_e2ee::fingerprint(&fixed_identity(ADMIN_SEED).public_spki());
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(move |c| c.admin_fingerprints = vec![fp])),
+        quic: true,
+        ..Default::default()
+    });
+    rt().block_on(voice_between_users(&f));
+}
+
+#[test]
+fn a_user_denied_speak_is_not_relayed() {
+    let f = req_fixture(|_| {}, |s| deny_all(s, 0, acl::PERM_SPEAK, true));
+    rt().block_on(async {
+        let (a, _) = join_as(&f, "a").await;
+        let (b, _) = join_as(&f, "b").await;
+        let body = vec![1u8; 40];
+        a.session.send_datagram(voice_datagram(0, 1, &body)).unwrap();
+        assert_eq!(voice_in(&b, 500).await, None);
+    });
+}
+
+#[test]
+fn voice_targets_are_checked_and_whispers_need_the_permission() {
+    let f = req_fixture(|_| {}, |s| deny_all(s, 0, acl::PERM_WHISPER, true));
+    rt().block_on(async {
+        let (mut a, _) = join_as(&f, "a").await;
+        let (b, sb) = join_as(&f, "b").await;
+        let body = vec![2u8; 40];
+        let set = |sessions: Vec<u32>| {
+            Req::VoiceTarget(pb::VoiceTargetSet {
+                id: 1,
+                targets: vec![pb::voice_target_set::Target {
+                    sessions,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        a.ok(set(vec![sb])).await;
+        // Whisper is denied: nothing arrives.
+        a.session.send_datagram(voice_datagram(1, 1, &body)).unwrap();
+        assert_eq!(voice_in(&b, 500).await, None);
+        // An id outside 1..=30 is refused.
+        let bad = Req::VoiceTarget(pb::VoiceTargetSet {
+            id: 31,
+            ..Default::default()
+        });
+        assert_eq!(a.code(bad).await, code(pb::Code::InvalidArgument));
     });
 }
