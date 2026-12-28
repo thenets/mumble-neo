@@ -99,6 +99,11 @@ pub trait Transport: Send + Sync + 'static {
     async fn closed(&self);
     fn rtt(&self) -> Duration;
     fn kind(&self) -> pb::SessionTransport;
+    /// The transport ended because its own idle timeout ran out (Go:
+    /// `isTimeout(context.Cause)`), as opposed to the peer leaving.
+    async fn timed_out(&self) -> bool {
+        false
+    }
 }
 
 /// A WebTransport session.
@@ -135,6 +140,9 @@ impl Transport for QuicTransport {
     }
     fn kind(&self) -> pb::SessionTransport {
         pb::SessionTransport::Quic
+    }
+    async fn timed_out(&self) -> bool {
+        self.0.timed_out().await
     }
 }
 
@@ -721,15 +729,26 @@ impl Manager {
             flood: Bucket::new(CONTROL_RATE, CONTROL_BURST),
             ping: Bucket::new(PING_RATE, PING_BURST),
         };
+        // Go's `lastActive`: only a request the limits let through counts as
+        // activity, so a client that does nothing but send rate-limited
+        // requests is still removed after the idle timeout.
+        let mut last_active = tokio::time::Instant::now();
         loop {
-            let m = match tokio::time::timeout(
-                self.idle_timeout,
+            let m = match tokio::time::timeout_at(
+                last_active + self.idle_timeout,
                 read_frame::<pb::ClientMessage, _>(r),
             )
             .await
             {
-                Err(_) => return (RemoveReason::Timeout, "connection timed out".into()),
+                Err(_) => return (RemoveReason::Timeout, "no control traffic".into()),
                 Ok(Ok(m)) => m,
+                // The transport's own idle timeout (QUIC 30 s, relay 30 s
+                // without a frame) is a timeout too, not a clean leave.
+                Ok(Err(FrameError::Io(e)))
+                    if e.contains("timed out") || e.contains("idle timeout") =>
+                {
+                    return (RemoveReason::Timeout, "connection timed out".into());
+                }
                 Ok(Err(FrameError::TooLarge)) => {
                     h.close(CLOSE_FRAME_TOO_LARGE, "control frame too large");
                     return (
@@ -747,7 +766,14 @@ impl Manager {
                         "malformed control message".into(),
                     );
                 }
-                Ok(Err(_)) => return (RemoveReason::Left, String::new()),
+                Ok(Err(_)) => {
+                    // QUIC reports its own idle timeout only on the
+                    // connection, not in the stream's error.
+                    if t.timed_out().await {
+                        return (RemoveReason::Timeout, "connection timed out".into());
+                    }
+                    return (RemoveReason::Left, String::new());
+                }
             };
             use pb::client_message::Msg;
             // The per-session limits (Go: `readControl`): Ping, text and plugin
@@ -783,6 +809,7 @@ impl Manager {
                 }
                 continue;
             }
+            last_active = tokio::time::Instant::now();
             match m.msg {
                 None => return (RemoveReason::ProtocolError, "empty ClientMessage".into()),
                 Some(Msg::Hello(_) | Msg::Authenticate(_)) => {

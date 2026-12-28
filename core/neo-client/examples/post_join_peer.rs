@@ -97,7 +97,7 @@ fn describe(message: &pb::ServerMessage) -> Option<String> {
             u.name.clone().unwrap_or_default(),
             u.comment.clone().unwrap_or_default()
         ),
-        UserRemoved(u) => format!("left {}", u.session),
+        UserRemoved(u) => format!("left {} {} {}", u.session, u.reason, u.message),
         PluginData(p) => format!(
             "plugin {} {} {}",
             p.sender,
@@ -169,8 +169,10 @@ fn command(line: &str, req: u32) -> Option<pb::ClientMessage> {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [address, name, transport] = args.as_slice() else {
-        return Err("usage: post_join_peer ADDRESS NAME quic|relay".into());
+    let (address, name, transport, seed) = match args.as_slice() {
+        [a, n, t] => (a, n, t, None),
+        [a, n, t, s] => (a, n, t, Some(s.parse::<u8>()?)),
+        _ => return Err("usage: post_join_peer ADDRESS NAME quic|relay [SEED]".into()),
     };
     if !address.parse::<SocketAddr>()?.ip().is_loopback() {
         return Err("this test peer only trusts the disposable loopback server".into());
@@ -180,7 +182,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "relay" => Transport::Relay,
         _ => return Err("transport must be quic or relay".into()),
     };
-    let identity = IdentityKey::generate()?;
+    // A SEED makes the identity (and so the fingerprint) the same on every
+    // run: a second peer with it replaces the first.
+    let identity = match seed {
+        Some(seed) => {
+            let mut bytes = [seed; 32];
+            bytes[0] = 1;
+            IdentityKey::from_bytes(&bytes)?
+        }
+        None => IdentityKey::generate()?,
+    };
     let config = ClientConfig {
         client_name: "Rust post-join peer".to_owned(),
         identity_spki: identity.public_spki(),

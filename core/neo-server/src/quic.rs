@@ -579,6 +579,15 @@ impl Session {
     pub async fn closed(&self) {
         let _ = self.conn.closed().await;
     }
+
+    /// Whether the connection was lost to the QUIC idle timeout. Meant for
+    /// after a failed read, when the connection's end is already known.
+    pub async fn timed_out(&self) -> bool {
+        matches!(
+            tokio::time::timeout(Duration::from_millis(200), self.conn.closed()).await,
+            Ok(wtransport::error::ConnectionError::TimedOut)
+        )
+    }
 }
 
 /// Where the clients dial: the unmapped IP of an address, for logs and tests.

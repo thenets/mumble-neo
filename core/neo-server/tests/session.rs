@@ -18,8 +18,10 @@ use neo_e2ee::{AgreementKey, IdentityKey};
 use neo_proto::neo::v1 as pb;
 use neo_server::acl;
 use neo_server::assets::Assets;
+use neo_server::certs::{Rotating, RotatingOptions};
 use neo_server::config::Config;
 use neo_server::origin::{Admission, OriginPolicy};
+use neo_server::quic;
 use neo_server::relay::{self, Relay};
 use neo_server::server;
 use neo_server::session::{self, Manager};
@@ -41,6 +43,10 @@ struct Fixture {
     store: Arc<Store>,
     stop: Arc<Notify>,
     thread: Option<JoinHandle<()>>,
+    /// The WebTransport listener, when the test asked for one.
+    quic: Option<quic::Server>,
+    /// How `Client::open` reaches the server.
+    mode: DialMode,
     _dir: tempfile::TempDir,
 }
 
@@ -49,6 +55,10 @@ struct Setup {
     config: Option<Box<dyn FnOnce(&mut Config)>>,
     store: Option<Box<dyn FnOnce(&Store)>>,
     options: Option<Box<dyn FnOnce(&mut session::Options)>>,
+    /// Serve WebTransport too, and have clients use it (default: the relay).
+    quic: bool,
+    /// The transports' own idle timeouts (QUIC, and the relay's no-frame one).
+    transport_idle: Option<Duration>,
 }
 
 impl Fixture {
@@ -72,14 +82,36 @@ impl Fixture {
         }
         let mgr = Manager::start(so).unwrap();
         let adm = Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100));
-        let mut o = relay::Options::new(adm, mgr.relay_handler());
+        let mut o = relay::Options::new(adm.clone(), mgr.relay_handler());
         o.stream_kind_timeout = Duration::from_millis(500);
+        if let Some(idle) = setup.transport_idle {
+            o.timing.idle_timeout = idle;
+        }
         let relay = Relay::new(o);
+        let certs = Rotating::new(RotatingOptions::default()).unwrap();
         let mut web = WebOptions::new("vtest", "ctest", Assets::Memory(vec![]));
         web.relay = true;
+        if setup.quic {
+            let c = certs.clone();
+            web.certs = Some(Box::new(move || (c.hashes(), None)));
+        }
         let web = Arc::new(WebHandler::new(web));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let quic = setup.quic.then(|| {
+            let addr = format!("127.0.0.1:{port}").parse().unwrap();
+            let mut q = quic::Options::new(addr, certs, mgr.quic_handler());
+            q.admission = Some(adm);
+            if let Some(idle) = setup.transport_idle {
+                q.idle_timeout = idle;
+            }
+            quic::Server::start(q).unwrap()
+        });
+        let mode = if setup.quic {
+            DialMode::WebTransport
+        } else {
+            DialMode::Relay
+        };
         let stop = Arc::new(Notify::new());
         let s = stop.clone();
         let thread = std::thread::spawn(move || {
@@ -96,6 +128,8 @@ impl Fixture {
                     store,
                     stop,
                     thread: Some(thread),
+                    quic,
+                    mode,
                     _dir: dir,
                 };
             }
@@ -119,6 +153,9 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if let Some(q) = self.quic.take() {
+            q.shutdown();
+        }
         self.stop.notify_one();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -139,6 +176,12 @@ async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
 }
 
 async fn dial_relay(address: &str) -> neo_transport::Dialed {
+    dial_with(address, DialMode::Relay).await
+}
+
+/// Dials over `mode`, pinning the certificate the first attempt reports (the
+/// way a client trusts a server on first use).
+async fn dial_with(address: &str, mode: DialMode) -> neo_transport::Dialed {
     let pin = match dial(address, &DialOptions::default()).await {
         Err(Error::UntrustedCertificate { sha256, .. }) => sha256,
         other => panic!("expected an untrusted certificate: {:?}", other.map(|_| ())),
@@ -146,14 +189,14 @@ async fn dial_relay(address: &str) -> neo_transport::Dialed {
     dial(
         address,
         &DialOptions {
-            mode: DialMode::Relay,
+            mode,
             pinned_cert_sha256: vec![pin],
             timeout: Duration::from_secs(30),
             ..DialOptions::default()
         },
     )
     .await
-    .expect("relay session")
+    .expect("session")
 }
 
 fn hello() -> pb::Hello {
@@ -209,7 +252,7 @@ impl Client {
     }
 
     async fn open_with(f: &Fixture, identity: IdentityKey) -> Client {
-        let d = dial_relay(&f.address()).await;
+        let d = dial_with(&f.address(), f.mode).await;
         let (send, recv) = d.session.open_bi(CONTROL_STREAM).await.unwrap();
         Client {
             session: d.session,
@@ -2694,22 +2737,212 @@ fn an_empty_message_and_garbage_are_protocol_errors() {
 
 #[test]
 fn an_idle_session_is_removed_with_a_timeout() {
-    let f = Fixture::with(Setup {
-        options: Some(Box::new(|o| o.idle_timeout = Duration::from_millis(400))),
-        ..Default::default()
-    });
-    rt().block_on(async {
-        let mut c = Client::open(&f).await;
-        c.join("alice").await;
-        match c.hear().await.msg {
-            Some(pb::server_message::Msg::UserRemoved(r)) => {
-                assert_eq!(r.reason, pb::RemoveReason::Timeout as i32);
-                assert_eq!(r.message, "connection timed out");
+    for quic in [false, true] {
+        let f = Fixture::with(Setup {
+            quic,
+            options: Some(Box::new(|o| o.idle_timeout = Duration::from_millis(400))),
+            ..Default::default()
+        });
+        rt().block_on(async {
+            let mut c = Client::open(&f).await;
+            c.join("alice").await;
+            match c.hear().await.msg {
+                Some(pb::server_message::Msg::UserRemoved(r)) => {
+                    assert_eq!(r.reason, pb::RemoveReason::Timeout as i32, "quic={quic}");
+                    // Go's actor tick: "no control traffic".
+                    assert_eq!(r.message, "no control traffic", "quic={quic}");
+                }
+                other => panic!("quic={quic}: {other:?}"),
             }
-            other => panic!("{other:?}"),
+            assert_eq!(c.closed_code().await, 203, "quic={quic}");
+        });
+    }
+}
+
+/// What `a` (silent or flooding) does to the others: B keeps itself alive with
+/// pings and returns the first UserRemoved it hears, with whether `done` was
+/// already set (A's flood over) at that moment.
+async fn watch_removal(
+    b: &mut Client,
+    done: &std::sync::atomic::AtomicBool,
+) -> (pb::UserRemoved, bool) {
+    use std::sync::atomic::Ordering;
+    let Client { send, recv, .. } = b;
+    let found = std::sync::atomic::AtomicBool::new(false);
+    let ping = async {
+        while !found.load(Ordering::SeqCst) {
+            let m = pb::ClientMessage {
+                req: 0,
+                msg: Some(pb::client_message::Msg::Ping(pb::Ping::default())),
+            };
+            if write_message(send, &m.encode_to_vec()).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        assert_eq!(c.closed_code().await, 203);
-    });
+    };
+    let read = async {
+        loop {
+            let m = pb::ServerMessage::decode(within(read_message(recv)).await.unwrap()).unwrap();
+            if let Some(pb::server_message::Msg::UserRemoved(r)) = m.msg {
+                found.store(true, Ordering::SeqCst);
+                return (r, done.load(Ordering::SeqCst));
+            }
+        }
+    };
+    tokio::join!(ping, read).1
+}
+
+#[test]
+fn rate_limited_requests_do_not_keep_a_session_alive_on_either_transport() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Go's `lastActive` moves only for a request the limits let through. Alice
+    // spends her text burst, then keeps sending: every further text is
+    // refused (the bucket refills once a second, the idle timeout is 600 ms).
+    for quic in [false, true] {
+        let f = Fixture::with(Setup {
+            quic,
+            options: Some(Box::new(|o| o.idle_timeout = Duration::from_millis(600))),
+            ..Default::default()
+        });
+        rt().block_on(async {
+            let mut a = Client::open(&f).await;
+            a.join("alice").await;
+            let mut b = Client::open(&f).await;
+            b.join("bob").await;
+            let done = AtomicBool::new(false);
+            let flood = async {
+                for _ in 0..60 {
+                    let text = pb::client_message::Msg::Text(pb::TextMessageSend {
+                        channel_ids: vec![0],
+                        message: "spam".into(),
+                        ..Default::default()
+                    });
+                    let m = pb::ClientMessage {
+                        req: 0,
+                        msg: Some(text),
+                    };
+                    if write_message(&mut a.send, &m.encode_to_vec())
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                done.store(true, Ordering::SeqCst);
+            };
+            let (_, (removed, flood_was_over)) = tokio::join!(flood, watch_removal(&mut b, &done));
+            assert_eq!(
+                removed.reason,
+                pb::RemoveReason::Timeout as i32,
+                "quic={quic}"
+            );
+            assert_eq!(removed.message, "no control traffic", "quic={quic}");
+            assert!(
+                !flood_was_over,
+                "quic={quic}: alice was removed only after her flood ended"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_transport_that_times_out_is_a_timeout_the_others_see() {
+    // Alice sends nothing for longer than the transport's own idle timeout
+    // (QUIC's, or the relay's without a frame); Bob keeps his side busy.
+    for quic in [false, true] {
+        let f = Fixture::with(Setup {
+            quic,
+            transport_idle: Some(Duration::from_millis(900)),
+            ..Default::default()
+        });
+        rt().block_on(async {
+            let mut a = Client::open(&f).await;
+            a.join("alice").await;
+            let mut b = Client::open(&f).await;
+            b.join("bob").await;
+            let done = std::sync::atomic::AtomicBool::new(false);
+            let (removed, _) = watch_removal(&mut b, &done).await;
+            assert_eq!(
+                removed.reason,
+                pb::RemoveReason::Timeout as i32,
+                "quic={quic}"
+            );
+            assert_eq!(removed.message, "connection timed out", "quic={quic}");
+            drop(a);
+        });
+    }
+}
+
+#[test]
+fn at_capacity_a_replacement_is_admitted_and_everyone_else_is_told_why() {
+    for quic in [false, true] {
+        let f = Fixture::with(Setup {
+            quic,
+            config: Some(Box::new(|c| c.max_users = 2)),
+            ..Default::default()
+        });
+        rt().block_on(async {
+            let mut a = Client::open_with(&f, fixed_identity(9)).await;
+            let snap = a.join("alice").await;
+            let a_session = users(&snap).iter().map(|u| u.session).max().unwrap();
+            let mut c = Client::open(&f).await;
+            c.join("carol").await;
+            // Full: a stranger is refused, over the same transport.
+            let mut d = Client::open(&f).await;
+            d.auth(&Auth::named("dave")).await;
+            let (rj, code) = d.rejected().await;
+            assert_eq!(
+                rj.reason,
+                pb::RejectReason::ServerFull as i32,
+                "quic={quic}"
+            );
+            assert_eq!(code, 105, "quic={quic}");
+            assert_eq!(f.mgr.sessions(), 2);
+
+            // The same key replaces Alice though the server is full.
+            let mut again = Client::open_with(&f, fixed_identity(9)).await;
+            again.join("alice-again").await;
+            let seen = c.quiet().await;
+            let removed: Vec<_> = seen
+                .iter()
+                .filter_map(|m| match &m.msg {
+                    Some(Rsp::UserRemoved(r)) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(removed.len(), 1, "quic={quic}: {seen:?}");
+            assert_eq!(removed[0].session, a_session);
+            assert_eq!(removed[0].reason, pb::RemoveReason::Replaced as i32);
+            assert_eq!(removed[0].message, "connected again from elsewhere");
+            // ... and then that someone arrived.
+            assert!(
+                users(&seen)
+                    .iter()
+                    .any(|u| u.name.as_deref() == Some("alice-again")),
+                "quic={quic}: {seen:?}"
+            );
+            assert_eq!(a.closed_code().await, 204, "quic={quic}");
+            assert_eq!(f.mgr.sessions(), 2);
+
+            // Permissions right after the join are Go's: the default set with
+            // the Cached bit, recorded from the Go server (134758158).
+            let v = again
+                .exchange(Req::PermissionQuery(pb::PermissionQuery { channel_id: 0 }))
+                .await;
+            match &v.last().unwrap().msg {
+                Some(Rsp::Permission(p)) => {
+                    assert_eq!(
+                        (p.channel_id, p.permissions),
+                        (0, 134_758_158),
+                        "quic={quic}"
+                    );
+                }
+                other => panic!("quic={quic}: {other:?}"),
+            }
+        });
+    }
 }
 
 #[test]
