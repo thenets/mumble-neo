@@ -40,6 +40,7 @@ use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::ratelimit::Bucket;
+use crate::video::{self, BoxUniRead, BoxUniWrite, UniRead, UniWrite};
 
 /// The control flood limit for requests other than Ping, text and plugin data.
 const CONTROL_RATE: f64 = 20.0;
@@ -54,7 +55,23 @@ struct Limits {
     plugin: Bucket,
     flood: Bucket,
     ping: Bucket,
+    /// `VoiceTargetSet` forces a voice snapshot rebuild; the burst lets a
+    /// reconnecting client re-apply all 30 targets at once.
+    targets: Bucket,
+    /// ScreenShareStart / Update / Stop / Watch share one bucket; CameraStart
+    /// and CameraStop another; CameraWatch has its own.
+    shares: Bucket,
+    cameras: Bucket,
+    camera_watch: Bucket,
+    /// E2eeSenderKeys by message and by wrapped key, and E2eeKeyRequest.
+    sender_keys: Bucket,
+    sender_key_entries: Bucket,
+    key_requests: Bucket,
 }
+
+/// Entries one `E2eeSenderKeys` may carry before the handler refuses it
+/// (and the bucket does not charge it).
+const SENDER_KEY_ENTRIES_BURST: u32 = 8192;
 use crate::state::{self, Conn, Join, JoinResult, MAX_FRAME_SIZE, State};
 use crate::store::Store;
 
@@ -110,9 +127,136 @@ pub trait Transport: Send + Sync + 'static {
     /// The largest datagram the path allows now (0: no datagram support).
     fn max_datagram_size(&self) -> usize;
     /// The next client-opened unidirectional stream and its kind.
-    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxRead)>;
+    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxUniRead)>;
     /// Opens a server-to-client unidirectional stream, kind byte written.
-    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxWrite, String>;
+    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxUniWrite, String>;
+}
+
+/// Wraps a transport's receive stream as a [`video::UniRead`].
+trait WrapRead {
+    fn wrap(self) -> BoxUniRead;
+}
+/// Wraps a transport's send stream as a [`video::UniWrite`].
+trait WrapWrite {
+    fn wrap(self) -> BoxUniWrite;
+}
+
+struct QuicUniRead(Option<wtransport::RecvStream>);
+impl AsyncRead for QuicUniRead {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.0.as_mut() {
+            Some(s) => std::pin::Pin::new(s).poll_read(cx, buf),
+            None => std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into())),
+        }
+    }
+}
+impl UniRead for QuicUniRead {
+    fn stop(&mut self, code: u32) {
+        if let Some(s) = self.0.take() {
+            s.stop(wtransport::VarInt::from_u32(code));
+        }
+    }
+}
+impl WrapRead for wtransport::RecvStream {
+    fn wrap(self) -> BoxUniRead {
+        Box::new(QuicUniRead(Some(self)))
+    }
+}
+
+struct RelayUniRead(Option<neo_transport::ReceiveStream>);
+impl AsyncRead for RelayUniRead {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.0.as_mut() {
+            Some(s) => std::pin::Pin::new(s).poll_read(cx, buf),
+            None => std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into())),
+        }
+    }
+}
+impl UniRead for RelayUniRead {
+    fn stop(&mut self, code: u32) {
+        if let Some(s) = self.0.take() {
+            s.stop(code);
+        }
+    }
+}
+impl WrapRead for neo_transport::ReceiveStream {
+    fn wrap(self) -> BoxUniRead {
+        Box::new(RelayUniRead(Some(self)))
+    }
+}
+
+struct QuicUniWrite(wtransport::SendStream);
+impl AsyncWrite for QuicUniWrite {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+impl UniWrite for QuicUniWrite {
+    fn reset(&mut self, code: u32) {
+        let _ = self.0.reset(wtransport::VarInt::from_u32(code));
+    }
+}
+impl WrapWrite for wtransport::SendStream {
+    fn wrap(self) -> BoxUniWrite {
+        Box::new(QuicUniWrite(self))
+    }
+}
+
+struct RelayUniWrite(neo_transport::SendStream);
+impl AsyncWrite for RelayUniWrite {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+impl UniWrite for RelayUniWrite {
+    fn reset(&mut self, code: u32) {
+        neo_transport::SendStreamIo::reset(&mut *self.0, code);
+    }
+}
+impl WrapWrite for neo_transport::SendStream {
+    fn wrap(self) -> BoxUniWrite {
+        Box::new(RelayUniWrite(self))
+    }
 }
 
 /// A WebTransport session.
@@ -162,12 +306,12 @@ impl Transport for QuicTransport {
     fn max_datagram_size(&self) -> usize {
         self.0.max_datagram_size().unwrap_or(0)
     }
-    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxRead)> {
+    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxUniRead)> {
         let (kind, recv) = self.0.accept_uni_stream().await?;
-        Some((kind, Box::new(recv)))
+        Some((kind, recv.wrap()))
     }
-    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxWrite, String> {
-        Ok(Box::new(self.0.open_uni_stream(kind).await?))
+    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxUniWrite, String> {
+        Ok(self.0.open_uni_stream(kind).await?.wrap())
     }
 }
 
@@ -210,12 +354,12 @@ impl Transport for RelayTransport {
     fn max_datagram_size(&self) -> usize {
         RELAY_MAX_DATAGRAM
     }
-    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxRead)> {
+    async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxUniRead)> {
         let (kind, recv) = self.0.accept_uni_stream().await?;
-        Some((kind, Box::new(recv)))
+        Some((kind, recv.wrap()))
     }
-    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxWrite, String> {
-        Ok(Box::new(self.0.open_uni_stream(kind).await?))
+    async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxUniWrite, String> {
+        Ok(self.0.open_uni_stream(kind).await?.wrap())
     }
 }
 
@@ -324,7 +468,7 @@ async fn fallback_writer<T: Transport>(
 }
 
 /// Reads one length-delimited voice body off a 0x03 fallback stream.
-async fn read_voice_body(r: &mut BoxRead) -> Result<Vec<u8>, ()> {
+async fn read_voice_body<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>, ()> {
     let mut len: u64 = 0;
     for i in 0..10 {
         let mut b = [0u8; 1];
@@ -402,8 +546,20 @@ struct Handle {
     wake: Notify,
     /// Where voice for this session goes.
     voice: Arc<dyn crate::voice::Sink>,
+    /// Where this session's 0x14/0x15 streams are opened.
+    video: Arc<dyn video::Out>,
     /// `Hello.max_datagram_size`, capped; shared with `voice`.
     max_dgram: Arc<AtomicUsize>,
+}
+
+/// Opens a session's video streams on its transport.
+struct SessionOut<T: Transport>(Arc<T>);
+
+#[async_trait]
+impl<T: Transport> video::Out for SessionOut<T> {
+    async fn open(&self, kind: video::Kind) -> Result<BoxUniWrite, String> {
+        self.0.open_uni(kind.down()).await
+    }
 }
 
 impl Handle {
@@ -435,6 +591,10 @@ impl Conn for Handle {
 
     fn voice(&self) -> Option<Arc<dyn crate::voice::Sink>> {
         Some(self.voice.clone())
+    }
+
+    fn video(&self) -> Option<Arc<dyn video::Out>> {
+        Some(self.video.clone())
     }
 }
 
@@ -548,9 +708,26 @@ impl Options {
     }
 }
 
+/// How the video relay reaches the state owner.
+struct StateHooks(std::sync::Weak<Manager>);
+
+impl video::Hooks for StateHooks {
+    fn keyframe(&self, share: u32, layer: usize) {
+        if let Some(m) = self.0.upgrade() {
+            m.state.lock().unwrap().video_keyframe(share, layer);
+        }
+    }
+    fn struck_out(&self, share: u32) {
+        if let Some(m) = self.0.upgrade() {
+            m.state.lock().unwrap().video_struck_out(share);
+        }
+    }
+}
+
 /// Owns the state and serves sessions (Go: `session.Manager`).
 pub struct Manager {
     router: Arc<crate::voice::Router>,
+    video: Arc<video::Relay>,
     state: Mutex<State>,
     server_id: Vec<u8>,
     version: String,
@@ -577,6 +754,11 @@ impl Manager {
             .ok_or_else(|| format!("server id {id_hex:?} is not 16 hex bytes"))?;
         let router = Arc::new(crate::voice::Router::new());
         router.set_tap(opts.voice_tap);
+        let video = Arc::new(video::Relay::new());
+        // The state owner's wake-ups and the relay's hooks reach the manager
+        // through this cell, filled once the manager exists.
+        let me: Arc<std::sync::OnceLock<std::sync::Weak<Manager>>> = Arc::default();
+        let wake_me = me.clone();
         let state = State::new(state::Options {
             config: opts.config,
             store: opts.store,
@@ -584,9 +766,23 @@ impl Manager {
             now: opts.now.clone(),
             log: opts.log.clone(),
             router: router.clone(),
+            video: video.clone(),
+            wake: Arc::new(move |d| {
+                let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                    return;
+                };
+                let me = wake_me.clone();
+                rt.spawn(async move {
+                    tokio::time::sleep(d).await;
+                    if let Some(m) = me.get().and_then(std::sync::Weak::upgrade) {
+                        m.state.lock().unwrap().keyframe_tick();
+                    }
+                });
+            }),
         })?;
-        Ok(Arc::new(Manager {
+        let m = Arc::new(Manager {
             router,
+            video,
             state: Mutex::new(state),
             server_id,
             version: opts.version,
@@ -598,7 +794,10 @@ impl Manager {
             outbound_queue: opts.outbound_queue.max(1),
             admitted: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
-        }))
+        });
+        let _ = me.set(Arc::downgrade(&m));
+        m.video.set_hooks(Arc::new(StateHooks(Arc::downgrade(&m))));
+        Ok(m)
     }
 
     /// Admitted sessions (for `/healthz`).
@@ -695,6 +894,7 @@ impl Manager {
                 fb: fb_tx,
                 fb_down: fb_down.clone(),
             }),
+            video: Arc::new(SessionOut(t.clone())),
             max_dgram,
         });
         let wtask = tokio::spawn(writer(t.clone(), h.clone(), rx, w));
@@ -932,6 +1132,13 @@ impl Manager {
             ),
             flood: Bucket::new(CONTROL_RATE, CONTROL_BURST),
             ping: Bucket::new(PING_RATE, PING_BURST),
+            targets: Bucket::new(2.0, 32),
+            shares: Bucket::new(2.0, 10),
+            cameras: Bucket::new(2.0, 10),
+            camera_watch: Bucket::new(5.0, 20),
+            sender_keys: Bucket::new(20.0, 64),
+            sender_key_entries: Bucket::new(2048.0, SENDER_KEY_ENTRIES_BURST),
+            key_requests: Bucket::new(5.0, 20),
         };
         // Go's `lastActive`: only a request the limits let through counts as
         // activity, so a client that does nothing but send rate-limited
@@ -996,6 +1203,26 @@ impl Manager {
                     limits.text.allow(now)
                 }
                 Some(Msg::PluginData(_)) => limits.plugin.allow(now),
+                Some(Msg::VoiceTarget(_)) => limits.targets.allow(now),
+                Some(
+                    Msg::ScreenShareStart(_)
+                    | Msg::ScreenShareUpdate(_)
+                    | Msg::ScreenShareStop(_)
+                    | Msg::ScreenShareWatch(_),
+                ) => limits.shares.allow(now),
+                Some(Msg::CameraStart(_) | Msg::CameraStop(_)) => limits.cameras.allow(now),
+                Some(Msg::CameraWatch(_)) => limits.camera_watch.allow(now),
+                Some(Msg::KeyRequest(_)) => limits.key_requests.allow(now),
+                Some(Msg::SenderKeys(k)) => {
+                    // More entries than a message may carry is refused by the
+                    // handler, not charged here; the entries are charged only
+                    // for a message its own bucket let through.
+                    let n = u32::try_from(k.entries.len()).unwrap_or(u32::MAX);
+                    limits.sender_keys.allow(now)
+                        && (n > SENDER_KEY_ENTRIES_BURST
+                            || n == 0
+                            || limits.sender_key_entries.allow_n(now, n))
+                }
                 _ => limits.flood.allow(now),
             };
             if !allowed {
@@ -1085,17 +1312,50 @@ impl Manager {
                         let _ = t.send_datagram(&b);
                     }
                 }
-                neo_wire::TYPE_VOICE => self.route_voice(session, &b),
+                neo_wire::TYPE_VOICE | neo_wire::TYPE_SHARE_AUDIO => self.route_voice(session, &b),
                 _ => {}
             }
         }
     }
 
-    /// Routes one c->s voice body (a datagram, or read off a 0x03 stream).
+    /// Routes one c->s body (a datagram, or read off a 0x03 stream) by its
+    /// type: voice to the router, share audio to the video relay.
     fn route_voice(&self, session: u32, body: &[u8]) {
-        if self.router.route(session, body).is_ok() {
+        let ok = if body.first().is_some_and(|b| b >> 4 == neo_wire::TYPE_SHARE_AUDIO) {
+            self.video.route_share_audio(session, body).is_ok()
+        } else {
+            self.router.route(session, body).is_ok()
+        };
+        if ok {
             self.router.tap(session, body);
         }
+    }
+
+    /// Hands a 0x04 or 0x05 stream to the relay: refused (0x13) without the
+    /// kind's capability or with the kind off, and (STREAM_CODE_REFUSED)
+    /// beyond `MAX_SESSION_UP_STREAMS` open at once, both kinds together.
+    fn serve_video_up(
+        self: &Arc<Self>,
+        tasks: &mut tokio::task::JoinSet<()>,
+        permits: &Arc<tokio::sync::Semaphore>,
+        session: u32,
+        kind: video::Kind,
+        mut r: BoxUniRead,
+    ) {
+        let on = self.state.lock().unwrap().video_enabled(session, kind);
+        if !on {
+            r.stop(video::RESET_ENDED);
+            return;
+        }
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            r.stop(crate::quic::STREAM_CODE_REFUSED);
+            return;
+        };
+        let m = self.clone();
+        tasks.spawn(async move {
+            m.video.serve_up(session, kind, r).await;
+            drop(permit);
+        });
     }
 
     /// Serves the client's unidirectional streams. 0x03 voice fallback
@@ -1104,9 +1364,18 @@ impl Manager {
     /// it gave up on.
     async fn accept_uni<T: Transport>(self: Arc<Self>, t: Arc<T>, session: u32) {
         let mut current: Option<tokio::task::JoinHandle<()>> = None;
+        // Dropped with this task, which aborts the video streams being read.
+        let mut videos = tokio::task::JoinSet::new();
+        let permits = Arc::new(tokio::sync::Semaphore::new(video::MAX_SESSION_UP_STREAMS));
         while let Some((kind, mut r)) = t.accept_uni().await {
+            while videos.try_join_next().is_some() {}
+            if let Some(vk) = video::Kind::from_up(kind) {
+                self.serve_video_up(&mut videos, &permits, session, vk, r);
+                continue;
+            }
             if kind != neo_wire::StreamKind::VoiceUp {
-                continue; // reset by dropping it
+                r.stop(crate::quic::STREAM_CODE_BAD_KIND);
+                continue;
             }
             if let Some(c) = current.take() {
                 c.abort();

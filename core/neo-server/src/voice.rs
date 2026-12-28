@@ -112,17 +112,25 @@ pub struct Bucket {
 
 struct BucketState {
     rate: f64, // bytes per second; 0 = unlimited
+    window: f64, // seconds of burst
     tokens: f64,
     last: Option<Instant>,
 }
 
 impl Bucket {
     pub fn new(bits_per_second: u32) -> Bucket {
+        Bucket::with_window(bits_per_second, BUCKET_WINDOW_NS / 1e9)
+    }
+
+    /// A bucket whose burst is `window` seconds of the rate (video: one
+    /// second, or one largest frame when that is more).
+    pub fn with_window(bits_per_second: u32, window: f64) -> Bucket {
         let rate = f64::from(bits_per_second) / 8.0;
         Bucket {
             inner: Mutex::new(BucketState {
                 rate,
-                tokens: rate * BUCKET_WINDOW_NS / 1e9,
+                window,
+                tokens: rate * window,
                 last: None,
             }),
         }
@@ -131,7 +139,7 @@ impl Bucket {
     pub fn set_rate(&self, bits_per_second: u32) {
         let mut b = self.inner.lock().unwrap();
         b.rate = f64::from(bits_per_second) / 8.0;
-        let cap = b.rate * BUCKET_WINDOW_NS / 1e9;
+        let cap = b.rate * b.window;
         b.tokens = b.tokens.min(cap);
     }
 
@@ -141,10 +149,10 @@ impl Bucket {
         if b.rate == 0.0 {
             return true;
         }
-        let cap = b.rate * BUCKET_WINDOW_NS / 1e9;
+        let cap = b.rate * b.window;
         if let Some(last) = b.last {
             let dt = now.saturating_duration_since(last).as_secs_f64();
-            b.tokens = (b.tokens + b.rate * dt.min(BUCKET_WINDOW_NS / 1e9)).min(cap);
+            b.tokens = (b.tokens + b.rate * dt.min(b.window)).min(cap);
         }
         b.last = Some(now);
         if (n as f64) > b.tokens {

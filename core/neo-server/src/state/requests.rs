@@ -18,6 +18,8 @@ use super::*;
 use pb::client_message::Msg;
 use pb::server_message::Msg as Out;
 
+mod video;
+
 /// Bounds the addressees of one text message.
 const MAX_TEXT_TARGETS: usize = 256;
 /// Bounds the attachments of one text message.
@@ -177,6 +179,13 @@ impl State {
                 | Msg::VoiceTarget(_)
                 | Msg::SenderKeys(_)
                 | Msg::KeyRequest(_)
+                | Msg::ScreenShareStart(_)
+                | Msg::ScreenShareUpdate(_)
+                | Msg::ScreenShareStop(_)
+                | Msg::ScreenShareWatch(_)
+                | Msg::CameraStart(_)
+                | Msg::CameraStop(_)
+                | Msg::CameraWatch(_)
         )
     }
 
@@ -206,6 +215,13 @@ impl State {
             Msg::VoiceTarget(m) => self.voice_target_set(&call, m),
             Msg::SenderKeys(m) => self.sender_keys(&call, m),
             Msg::KeyRequest(m) => self.key_request(&call, m),
+            Msg::ScreenShareStart(m) => self.screen_share_start(&mut call, m),
+            Msg::ScreenShareUpdate(m) => self.screen_share_update(&call, m),
+            Msg::ScreenShareStop(_) => self.screen_share_stop(&call),
+            Msg::ScreenShareWatch(m) => self.screen_share_watch(&call, m),
+            Msg::CameraStart(m) => self.camera_start(&mut call, m),
+            Msg::CameraStop(_) => self.camera_stop(&call),
+            Msg::CameraWatch(m) => self.camera_watch(&call, m),
             _ => Err(status(pb::Code::Unimplemented, "this request")),
         };
         self.finish(&call, out);
@@ -475,6 +491,7 @@ impl State {
             self.refresh_suppress(s, 0);
             self.refresh_can_enter(s);
         }
+        self.check_share_perms(None);
     }
 
     /// `acl_changed` for one session (its tokens or registration changed).
@@ -483,6 +500,7 @@ impl State {
         self.send_flush(session);
         self.refresh_suppress(session, 0);
         self.refresh_can_enter(session);
+        self.check_share_perms(Some(session));
     }
 
     // --- moving users ----------------------------------------------------
@@ -503,6 +521,8 @@ impl State {
             c.suppress = sup;
             us.suppress = Some(sup);
         }
+        self.voice_dirty = true;
+        self.leave_shares(session, us);
         old
     }
 
@@ -955,6 +975,12 @@ impl State {
                     us.listening_volume.insert(*id, *v);
                 }
             }
+        }
+        // An admin mute (or deafen) ends a screen share and a camera;
+        // self-mute does not.
+        if us.mute == Some(true) {
+            self.end_share(t, Some(&mut us), src);
+            self.end_camera(t, Some(&mut us), src);
         }
         let mut old = None;
         if let Some(d) = dest {

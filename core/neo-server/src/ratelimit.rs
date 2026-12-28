@@ -25,11 +25,17 @@ impl Bucket {
 
     /// Takes one token at `now` when there is one.
     pub fn allow(&mut self, now: Instant) -> bool {
+        self.allow_n(now, 1)
+    }
+
+    /// Takes `n` tokens at `now` when there are that many.
+    pub fn allow_n(&mut self, now: Instant, n: u32) -> bool {
         self.refill(now);
-        if self.tokens < 1.0 {
+        let n = f64::from(n);
+        if self.tokens < n {
             return false;
         }
-        self.tokens -= 1.0;
+        self.tokens -= n;
         true
     }
 

@@ -207,7 +207,7 @@ fn hello() -> pb::Hello {
         client_version: "0".into(),
         os: "test".into(),
         max_datagram_size: 1000,
-        capabilities: vec![],
+        capabilities: vec!["screen-share-v2".into(), "camera-v1".into()],
     }
 }
 
@@ -2653,7 +2653,7 @@ fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
         }
         c.say(
             10,
-            pb::client_message::Msg::ScreenShareStart(pb::ScreenShareStart::default()),
+            pb::client_message::Msg::ServerStatusGet(pb::ServerStatusGet::default()),
         )
         .await;
         let m = c.hear().await;
@@ -2668,7 +2668,7 @@ fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
         // the one to the following ping.
         c.say(
             0,
-            pb::client_message::Msg::ScreenShareStart(pb::ScreenShareStart::default()),
+            pb::client_message::Msg::ServerStatusGet(pb::ServerStatusGet::default()),
         )
         .await;
         c.say(11, pb::client_message::Msg::Ping(pb::Ping::default()))
@@ -3152,5 +3152,369 @@ fn voice_targets_are_checked_and_whispers_need_the_permission() {
             ..Default::default()
         });
         assert_eq!(a.code(bad).await, code(pb::Code::InvalidArgument));
+    });
+}
+
+// --- screen shares and cameras -------------------------------------------------
+
+const KEY_FRAME: &[u8] = include_bytes!("../../../server/internal/vp9/testdata/real/s320-00.bin");
+const DELTA_FRAME: &[u8] = include_bytes!("../../../server/internal/vp9/testdata/real/s320-01.bin");
+
+/// One video frame as it goes on a stream: length, flags, timestamp, data.
+fn video_frame(data: &[u8], key: bool, ts: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    let mut n = data.len();
+    while n >= 128 {
+        b.push(n as u8 | 128);
+        n >>= 7;
+    }
+    b.push(n as u8);
+    b.push(u8::from(key));
+    b.extend(ts.to_be_bytes());
+    b.extend(data);
+    b
+}
+
+/// The 0x04/0x05 header after the kind byte.
+fn video_up_header(share: u32, layer: u8, gop: u32) -> Vec<u8> {
+    let mut b = share.to_be_bytes().to_vec();
+    b.push(layer);
+    b.extend(gop.to_be_bytes());
+    b
+}
+
+/// Messages until `f` picks one.
+async fn wait_for<T>(c: &mut Client, mut f: impl FnMut(&Rsp) -> Option<T>) -> T {
+    for _ in 0..200 {
+        let m = c.hear().await;
+        if let Some(v) = m.msg.as_ref().and_then(&mut f) {
+            return v;
+        }
+    }
+    panic!("the message never came");
+}
+
+fn camera_start_msg() -> Req {
+    Req::CameraStart(pb::CameraStart {
+        codec: "vp09.00.10.08".into(),
+        coded_width: 320,
+        coded_height: 180,
+        framerate: 30,
+        ..Default::default()
+    })
+}
+
+fn share_start_msg(audio: bool) -> Req {
+    Req::ScreenShareStart(pb::ScreenShareStart {
+        codec: "vp09.00.10.08".into(),
+        coded_width: 320,
+        coded_height: 180,
+        framerate: 15,
+        has_audio: audio,
+        audio_channels: if audio { 2 } else { 0 },
+        ..Default::default()
+    })
+}
+
+/// A video stream a viewer received: sender, share, layer, gop and the
+/// first `frames` frames (key flag, data).
+async fn read_down(
+    mut down: neo_transport::ReceiveStream,
+    frames: usize,
+) -> ((u32, u32, u8, u32), Vec<(bool, Vec<u8>)>) {
+    use tokio::io::AsyncReadExt;
+    async fn varint(r: &mut neo_transport::ReceiveStream) -> u64 {
+        let mut v = 0u64;
+        for i in 0..10 {
+            let b = within(r.read_u8()).await.unwrap();
+            v |= u64::from(b & 0x7f) << (7 * i);
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        v
+    }
+    let sender = varint(&mut down).await as u32;
+    let share = within(down.read_u32()).await.unwrap();
+    let layer = within(down.read_u8()).await.unwrap();
+    let gop = within(down.read_u32()).await.unwrap();
+    let mut out = Vec::new();
+    for _ in 0..frames {
+        let n = varint(&mut down).await as usize;
+        let flags = within(down.read_u8()).await.unwrap();
+        let _ts = within(down.read_u32()).await.unwrap();
+        let mut data = vec![0u8; n];
+        within(down.read_exact(&mut data)).await.unwrap();
+        out.push((flags & 1 != 0, data));
+    }
+    ((sender, share, layer, gop), out)
+}
+
+async fn media_between_users(f: &Fixture) {
+    use tokio::io::AsyncWriteExt;
+    let (mut admin, _) = join_admin(f).await;
+    let (mut a, sa) = join_as(f, "a").await;
+    let (mut b, _) = join_as(f, "b").await;
+
+    // A camera and a screen share with audio at once, from one session.
+    a.say(1, camera_start_msg()).await;
+    let cam = wait_for(&mut a, |m| match m {
+        Rsp::CameraStarted(s) => Some(s.share_id),
+        _ => None,
+    })
+    .await;
+    a.say(2, share_start_msg(true)).await;
+    let screen = wait_for(&mut a, |m| match m {
+        Rsp::ScreenShareStarted(s) => Some(s.share_id),
+        _ => None,
+    })
+    .await;
+    assert_ne!(cam, screen, "one id space for both");
+    // The others are told of the camera.
+    wait_for(&mut b, |m| match m {
+        Rsp::UserState(u) if u.session == sa => u
+            .camera
+            .as_ref()
+            .is_some_and(|c| c.share_id == cam)
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+
+    // Watching asks the sharer for a keyframe of the smallest layer.
+    b.say(
+        3,
+        Req::CameraWatch(pb::CameraWatch {
+            subscriptions: vec![pb::CameraSubscription {
+                session: sa,
+                watch: true,
+                cap: None,
+            }],
+        }),
+    )
+    .await;
+    b.say(
+        4,
+        Req::ScreenShareWatch(pb::ScreenShareWatch {
+            session: sa,
+            watch: true,
+        }),
+    )
+    .await;
+    let mut asked = Vec::new();
+    while asked.len() < 2 {
+        asked.push(
+            wait_for(&mut a, |m| match m {
+                Rsp::KeyframeRequest(k) => Some((k.share_id, k.layer)),
+                _ => None,
+            })
+            .await,
+        );
+    }
+    asked.sort();
+    let mut want = vec![(cam, 0), (screen, 0)];
+    want.sort();
+    assert_eq!(asked, want);
+
+    // Both streams go up; each reaches the viewer on its own kind.
+    let mut cam_up = a
+        .session
+        .open_uni(neo_wire::StreamKind::CameraUp as u8)
+        .await
+        .unwrap();
+    let mut scr_up = a
+        .session
+        .open_uni(neo_wire::StreamKind::VideoUp as u8)
+        .await
+        .unwrap();
+    let mut c = video_up_header(cam, 0, 1);
+    c.extend(video_frame(KEY_FRAME, true, 0));
+    c.extend(video_frame(DELTA_FRAME, false, 33));
+    cam_up.write_all(&c).await.unwrap();
+    cam_up.flush().await.unwrap();
+    let mut s = video_up_header(screen, 0, 1);
+    s.extend(video_frame(KEY_FRAME, true, 0));
+    s.extend(video_frame(DELTA_FRAME, false, 66));
+    scr_up.write_all(&s).await.unwrap();
+    scr_up.flush().await.unwrap();
+
+    let mut seen = std::collections::BTreeMap::new();
+    for _ in 0..2 {
+        let (kind, down) = within(b.session.accept_uni()).await.unwrap();
+        let (h, frames) = read_down(down, 2).await;
+        seen.insert(kind, (h, frames));
+    }
+    let (h, frames) = &seen[&(neo_wire::StreamKind::CameraDown as u8)];
+    assert_eq!((h.0, h.1, h.2, h.3), (sa, cam, 0, 1));
+    assert_eq!(frames[0], (true, KEY_FRAME.to_vec()));
+    assert_eq!(frames[1], (false, DELTA_FRAME.to_vec()));
+    let (h, frames) = &seen[&(neo_wire::StreamKind::VideoDown as u8)];
+    assert_eq!((h.0, h.1, h.2, h.3), (sa, screen, 0, 1));
+    assert_eq!(frames[0], (true, KEY_FRAME.to_vec()));
+    assert_eq!(frames[1], (false, DELTA_FRAME.to_vec()));
+
+    // Share audio reaches the viewer with the sender added.
+    let body: Vec<u8> = (0..60u8).collect();
+    let mut dg = vec![0x20, 0, 7];
+    dg.extend(&body);
+    a.session.send_datagram(bytes::Bytes::from(dg)).unwrap();
+    let got = loop {
+        let d = within(b.session.receive_datagram()).await.unwrap();
+        if d[0] >> 4 == neo_wire::TYPE_SHARE_AUDIO {
+            break d;
+        }
+    };
+    assert_eq!(
+        &got[..],
+        &[&[0x20, sa as u8, 0, 7][..], &body[..]].concat()[..]
+    );
+
+    // An admin mute ends both, in one UserState.
+    admin.ok(mute_req(sa, true)).await;
+    let ended = wait_for(&mut b, |m| match m {
+        Rsp::UserState(u) if u.session == sa && u.mute == Some(true) => {
+            Some((u.screen_share.clone(), u.camera.clone()))
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(ended.0.map(|s| s.share_id), Some(0));
+    assert_eq!(ended.1.map(|s| s.share_id), Some(0));
+}
+
+#[test]
+fn camera_and_screen_share_with_audio_are_relayed_over_the_relay() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(media_between_users(&f));
+}
+
+#[test]
+fn camera_and_screen_share_with_audio_are_relayed_over_webtransport() {
+    let fp = neo_e2ee::fingerprint(&fixed_identity(ADMIN_SEED).public_spki());
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(move |c| c.admin_fingerprints = vec![fp])),
+        quic: true,
+        ..Default::default()
+    });
+    rt().block_on(media_between_users(&f));
+}
+
+#[test]
+fn share_requests_are_checked_like_go() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, _) = join_as(&f, "a").await;
+        let (mut b, sb) = join_as(&f, "b").await;
+        let bad = |edit: &dyn Fn(&mut pb::ScreenShareStart)| {
+            let mut m = pb::ScreenShareStart {
+                codec: "vp09.00.10.08".into(),
+                coded_width: 320,
+                coded_height: 180,
+                framerate: 15,
+                ..Default::default()
+            };
+            edit(&mut m);
+            Req::ScreenShareStart(m)
+        };
+        let invalid = code(pb::Code::InvalidArgument);
+        assert_eq!(a.code(bad(&|m| m.codec = "avc1".into())).await, invalid);
+        assert_eq!(a.code(bad(&|m| m.coded_width = 321)).await, invalid);
+        assert_eq!(a.code(bad(&|m| m.framerate = 0)).await, invalid);
+        assert_eq!(a.code(bad(&|m| m.has_audio = true)).await, invalid);
+        assert_eq!(
+            a.code(bad(&|m| m.layers = vec![pb::ScreenShareLayer {
+                width: 100,
+                height: 100,
+                bitrate: 1,
+                transcoded: false
+            }]))
+            .await,
+            invalid
+        );
+        // Watching needs a live share, and not your own.
+        let watch = |session| {
+            Req::ScreenShareWatch(pb::ScreenShareWatch {
+                session,
+                watch: true,
+            })
+        };
+        assert_eq!(a.code(watch(sb)).await, code(pb::Code::NotFound));
+        assert_eq!(b.code(watch(sb)).await, invalid);
+        // An update without a share, and a camera watch with no entries.
+        assert_eq!(
+            a.code(Req::ScreenShareUpdate(pb::ScreenShareUpdate {
+                has_audio: true
+            }))
+            .await,
+            code(pb::Code::NotFound)
+        );
+        assert_eq!(
+            a.code(Req::CameraWatch(pb::CameraWatch::default())).await,
+            invalid
+        );
+        // Stopping what is not running is fine.
+        assert_eq!(
+            a.code(Req::ScreenShareStop(pb::ScreenShareStop {})).await,
+            code(pb::Code::Ok)
+        );
+    });
+}
+
+#[test]
+fn a_user_denied_screen_share_cannot_start_one() {
+    let f = req_fixture(|_| {}, |s| deny_all(s, 0, acl::PERM_SCREEN_SHARE, true));
+    rt().block_on(async {
+        let (mut a, _) = join_as(&f, "a").await;
+        assert_eq!(
+            a.code(share_start_msg(false)).await,
+            code(pb::Code::PermissionDenied)
+        );
+    });
+}
+
+#[test]
+fn three_invalid_gops_end_a_share_and_tell_its_user() {
+    use tokio::io::AsyncWriteExt;
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, _) = join_as(&f, "b").await;
+        a.say(1, share_start_msg(false)).await;
+        let id = wait_for(&mut a, |m| match m {
+            Rsp::ScreenShareStarted(s) => Some(s.share_id),
+            _ => None,
+        })
+        .await;
+        for gop in 1..=3 {
+            let mut up = a
+                .session
+                .open_uni(neo_wire::StreamKind::VideoUp as u8)
+                .await
+                .unwrap();
+            let mut s = video_up_header(id, 0, gop);
+            s.extend(video_frame(&[9u8; 20], true, 0));
+            let _ = up.write_all(&s).await;
+            let _ = up.flush().await;
+            // One at a time: a layer has at most two streams open, and the
+            // relay refuses (without a strike) a third that arrives first.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let r = wait_for(&mut a, |m| match m {
+            Rsp::Result(r) if r.message.contains("too many invalid video frames") => {
+                Some(r.clone())
+            }
+            _ => None,
+        })
+        .await;
+        assert_eq!(r.code, pb::Code::InvalidArgument as i32);
+        wait_for(&mut b, |m| match m {
+            Rsp::UserState(u) if u.session == sa => u
+                .screen_share
+                .as_ref()
+                .is_some_and(|s| s.share_id == 0)
+                .then_some(()),
+            _ => None,
+        })
+        .await;
     });
 }

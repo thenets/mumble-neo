@@ -64,11 +64,62 @@ pub const MAX_NAME_LENGTH: usize = 64;
 /// The largest protobuf message on a control stream (docs/protocol.md).
 pub const MAX_FRAME_SIZE: usize = 256 << 10;
 
-/// What the voice layer will be told a client can do. Voice relaying, screen
-/// shares and cameras are not served by this server yet, so the limits are
-/// advertised as off (`enabled = false`) rather than promising a relay that
-/// is not there.
-pub const VIDEO_RELAYED: bool = false;
+/// Whether this server relays screen shares and cameras (`video::Relay`).
+/// Only the transcoded layer is missing: `ServerConfig.*.transcode` is false.
+pub const VIDEO_RELAYED: bool = true;
+
+/// The least time between two `KeyframeRequest`s of one share and layer (ns).
+const KEYFRAME_INTERVAL: i64 = 1_000_000_000;
+
+/// One live screen share or camera of a client (Go: `liveVideo`).
+#[derive(Clone)]
+pub struct Live {
+    pub id: u32,
+    pub kind: crate::video::Kind,
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub framerate: u32,
+    pub has_audio: bool,
+    pub audio_channels: u32,
+    /// `ScreenShareInfo.layers`: the client's layers (no transcoded one).
+    pub layers: Vec<pb::ScreenShareLayer>,
+    /// `ScreenShareInfo.temporal_layers` (1..=3).
+    pub temporal: u32,
+    pub viewers: BTreeSet<u32>,
+    /// When the last `KeyframeRequest` of each layer went out (ns), and
+    /// whether one is owed once `KEYFRAME_INTERVAL` has passed.
+    pub last_keyframe: [Option<i64>; 2],
+    pub pending: [bool; 2],
+}
+
+impl Live {
+    pub fn share_info(&self) -> pb::ScreenShareInfo {
+        pb::ScreenShareInfo {
+            share_id: self.id,
+            codec: self.codec.clone(),
+            width: self.width,
+            height: self.height,
+            framerate: self.framerate,
+            has_audio: self.has_audio,
+            audio_channels: self.audio_channels,
+            layers: self.layers.clone(),
+            temporal_layers: self.temporal,
+        }
+    }
+
+    pub fn camera_info(&self) -> pb::CameraInfo {
+        pb::CameraInfo {
+            share_id: self.id,
+            codec: self.codec.clone(),
+            width: self.width,
+            height: self.height,
+            framerate: self.framerate,
+            layers: self.layers.clone(),
+            temporal_layers: self.temporal,
+        }
+    }
+}
 
 /// The state owner's handle on one connected session.
 pub trait Conn: Send + Sync {
@@ -82,6 +133,10 @@ pub trait Conn: Send + Sync {
     /// Where this session's voice is delivered; `None` for a session that
     /// cannot receive voice (tests).
     fn voice(&self) -> Option<Arc<dyn crate::voice::Sink>> {
+        None
+    }
+    /// Where this session's 0x14/0x15 video streams are opened.
+    fn video(&self) -> Option<Arc<dyn crate::video::Out>> {
         None
     }
 }
@@ -182,6 +237,9 @@ pub struct Client {
     pub camera_v1: bool,
     /// The session's voice targets 1..30 (`VoiceTargetSet`).
     pub targets: BTreeMap<u8, Vec<crate::voice::TargetEntry>>,
+    /// The live screen share and the live camera, if any.
+    pub share: Option<Live>,
+    pub camera: Option<Live>,
 }
 
 impl acl::Subject for Client {
@@ -218,6 +276,11 @@ pub struct Options {
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
     /// Gets a new routing table after every change that affects voice.
     pub router: Arc<crate::voice::Router>,
+    /// Gets the live shares after every change that affects video.
+    pub video: Arc<crate::video::Relay>,
+    /// Asks to be called again (`keyframe_tick`) after the duration, so a
+    /// coalesced `KeyframeRequest` goes out without other traffic.
+    pub wake: Arc<dyn Fn(std::time::Duration) + Send + Sync>,
 }
 
 pub fn system_now() -> i64 {
@@ -252,6 +315,14 @@ pub struct State {
     slow: Vec<u32>,
     /// Voice routing: rebuilt after a change, with the buckets it keeps.
     voice_dirty: bool,
+    /// Live screen shares and cameras: share id -> the session that owns it
+    /// (one id space for both).
+    shares: BTreeMap<u32, u32>,
+    cameras: BTreeMap<u32, u32>,
+    next_share: u32,
+    video_dirty: bool,
+    /// A `wake` is outstanding.
+    kf_armed: bool,
     voice_gen: u64,
     builder: crate::voice::Builder,
 }
@@ -295,6 +366,11 @@ impl State {
             link_codes: BTreeMap::new(),
             slow: Vec::new(),
             voice_dirty: true,
+            shares: BTreeMap::new(),
+            cameras: BTreeMap::new(),
+            next_share: 1,
+            video_dirty: false,
+            kf_armed: false,
             voice_gen: 0,
             builder: crate::voice::Builder::new(),
             opts,
@@ -675,6 +751,11 @@ impl State {
             self.voice_gen = self.perms.generation();
             self.publish_voice();
         }
+        if self.video_dirty {
+            self.video_dirty = false;
+            self.publish_video();
+        }
+        self.flush_keyframes();
     }
 
     /// Resolves who hears whom into a new routing table (Go:
@@ -903,6 +984,8 @@ impl State {
             plugin_identity: String::new(),
             plugin_context: Vec::new(),
             targets: BTreeMap::new(),
+            share: None,
+            camera: None,
             listening: BTreeMap::new(),
             can_enter: BTreeMap::new(),
         };
@@ -1205,6 +1288,15 @@ impl State {
             return;
         };
         self.perms.forget(session);
+        // UserRemoved says the share and the camera ended.
+        if let Some(s) = &c.share {
+            self.shares.remove(&s.id);
+        }
+        if let Some(s) = &c.camera {
+            self.cameras.remove(&s.id);
+        }
+        self.video_dirty = true;
+        self.unwatch_all(session);
         let code = code.unwrap_or_else(|| CloseCode::remove(reason));
         let removed = pb::ServerMessage {
             msg: Some(pb::server_message::Msg::UserRemoved(pb::UserRemoved {
@@ -1364,6 +1456,8 @@ impl State {
             user_id: Some(c.user_id as u32),
             e2ee_key: Some(c.e2ee_key.clone()),
             bridged: Some(c.bridged),
+            screen_share: c.share.as_ref().map(Live::share_info),
+            camera: c.camera.as_ref().map(Live::camera_info),
             ..Default::default()
         };
         if c.comment_hash != [0; 32] {
