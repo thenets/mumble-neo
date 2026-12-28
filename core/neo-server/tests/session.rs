@@ -3155,6 +3155,120 @@ fn voice_targets_are_checked_and_whispers_need_the_permission() {
     });
 }
 
+#[test]
+fn a_token_change_reroutes_voice_at_once() {
+    // Whisper is denied to everyone and granted to holders of the token
+    // "secret" (Go: sessionPermsChanged bumps permEpoch and rebuilds voice).
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            s.set_acl(
+                0,
+                &store::ChannelAcl {
+                    inherit_acl: true,
+                    entries: vec![
+                        store::AclEntry {
+                            apply_here: true,
+                            apply_subs: true,
+                            group: "all".into(),
+                            deny: acl::PERM_WHISPER,
+                            ..Default::default()
+                        },
+                        store::AclEntry {
+                            apply_here: true,
+                            apply_subs: true,
+                            group: "#secret".into(),
+                            grant: acl::PERM_WHISPER,
+                            ..Default::default()
+                        },
+                    ],
+                    groups: vec![],
+                },
+            )
+            .unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut a, _) = join_as(&f, "a").await;
+        let (b, sb) = join_as(&f, "b").await;
+        let body = vec![3u8; 40];
+        a.ok(Req::VoiceTarget(pb::VoiceTargetSet {
+            id: 1,
+            targets: vec![pb::voice_target_set::Target {
+                sessions: vec![sb],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }))
+        .await;
+        a.session.send_datagram(voice_datagram(1, 1, &body)).unwrap();
+        assert_eq!(voice_in(&b, 500).await, None, "no token, no whisper");
+
+        let toks = |t: &[&str]| {
+            Req::Tokens(pb::TokensSet {
+                tokens: t.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        a.ok(toks(&["Secret"])).await;
+        a.session.send_datagram(voice_datagram(1, 2, &body)).unwrap();
+        assert_eq!(
+            voice_in(&b, 3000).await.map(|v| v.1),
+            Some(2),
+            "the token grants Whisper: the very next frame is relayed"
+        );
+
+        a.ok(toks(&[])).await;
+        a.session.send_datagram(voice_datagram(1, 3, &body)).unwrap();
+        assert_eq!(voice_in(&b, 500).await, None, "the token is gone again");
+    });
+}
+
+#[test]
+fn a_plugin_context_change_reroutes_positions_at_once() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, sb) = join_as(&f, "b").await;
+        let body = vec![4u8; 40];
+        let pos: neo_wire::Position = std::array::from_fn(|i| i as u8 + 1);
+        let send = |seq: u16| {
+            bytes::Bytes::from(neo_wire::encode_client_voice(&neo_wire::ClientVoice {
+                target: 0,
+                seq,
+                terminator: false,
+                position: Some(pos),
+                body: &body,
+            }))
+        };
+        async fn got(c: &Client) -> (u16, Option<neo_wire::Position>) {
+            let d = tokio::time::timeout(Duration::from_millis(3000), c.session.receive_datagram())
+                .await
+                .expect("a frame")
+                .unwrap();
+            let v = neo_wire::parse_server_voice(&d).unwrap();
+            (v.seq, v.position)
+        }
+        let context = |session: u32, ctx: &[u8]| {
+            Req::UserState(pb::UserStateChange {
+                session,
+                plugin_context: Some(ctx.to_vec()),
+                ..Default::default()
+            })
+        };
+        a.session.send_datagram(send(1)).unwrap();
+        assert_eq!(got(&b).await, (1, None), "no context: no position");
+
+        a.ok(context(sa, b"game")).await;
+        b.ok(context(sb, b"game")).await;
+        a.session.send_datagram(send(2)).unwrap();
+        assert_eq!(got(&b).await, (2, Some(pos)), "equal contexts keep it");
+
+        b.ok(context(sb, b"other")).await;
+        a.session.send_datagram(send(3)).unwrap();
+        assert_eq!(got(&b).await, (3, None), "different contexts drop it");
+    });
+}
+
 // --- screen shares and cameras -------------------------------------------------
 
 const KEY_FRAME: &[u8] = include_bytes!("../../../server/internal/vp9/testdata/real/s320-00.bin");

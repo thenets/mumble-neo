@@ -497,6 +497,9 @@ impl State {
     /// `acl_changed` for one session (its tokens or registration changed).
     fn session_perms_changed(&mut self, session: u32) {
         self.perms.invalidate_session(session);
+        // Tokens and registration feed Speak / Whisper in linked channels and
+        // `#token` group filters (Go: sessionPermsChanged sets voiceDirty).
+        self.voice_dirty = true;
         self.send_flush(session);
         self.refresh_suppress(session, 0);
         self.refresh_can_enter(session);
@@ -904,6 +907,11 @@ impl State {
             ..Default::default()
         };
         let mut user_changed = false;
+        // Not broadcast, but positions are forwarded only between equal
+        // contexts (Go: handleUserUpdate sets voiceDirty): rebuild now.
+        if m.plugin_context.is_some() {
+            self.voice_dirty = true;
+        }
         {
             let c = self.clients.get_mut(&t).unwrap();
             if let Some(v) = m.mute {

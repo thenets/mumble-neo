@@ -752,15 +752,19 @@ impl Builder {
                     }
                     let mut set = if te.links { closure(root) } else { vec![root] };
                     if te.children {
-                        let mut q = 0;
-                        let mut all = set.clone();
-                        while q < all.len() {
-                            if let Some(ci) = chans.get(&all[q]) {
-                                all.extend(ci.children.iter().copied());
+                        // Only the target channel's own descendants (murmur
+                        // allChildren of the root), not those of its links.
+                        let start = set.len();
+                        if let Some(ci) = chans.get(&root) {
+                            set.extend(ci.children.iter().copied());
+                        }
+                        let mut q = start;
+                        while q < set.len() {
+                            if let Some(ci) = chans.get(&set[q]) {
+                                set.extend(ci.children.iter().copied());
                             }
                             q += 1;
                         }
-                        set = all;
                     }
                     set.sort_unstable();
                     set.dedup();
@@ -962,6 +966,67 @@ mod tests {
         let who = snap.recipients(1, 1).unwrap();
         assert_eq!(who[0].session, 3);
         assert_eq!(who[0].context, wire::CONTEXT_WHISPER);
+    }
+
+    #[test]
+    fn a_shout_to_links_and_children_skips_the_children_of_linked_peers() {
+        // 0 root; 1 (linked to 2) has child 3; 2 has child 4.
+        let tree = vec![
+            ChannelIn {
+                id: 0,
+                parent: 0,
+                links: vec![],
+            },
+            ChannelIn {
+                id: 1,
+                parent: 0,
+                links: vec![2],
+            },
+            ChannelIn {
+                id: 2,
+                parent: 0,
+                links: vec![],
+            },
+            ChannelIn {
+                id: 3,
+                parent: 1,
+                links: vec![],
+            },
+            ChannelIn {
+                id: 4,
+                parent: 2,
+                links: vec![],
+            },
+        ];
+        let p: Vec<_> = (0..5).map(|_| Arc::new(Probe::default())).collect();
+        let mut sender = user(1, 0, &p[0]);
+        sender.targets.insert(
+            1,
+            vec![TargetEntry {
+                channel: Some(1),
+                links: true,
+                children: true,
+                ..Default::default()
+            }],
+        );
+        let users = vec![
+            sender,
+            user(11, 1, &p[1]),
+            user(12, 2, &p[2]),
+            user(13, 3, &p[3]),
+            user(14, 4, &p[4]),
+        ];
+        let (snap, _) = build(users, tree, 0);
+        let mut who: Vec<u32> = snap
+            .recipients(1, 1)
+            .unwrap()
+            .iter()
+            .map(|d| d.session)
+            .collect();
+        who.sort_unstable();
+        // Go (voice.Builder.descendants) and murmur: the root, its links,
+        // and the root's own descendants; 14 is below the link peer 2.
+        assert_eq!(who, vec![11, 12, 13]);
     }
 
     #[test]
