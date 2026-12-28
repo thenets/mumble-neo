@@ -68,6 +68,7 @@ Other Go packages under `server/`:
 | `test/integration` | Real server in-process (`neotest`) against `neoclient` peers | 1 / 11 |
 | `test/mumble-e2e` | Driver for one scenario of the real-Mumble-client e2e | 3 / 1 |
 | `test/shots` | Populates a running server with the screenshot demo scene | 1 / 0 |
+| `test/voicebench` | Voice load generator (talkers + listeners) against a running server over HTTP; used by `scripts/rust-port/baseline.sh`, which takes `SERVER_BIN` (default `server/bin/mumble-neo`). Not a test, not run by any gate suite | 1 / 0 |
 
 ## 3. The C shim
 
