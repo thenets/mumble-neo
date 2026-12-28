@@ -10,6 +10,9 @@
 //! hashes are 32-byte BLOBs (NULL = none), permission masks are plain
 //! integers.
 //!
+//! Where Rust differs from Go on purpose (names, ban addresses, value ranges,
+//! non-UTF-8 text) is listed in `docs/rust-port/storage.md`.
+//!
 //! Concurrency, as in Go: writes go through one connection that takes the
 //! write lock up front (`BEGIN IMMEDIATE`), reads use a separate read-only
 //! connection, so readers do not wait for the writer (WAL).
@@ -99,6 +102,12 @@ pub enum StoreError {
         found: i64,
         supported: i64,
     },
+    /// A ban address that is not a prefix in `netip.ParsePrefix`'s syntax
+    /// ("203.0.113.0/24", "2001:db8::/32"); Go has no way to hold one.
+    InvalidAddress(String),
+    /// A value outside what the Go types hold (ids and `max_users` are
+    /// uint32, `position` is int32): Go could not read the row back.
+    OutOfRange(String),
     Sqlite(rusqlite::Error),
     Other(String),
 }
@@ -115,6 +124,8 @@ impl std::fmt::Display for StoreError {
                 f,
                 "database schema version {found} is newer than this server's ({supported})"
             ),
+            StoreError::InvalidAddress(a) => write!(f, "store: ban address {a:?} is not a prefix"),
+            StoreError::OutOfRange(what) => write!(f, "store: {what} out of range"),
             StoreError::Sqlite(e) => write!(f, "sqlite: {e}"),
             StoreError::Other(s) => write!(f, "{s}"),
         }
@@ -236,8 +247,9 @@ pub struct UserSeen {
     pub last_channel: ChannelId,
 }
 
-/// A ban. `address` is the prefix in text form ("203.0.113.0/24"), empty for
-/// none; `duration` is nanoseconds, 0 = permanent.
+/// A ban. `address` is the prefix in `netip.Prefix` text form
+/// ("203.0.113.0/24"; see `canonical_ban_address`), empty for none;
+/// `duration` is nanoseconds, 0 = permanent.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Ban {
     pub address: String,
@@ -309,8 +321,56 @@ pub fn fold_name(name: &str) -> String {
         .collect()
 }
 
-fn norm_fp(fp: &str) -> String {
-    fp.to_lowercase()
+/// Lower case of one char with Go's simple mapping (`unicode.ToLower`): a
+/// char whose full mapping is longer ("İ" gives "i̇") maps to its simple one.
+fn simple_lower(c: char) -> char {
+    if c == '\u{130}' {
+        return 'i';
+    }
+    let mut it = c.to_lowercase();
+    match (it.next(), it.next()) {
+        (Some(l), None) => l,
+        _ => c,
+    }
+}
+
+/// A fingerprint's stored form (Go: `NormFingerprint`, `strings.ToLower`):
+/// per char, with no context rules, unlike `str::to_lowercase` (final sigma).
+pub fn norm_fp(fp: &str) -> String {
+    fp.chars().map(simple_lower).collect()
+}
+
+/// A ban address as Go stores and returns it: what `netip.ParsePrefix`
+/// accepts, in `Prefix.String()` form (lower-case, compressed IPv6, host bits
+/// kept). `None` when `s` is not a prefix, and for the empty string, which
+/// means "no address". There is no zone, no bare address, no bits with a sign
+/// or a leading zero, and no more bits than the address has.
+pub fn canonical_ban_address(s: &str) -> Option<String> {
+    use std::net::IpAddr;
+    let (ip, bits) = s.rsplit_once('/')?;
+    let ok = !bits.is_empty()
+        && bits.bytes().all(|b| b.is_ascii_digit())
+        && (bits.len() == 1 || !bits.starts_with('0'));
+    if !ok {
+        return None;
+    }
+    let bits: u32 = bits.parse().ok()?;
+    let ip: IpAddr = ip.parse().ok()?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    (bits <= max).then(|| format!("{ip}/{bits}"))
+}
+
+/// Text as Go reads it from a TEXT column: any bytes are accepted. Rust's
+/// `String` must be UTF-8, so invalid bytes read as U+FFFD, which is also
+/// what Go's `FoldName` sees in them.
+fn text(r: &rusqlite::Row, i: usize) -> rusqlite::Result<String> {
+    Ok(String::from_utf8_lossy(r.get_ref(i)?.as_bytes()?).into_owned())
+}
+
+fn u32_range(v: i64, what: &str) -> Result<()> {
+    u32::try_from(v)
+        .map(|_| ())
+        .map_err(|_| StoreError::OutOfRange(format!("{what} {v}")))
 }
 
 /// A fresh random 16-byte server id, hex encoded.
@@ -685,8 +745,8 @@ impl Store {
                 Ok(Channel {
                     id: r.get(0)?,
                     parent: r.get(1)?,
-                    name: r.get(2)?,
-                    description: r.get(3)?,
+                    name: text(r, 2)?,
+                    description: text(r, 3)?,
                     description_hash: to_hash(r.get(4)?),
                     position: r.get(5)?,
                     max_users: r.get(6)?,
@@ -897,6 +957,7 @@ impl Store {
             u.last_used
         };
         self.write(|tx| {
+            u32_range(u.last_channel, "user last_channel")?;
             tx.execute(
                 "INSERT INTO users(name, name_fold, comment, comment_hash, avatar_hash, created, last_seen, last_channel, last_used)
                  VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -992,6 +1053,7 @@ impl Store {
     /// `last_used` are kept).
     pub fn update_user(&self, u: &RegisteredUser) -> Result<()> {
         self.write(|tx| {
+            u32_range(u.last_channel, "user last_channel")?;
             let n = tx.execute(
                 "UPDATE users SET name=?, name_fold=?, comment=?, comment_hash=?, avatar_hash=?,
                    last_seen=?, last_channel=? WHERE id=?",
@@ -1114,30 +1176,57 @@ impl Store {
             )?;
             let rows = st.query_map([], |r| {
                 Ok(Ban {
-                    address: r.get(0)?,
-                    fingerprint: r.get(1)?,
-                    name: r.get(2)?,
-                    reason: r.get(3)?,
+                    address: text(r, 0)?,
+                    fingerprint: text(r, 1)?,
+                    name: text(r, 2)?,
+                    reason: text(r, 3)?,
                     start: r.get(4)?,
                     duration: r.get(5)?,
-                    banned_by: r.get(6)?,
+                    banned_by: text(r, 6)?,
                 })
             })?;
-            Ok(rows.collect::<std::result::Result<_, _>>()?)
+            let mut out: Vec<Ban> = rows.collect::<std::result::Result<_, _>>()?;
+            // As Go: a stored address must parse, or the whole read fails; it
+            // is returned in `Prefix.String()` form, not as it is on disk.
+            for b in &mut out {
+                if !b.address.is_empty() {
+                    b.address = canonical_ban_address(&b.address).ok_or_else(|| {
+                        StoreError::Other(format!(
+                            "sqlite: ban address {:?}: not a prefix",
+                            b.address
+                        ))
+                    })?;
+                }
+            }
+            Ok(out)
         })
     }
 
-    /// Replaces the ban list atomically.
+    /// Replaces the ban list atomically. An address is stored in its
+    /// canonical text (Go stores `Prefix.String()`); one that is not a prefix
+    /// is `InvalidAddress` and nothing changes (Go's type cannot hold it).
     pub fn set_bans(&self, bans: &[Ban]) -> Result<()> {
+        let mut addrs = Vec::with_capacity(bans.len());
+        for b in bans {
+            addrs.push(if b.address.is_empty() {
+                String::new()
+            } else {
+                canonical_ban_address(&b.address)
+                    .ok_or_else(|| StoreError::InvalidAddress(b.address.clone()))?
+            });
+        }
         self.write(|tx| {
             tx.execute("DELETE FROM bans", [])?;
-            for b in bans {
-                let expires: Option<i64> = (b.duration > 0).then(|| b.start + b.duration);
+            for (b, addr) in bans.iter().zip(&addrs) {
+                // Go: Start.Add(Duration).UnixNano() in int64, which wraps; a
+                // ban that cannot expire inside int64 never does here.
+                let expires: Option<i64> =
+                    (b.duration > 0).then(|| b.start.saturating_add(b.duration));
                 tx.execute(
                     "INSERT INTO bans(address, fingerprint, name, reason, start, duration, expires, banned_by)
                      VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                     params![
-                        b.address,
+                        addr,
                         b.fingerprint,
                         b.name,
                         b.reason,
@@ -1470,6 +1559,11 @@ fn put_channel(tx: &Transaction, ch: &Channel) -> Result<()> {
     } else {
         ch.parent
     };
+    u32_range(ch.id, "channel id")?;
+    u32_range(parent, "channel parent")?;
+    u32_range(ch.max_users, "channel max_users")?;
+    i32::try_from(ch.position)
+        .map_err(|_| StoreError::OutOfRange(format!("channel position {}", ch.position)))?;
     tx.execute(
         "INSERT INTO channels(id, parent, name, description, description_hash, position, max_users, inherit_acl)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
@@ -1491,6 +1585,17 @@ fn put_channel(tx: &Transaction, ch: &Channel) -> Result<()> {
 }
 
 fn set_acl(tx: &Transaction, ch: ChannelId, acl: &ChannelAcl) -> Result<()> {
+    u32_range(ch, "channel id")?;
+    for e in &acl.entries {
+        if let Some(u) = e.user_id {
+            u32_range(u, "ACL user id")?;
+        }
+    }
+    for g in &acl.groups {
+        for u in g.add.iter().chain(&g.remove) {
+            u32_range(*u, "group member id")?;
+        }
+    }
     let n = tx.execute(
         "UPDATE channels SET inherit_acl=? WHERE id=?",
         params![acl.inherit_acl, ch],
@@ -1545,8 +1650,8 @@ const USER_COLS: &str =
 fn scan_user(r: &rusqlite::Row) -> rusqlite::Result<RegisteredUser> {
     Ok(RegisteredUser {
         id: r.get(0)?,
-        name: r.get(1)?,
-        comment: r.get(2)?,
+        name: text(r, 1)?,
+        comment: text(r, 2)?,
         comment_hash: to_hash(r.get(3)?),
         avatar_hash: to_hash(r.get(4)?),
         created: r.get(5)?,
