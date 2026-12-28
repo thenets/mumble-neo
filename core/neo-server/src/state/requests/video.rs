@@ -8,7 +8,7 @@
 //! Not ported: the transcoded layer, so a share's `layers` are the client's,
 //! and the viewer caps of `CameraWatch`, which are accepted and not applied.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::*;
@@ -88,7 +88,7 @@ fn new_live(
         audio_channels,
         layers,
         temporal: temporal.max(1),
-        viewers: BTreeSet::new(),
+        viewers: BTreeMap::new(),
         last_keyframe: [None; 2],
         pending: [false; 2],
     }
@@ -295,7 +295,10 @@ impl State {
         let session = call.session;
         self.share_gate(session)?;
         let Some(s) = self.clients[&session].share.as_ref() else {
-            return Err(status(pb::Code::NotFound, "you are not sharing your screen"));
+            return Err(status(
+                pb::Code::NotFound,
+                "you are not sharing your screen",
+            ));
         };
         if m.has_audio && s.audio_channels == 0 {
             return Err(status(
@@ -306,7 +309,13 @@ impl State {
         if s.has_audio == m.has_audio {
             return Ok(());
         }
-        let s = self.clients.get_mut(&session).unwrap().share.as_mut().unwrap();
+        let s = self
+            .clients
+            .get_mut(&session)
+            .unwrap()
+            .share
+            .as_mut()
+            .unwrap();
         s.has_audio = m.has_audio;
         let info = s.share_info();
         self.video_dirty = true;
@@ -342,7 +351,7 @@ impl State {
                 .clients
                 .get_mut(&m.session)
                 .and_then(|t| t.share.as_mut())
-                && s.viewers.remove(&session)
+                && s.viewers.remove(&session).is_some()
             {
                 self.video_dirty = true;
             }
@@ -373,7 +382,7 @@ impl State {
             .share
             .as_mut()
             .unwrap();
-        if s.viewers.insert(session) {
+        if s.viewers.insert(session, video::Cap::default()).is_none() {
             self.video_dirty = true;
         }
         // A viewer's first stream is of the smallest client layer.
@@ -484,10 +493,7 @@ impl State {
         self.cameras.insert(id, session);
         self.video_dirty = false;
         self.publish_video();
-        self.reply_started(
-            call,
-            Out::CameraStarted(pb::CameraStarted { share_id: id }),
-        );
+        self.reply_started(call, Out::CameraStarted(pb::CameraStarted { share_id: id }));
         self.broadcast_user(
             session,
             pb::UserState {
@@ -565,15 +571,28 @@ impl State {
                 continue; // only unwatch entries get here without a camera
             };
             if !sub.watch {
-                if s.viewers.remove(&session) {
+                if s.viewers.remove(&session).is_some() {
                     self.video_dirty = true;
                 }
                 continue;
             }
-            if s.viewers.insert(session) {
-                self.video_dirty = true;
-                let last = s.layers.len() - 1;
-                self.request_keyframe(sub.session, Kind::Camera, last);
+            let cap = sub
+                .cap
+                .as_ref()
+                .map_or_else(video::Cap::default, |c| video::Cap {
+                    max_short_side: c.max_short_side,
+                    max_fps: c.max_fps,
+                    max_bitrate: c.max_bitrate,
+                });
+            match s.viewers.insert(session, cap) {
+                None => {
+                    self.video_dirty = true;
+                    let last = s.layers.len() - 1;
+                    self.request_keyframe(sub.session, Kind::Camera, last);
+                }
+                // A new cap for a viewer already subscribed applies at once.
+                Some(old) if old != cap => self.video_dirty = true,
+                Some(_) => {}
             }
         }
         Ok(())
@@ -606,7 +625,7 @@ impl State {
     pub(in crate::state) fn unwatch_all(&mut self, session: u32) {
         for c in self.clients.values_mut() {
             for s in [c.share.as_mut(), c.camera.as_mut()].into_iter().flatten() {
-                if s.viewers.remove(&session) {
+                if s.viewers.remove(&session).is_some() {
                     self.video_dirty = true;
                 }
             }
@@ -628,7 +647,7 @@ impl State {
         for o in others {
             let c = self.clients.get_mut(&o).unwrap();
             for s in [c.share.as_mut(), c.camera.as_mut()].into_iter().flatten() {
-                if s.viewers.remove(&session) {
+                if s.viewers.remove(&session).is_some() {
                     self.video_dirty = true;
                 }
             }
@@ -706,8 +725,10 @@ impl State {
         let mut due = Vec::new();
         let mut wait: Option<i64> = None;
         for c in self.clients.values_mut() {
-            for (kind, live) in [(Kind::Screen, c.share.as_mut()), (Kind::Camera, c.camera.as_mut())]
-            {
+            for (kind, live) in [
+                (Kind::Screen, c.share.as_mut()),
+                (Kind::Camera, c.camera.as_mut()),
+            ] {
                 let Some(s) = live else { continue };
                 for l in 0..s.layers.len().min(MAX_LAYERS) {
                     if !s.pending[l] {
@@ -795,17 +816,19 @@ impl State {
             let viewers = s
                 .viewers
                 .iter()
-                .filter_map(|v| self.clients.get(v))
-                .map(|c| video::ViewerIn {
+                .filter_map(|(v, cap)| self.clients.get(v).map(|c| (c, *cap)))
+                .map(|(c, cap)| video::ViewerIn {
                     session: c.session,
                     audio: c.conn.voice(),
                     out: c.conn.video(),
+                    cap,
                 })
                 .collect();
             shares.push(video::ShareIn {
                 id: s.id,
                 sender,
                 kind: s.kind,
+                framerate: s.framerate,
                 has_audio: s.has_audio,
                 layers: s
                     .layers

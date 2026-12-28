@@ -129,8 +129,20 @@ pub struct LayerIn {
     pub temporal: u32,
 }
 
+/// A viewer's limit on one subscription (`CameraViewCap`); a zero field is no
+/// limit. Only `max_fps` is applied: it drops the temporal layers of the
+/// layer the viewer gets whose frame rate is above it. A viewer always gets
+/// the smallest layer, which no cap on size can lower.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Cap {
+    pub max_short_side: u32,
+    pub max_fps: u32,
+    pub max_bitrate: u32,
+}
+
 #[derive(Clone)]
 pub struct ViewerIn {
+    pub cap: Cap,
     pub session: u32,
     /// Share audio goes here (datagram, or the 0x13 fallback stream).
     pub audio: Option<Arc<dyn Sink>>,
@@ -142,6 +154,8 @@ pub struct ShareIn {
     pub id: u32,
     pub sender: u32,
     pub kind: Kind,
+    /// The declared frame rate, all temporal layers (0 when unknown).
+    pub framerate: u32,
     pub has_audio: bool,
     /// The client layers, largest first.
     pub layers: Vec<LayerIn>,
@@ -210,6 +224,8 @@ struct Live {
     kind: Kind,
     layers: Vec<LayerIn>,
     max_frame: usize,
+    /// The declared frame rate of all temporal layers (0: unknown).
+    framerate: u32,
     video: Bucket,
     audio: Bucket,
     stop: watch::Sender<bool>,
@@ -302,8 +318,15 @@ enum Open {
 // --- one viewer's forwarder -----------------------------------------------------
 
 enum Item {
-    Frame { gop: u32, key: bool, bytes: Arc<Vec<u8>> },
-    End { gop: u32, code: u32 },
+    Frame {
+        gop: u32,
+        key: bool,
+        bytes: Arc<Vec<u8>>,
+    },
+    End {
+        gop: u32,
+        code: u32,
+    },
     Congested,
 }
 
@@ -314,6 +337,27 @@ struct Forwarder {
     queued: Arc<AtomicUsize>,
     limit: usize,
     skipping: AtomicBool,
+    /// The highest temporal layer the viewer's cap lets through.
+    ceil_t: AtomicUsize,
+}
+
+/// The highest temporal layer of the layer a viewer gets whose frame rate
+/// (the declared one halved for each layer dropped) is within `cap.max_fps`.
+fn ceil_temporal(live: &Live, cap: Cap) -> usize {
+    let layer = live.layers.len().saturating_sub(1);
+    let top = live
+        .layers
+        .get(layer)
+        .map_or(0, |l| l.temporal.saturating_sub(1) as usize);
+    let mut t = top;
+    while t > 0
+        && cap.max_fps > 0
+        && live.framerate > 0
+        && f64::from(live.framerate) / f64::from(1u32 << (top - t)) > f64::from(cap.max_fps)
+    {
+        t -= 1;
+    }
+    t
 }
 
 impl Forwarder {
@@ -323,6 +367,7 @@ impl Forwarder {
         out: Arc<dyn Out>,
         sender: u32,
         limit: usize,
+        cap: Cap,
     ) -> Option<Arc<Forwarder>> {
         let rt = tokio::runtime::Handle::try_current().ok()?;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -334,15 +379,24 @@ impl Forwarder {
             queued: Arc::new(AtomicUsize::new(0)),
             limit,
             skipping: AtomicBool::new(false),
+            ceil_t: AtomicUsize::new(ceil_temporal(live, cap)),
         });
-        rt.spawn(forward(live.clone(), f.queued.clone(), rx, out, viewer, sender, layer));
+        rt.spawn(forward(
+            live.clone(),
+            f.queued.clone(),
+            rx,
+            out,
+            viewer,
+            sender,
+            layer,
+        ));
         Some(f)
     }
 
     /// Queues a frame; `true` when the queue overflowed (the caller asks the
     /// sharer for a keyframe).
-    fn push(&self, layer: usize, gop: u32, key: bool, bytes: &Arc<Vec<u8>>) -> bool {
-        if layer != self.layer {
+    fn push(&self, layer: usize, gop: u32, key: bool, temporal: u8, bytes: &Arc<Vec<u8>>) -> bool {
+        if layer != self.layer || usize::from(temporal) > self.ceil_t.load(Ordering::SeqCst) {
             return false;
         }
         let n = bytes.len();
@@ -594,14 +648,18 @@ impl Relay {
                     // more: a keyframe the server accepts must fit.
                     let mut window = 1.0f64;
                     if bits > 0 {
-                        window = window
-                            .max((f64::from(max_frame) + FRAME_HEADER_MAX as f64) * 8.0 / f64::from(bits) + 0.001);
+                        window = window.max(
+                            (f64::from(max_frame) + FRAME_HEADER_MAX as f64) * 8.0
+                                / f64::from(bits)
+                                + 0.001,
+                        );
                     }
                     Arc::new(Live {
                         id: s.id,
                         kind: s.kind,
                         layers: s.layers.iter().take(MAX_LAYERS).copied().collect(),
                         max_frame: max_frame as usize,
+                        framerate: s.framerate,
                         video: Bucket::with_window(bits, window),
                         audio: Bucket::new(input.audio_bitrate),
                         stop: watch::channel(false).0,
@@ -613,16 +671,24 @@ impl Relay {
                 .clone();
             live.audio.set_rate(input.audio_bitrate);
             let limit = ((u64::from(bits) / 8) * QUEUE_WINDOW.as_secs())
-                .max(u64::from(max_frame) + FRAME_HEADER_MAX as u64) as usize;
+                .max(u64::from(max_frame) + FRAME_HEADER_MAX as u64)
+                as usize;
             let before = old.by_id.get(&s.id);
             let mut fwd = Vec::new();
             for v in &s.viewers {
                 let Some(out) = v.out.clone() else { continue };
                 let kept = before.and_then(|e| e.fwd.iter().find(|f| f.viewer == v.session));
                 match kept {
-                    Some(f) => fwd.push(f.clone()),
+                    Some(f) => {
+                        // A new cap applies at once.
+                        f.ceil_t
+                            .store(ceil_temporal(&live, v.cap), Ordering::SeqCst);
+                        fwd.push(f.clone());
+                    }
                     None => {
-                        if let Some(f) = Forwarder::spawn(&live, v.session, out, s.sender, limit) {
+                        if let Some(f) =
+                            Forwarder::spawn(&live, v.session, out, s.sender, limit, v.cap)
+                        {
                             fwd.push(f);
                         }
                     }
@@ -741,7 +807,11 @@ impl Relay {
                 }
             };
             let cur = self.snap();
-            let Some(ce) = cur.by_id.get(&share).filter(|c| Arc::ptr_eq(&c.live, &live)) else {
+            let Some(ce) = cur
+                .by_id
+                .get(&share)
+                .filter(|c| Arc::ptr_eq(&c.live, &live))
+            else {
                 break Some(RESET_ENDED);
             };
             if g.check(&f.data, f.key, f.temporal).is_err() {
@@ -750,7 +820,10 @@ impl Relay {
                 live.strike();
                 return Some(RESET_INVALID);
             }
-            if !live.video.allow(f.data.len() + FRAME_HEADER_MAX, Instant::now()) {
+            if !live
+                .video
+                .allow(f.data.len() + FRAME_HEADER_MAX, Instant::now())
+            {
                 self.stats.over_bandwidth.fetch_add(1, Ordering::Relaxed);
                 self.end_gop(&live, layer, gop, RESET_BANDWIDTH);
                 return Some(RESET_BANDWIDTH);
@@ -781,7 +854,7 @@ impl Relay {
             // Holding the lock keeps the frames of the share's streams in one
             // order for every viewer.
             for w in fwd {
-                ask |= w.push(layer, gop, f.key, &bytes);
+                ask |= w.push(layer, gop, f.key, f.temporal, &bytes);
             }
         }
         self.stats
@@ -806,7 +879,11 @@ impl Relay {
             return;
         }
         let snap = self.snap();
-        if let Some(e) = snap.by_id.get(&live.id).filter(|e| Arc::ptr_eq(&e.live, live)) {
+        if let Some(e) = snap
+            .by_id
+            .get(&live.id)
+            .filter(|e| Arc::ptr_eq(&e.live, live))
+        {
             for w in &e.fwd {
                 w.end(layer, gop, code);
             }

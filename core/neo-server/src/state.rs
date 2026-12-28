@@ -86,7 +86,9 @@ pub struct Live {
     pub layers: Vec<pb::ScreenShareLayer>,
     /// `ScreenShareInfo.temporal_layers` (1..=3).
     pub temporal: u32,
-    pub viewers: BTreeSet<u32>,
+    /// Who watches, with the cap each put on its subscription (always the
+    /// zero cap for a screen share).
+    pub viewers: BTreeMap<u32, crate::video::Cap>,
     /// When the last `KeyframeRequest` of each layer went out (ns), and
     /// whether one is owed once `KEYFRAME_INTERVAL` has passed.
     pub last_keyframe: [Option<i64>; 2],
