@@ -1,0 +1,15 @@
+[package]
+name = "neo-server"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+description = "The Rust port of the mumble-neo server (first step: -version and /healthz, same output as the Go server)"
+
+[[bin]]
+name = "mumble-neo"
+path = "src/main.rs"
+
+[dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
