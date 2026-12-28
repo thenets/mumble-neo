@@ -13,7 +13,7 @@
 //   4. recovery: the server restarts (MEDIA_RESTARTS times, default 3) while
 //      both shares run: both come back, both sides see and hear them again.
 import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { checkServerSawCiphertext, e2eeStats, sessionOf } from '../../../web/integration/e2ee-checks.mjs'
@@ -57,6 +57,7 @@ function launchPeer(path, address, name, transport, packetFile) {
     results: [], // { req, code }
     sent: [], // { what, code }
     left: [],
+    boundary: {}, // voice|shareaudio -> the last seq sent before a mute (-1: none)
   }
   let diagnostic = ''
   let code = null
@@ -85,6 +86,7 @@ function launchPeer(path, address, name, transport, packetFile) {
     else if (kind === 'result') seen.results.push({ req: Number(v[0]), code: Number(v[1]) })
     else if (kind === 'sent') seen.sent.push({ what: v[0], code: Number(v[1]) })
     else if (kind === 'left') seen.left.push({ session: Number(v[0]), reason: Number(v[1]) })
+    else if (kind === 'boundary') seen.boundary[v[0]] = Number(v[1])
     else if (kind === 'stats') seen.stats = { sent: Number(v[0]), dropped: Number(v[1]), undecryptable: Number(v[2]), received: Number(v[3]) }
   })
   const peer = {
@@ -119,6 +121,83 @@ function launchPeer(path, address, name, transport, packetFile) {
     },
   }
   return peer
+}
+
+// ── what the server relayed (its NEO_E2E_VOICE_TAP file) ─────────────────────
+// One line per relayed c->s body: "<sender> <hex>". Voice is
+// [hdr][target][seq u16]..., share audio [hdr][seq u16]... (type in the
+// header's high nibble). The Go and Rust servers write it the same way.
+
+/** The tap's lines so far. */
+function tapLines() {
+  const path = process.env.E2E_VOICE_TAP
+  return path && existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : []
+}
+
+function tapEntry(line) {
+  const [sender, hex = ''] = line.split(' ')
+  const type = Number.parseInt(hex.slice(0, 1), 16)
+  const seq = Number.parseInt(type === 2 ? hex.slice(2, 6) : hex.slice(4, 8), 16)
+  return { sender: Number(sender), type, seq }
+}
+
+/**
+ * After a mute at tap line `from`, where `boundary` is the sequence number of
+ * the last packet of `type` the sender handed over before the mute took
+ * effect: waits until the server has relayed nothing more of that type from
+ * `session` for a second (or 10 s pass), then splits what it relayed after
+ * the mute into packets sent before it (seq <= boundary: in flight, allowed)
+ * and packets sent after it (leaked: none is allowed). `live` says the tap
+ * still records (the browser's own voice keeps arriving in it), so an empty
+ * result is not a full tap's silence.
+ */
+async function relayedAfterMute(from, session, type, boundary, browserSession) {
+  const deadline = Date.now() + 10000
+  let count = -1
+  let quietSince = Date.now()
+  let mine = []
+  let lines = []
+  for (;;) {
+    lines = tapLines().slice(from).map(tapEntry)
+    mine = lines.filter((e) => e.sender === session && e.type === type)
+    if (mine.length !== count) {
+      count = mine.length
+      quietSince = Date.now()
+    } else if (Date.now() - quietSince >= 1000) break
+    if (Date.now() > deadline) break
+    await sleep(100)
+  }
+  const inFlight = mine.filter((e) => e.seq <= boundary)
+  const leaked = mine.filter((e) => e.seq > boundary)
+  const live = lines.filter((e) => e.sender === browserSession && e.type === 0).length >= 10
+  return { inFlight: inFlight.length, leaked: leaked.map((e) => e.seq), live, detail: `${inFlight.length} relayed from before the mute (seq <= ${boundary}), ${leaked.length} from after it${leaked.length ? ` (seq ${leaked.slice(0, 8).map((e) => e.seq).join(', ')})` : ''}${live ? '' : '; the tap stopped recording'}` }
+}
+
+/**
+ * Share audio that keeps decoding: `windows` one-second windows in a row,
+ * each with at least `min` packets decoded (50 a second are sent) and the
+ * share's level above silence, within `ms`. Returns { ok, detail }.
+ */
+async function sustainedShareAudio(p, session, { ms = 20000, windows = 3, min = 40 } = {}) {
+  const deadline = Date.now() + ms
+  const seen = []
+  let run = 0
+  let prev = (await audioOf(p, session))?.framesDecoded ?? 0
+  while (Date.now() < deadline) {
+    const levels = []
+    for (let i = 0; i < 5; i++) {
+      await sleep(200)
+      levels.push(await level(p, session))
+    }
+    const now = (await audioOf(p, session))?.framesDecoded ?? 0
+    levels.sort((x, y) => x - y)
+    const w = { decoded: now - prev, levelDb: Math.round(levels[2]) }
+    prev = now
+    seen.push(w)
+    run = w.decoded >= min && w.levelDb > -50 ? run + 1 : 0
+    if (run >= windows) return { ok: true, detail: seen.slice(-windows).map((x) => `${x.decoded}/s ${x.levelDb} dB`).join(', ') }
+  }
+  return { ok: false, detail: `per second: ${seen.map((x) => `${x.decoded} ${x.levelDb} dB`).join(' | ')}` }
 }
 
 /** The browser's share hooks: data only (functions do not cross). */
@@ -206,12 +285,21 @@ async function exercise(h, ctl, webTransport, rustTransport) {
 
     // ── 2. mute and permissions ───────────────────────────────────────────
     const opened = async () => (await e2eeStats(web))?.framesOpened ?? 0
+    // The peer keeps sending voice while self-muted; the server must drop
+    // all of it. Packets sent before the mute took effect may still be in
+    // flight and are told apart by their sequence numbers (the peer's
+    // boundary: its last packet before the mute's Result came back).
+    delete rust.seen.boundary.voice
+    const muteFrom = tapLines().length
+    const sentAtMute = rust.seen.stats?.sent ?? 0
     rust.send('selfmute on')
-    await sleep(1500)
+    const vb = await rust.wait((s) => ('voice' in s.boundary ? { seq: s.boundary.voice } : null), 10000)
+    const vm = await relayedAfterMute(muteFrom, ready.session, 0, vb.seq, browserSession)
+    h.check(`${tag}: a self-muted Rust peer: the server relays none of its voice sent after the mute`, vm.live && vm.leaked.length === 0, `${vm.detail}; the peer sent ${(rust.seen.stats?.sent ?? 0) - sentAtMute} voice packets since`)
     const m1 = await opened()
     await sleep(2000)
     const m2 = await opened()
-    h.check(`${tag}: a self-muted Rust peer is not heard`, m2 - m1 <= 2, `${m1} -> ${m2} frames opened in 2 s`)
+    h.check(`${tag}: …and once those in flight are through, the browser opens no Rust voice at all`, m2 === m1, `${m1} -> ${m2} frames opened in 2 s`)
     rust.send('selfmute off')
     const back = await until(async () => ((await opened()) > m2 + 25 ? true : null), 10000)
     h.check(`${tag}: …and is heard again after unmuting`, Boolean(back))
@@ -273,8 +361,17 @@ async function exercise(h, ctl, webTransport, rustTransport) {
     const rekey = await until(async () => (rust.seen.frames.filter((f) => f.sender === browserSession && f.key).length > keysBefore ? true : null), 15000)
     h.check(`${tag}: watching again brings a new keyframe`, Boolean(rekey))
 
-    // Share audio off and on at the sharer.
+    // Share audio off and on at the sharer. Rust's voice goes off first (and
+    // drains), so every packet the browser opens afterwards is share audio.
+    const voiceFrom = tapLines().length
+    rust.send('voice off')
+    await relayedAfterMute(voiceFrom, rustSession, 0, Number.POSITIVE_INFINITY, browserSession)
+    delete rust.seen.boundary.shareaudio
+    const audioFrom = tapLines().length
     rust.send('share audio off')
+    const ab = await rust.wait((s) => ('shareaudio' in s.boundary ? { seq: s.boundary.shareaudio } : null), 10000)
+    const am = await relayedAfterMute(audioFrom, rustSession, 2, ab.seq, browserSession)
+    h.check(`${tag}: with Rust share audio off no share audio sent after it is relayed`, am.live && am.leaked.length === 0 && ab.seq >= 0, am.detail)
     // The share audio plays out of a buffer: wait for the tail to drain, then
     // its level must be silent and no new packet may arrive.
     const silent = await until(async () => {
@@ -287,16 +384,12 @@ async function exercise(h, ctl, webTransport, rustTransport) {
       return v[4] < -60 ? v[4] : null
     }, 8000, 0)
     h.check(`${tag}: with Rust share audio off the browser's share audio goes silent`, silent !== null && silent !== undefined, `${silent}`)
-    // Nothing may reach the browser while it is off: with Rust's voice off
-    // too, the packets the browser authenticates are share audio only. (Its
-    // decoder also counts the concealment frames it makes for a gap.)
-    rust.send('voice off')
-    await sleep(800)
+    // Nothing may reach the browser while it is off: the in-flight packets
+    // are through (above), so it opens none at all.
     const off2 = await opened()
-    await sleep(1500)
+    await sleep(2000)
     const off3 = await opened()
-    // On, it is 75 packets in this window; a few may still be in flight.
-    h.check(`${tag}: …and no packet reaches the browser while it is off`, off3 - off2 <= 6, `${off2} -> ${off3}`)
+    h.check(`${tag}: …and the browser opens no packet while it is off`, off3 === off2, `${off2} -> ${off3}`)
     rust.send('share audio on')
     const on = await until(async () => ((await opened()) > off3 + 25 ? true : null), 15000)
     h.check(`${tag}: …and again after turning it on`, Boolean(on))
@@ -325,34 +418,55 @@ async function exercise(h, ctl, webTransport, rustTransport) {
         const restarted = await until(() => (rust.seen.screen.filter((e) => e[0] === 'started').length > startsBefore ? rust.seen.screen.filter((e) => e[0] === 'started').at(-1) : null), 30000)
         h.check(`${label}: Rust's share starts again by itself`, Boolean(restarted) && restarted[2] === '1', restarted?.join(' '))
         h.check(`${label}: the browser's share comes back by itself`, Boolean(await until(async () => ((await share(web))?.local?.phase === 'live' ? true : null), 30000)), JSON.stringify((await share(web))?.local))
-        // The browser follows the Rust share to its new session.
-        await until(async () => ((await memberBadge(web, rustNow).count()) === 1 ? true : null), 20000)
-        const viewing = await until(async () => (await web.page.locator(`.viewer[data-viewer-session="${rustNow}"]`).count()) === 1, 15000)
-        if (!viewing && (await memberBadge(web, rustNow).count()) === 1) await memberBadge(web, rustNow).click()
-        const redrew = await until(async () => {
-          const a = (await viewerOf(web, rustNow))?.framesRendered ?? 0
-          await sleep(1500)
-          const b = (await viewerOf(web, rustNow))?.framesRendered ?? 0
-          return b > a && b > 5 ? { a, b } : null
-        }, 30000)
-        h.check(`${label}: the browser draws the Rust share again`, Boolean(redrew), redrew ? `${redrew.a} -> ${redrew.b}` : 'no frames')
-        const audioA = (await audioOf(web, rustNow))?.framesDecoded ?? 0
-        const audioBack = await until(async () => (((await audioOf(web, rustNow))?.framesDecoded ?? 0) > audioA + 25 ? true : null), 15000)
+        // Automatic recovery, no click: the browser's viewer follows the Rust
+        // share to its new session by itself, draws it and plays its audio.
+        const viewerOpen = async () => (await web.page.locator(`.viewer[data-viewer-session="${rustNow}"]`).count()) === 1
+        const redraws = () =>
+          until(async () => {
+            const a = (await viewerOf(web, rustNow))?.framesRendered ?? 0
+            await sleep(1500)
+            const b = (await viewerOf(web, rustNow))?.framesRendered ?? 0
+            return b > a && b > 5 ? { a, b } : null
+          }, 30000)
         // On failure say where the audio stopped: the browser's end-to-end
-        // counters (keys it lacks, frames held) and what Rust sent and dropped.
-        h.check(
-          `${label}: …and decodes its share audio again`,
-          Boolean(audioBack),
-          audioBack ? `${audioA} -> ${(await audioOf(web, rustNow))?.framesDecoded}` : `${audioA} -> ${(await audioOf(web, rustNow))?.framesDecoded}; browser e2ee ${JSON.stringify(await e2eeStats(web))}; rust ${JSON.stringify(rust.seen.stats)}`,
-        )
+        // counters (keys it lacks, frames held), its decoder and what Rust
+        // sent and dropped, and what the server relayed of it.
+        const audioDiag = async (from) => {
+          const relayed = tapLines().slice(from).map(tapEntry).filter((e) => e.sender === rustNow && e.type === 2).length
+          return `browser e2ee ${JSON.stringify(await e2eeStats(web))}; share audio ${JSON.stringify(await audioOf(web, rustNow))}; rust ${JSON.stringify(rust.seen.stats)}; server relayed ${relayed} share audio packets of Rust since`
+        }
+        const autoFrom = tapLines().length
+        const followed = await until(async () => ((await viewerOpen()) ? true : null), 30000)
+        h.check(`${label}: the browser's viewer follows the Rust share to its new session by itself`, Boolean(followed))
+        const redrew = followed ? await redraws() : null
+        h.check(`${label}: …and draws it again by itself`, Boolean(redrew), redrew ? `${redrew.a} -> ${redrew.b}` : 'no frames')
+        const autoAudio = followed ? await sustainedShareAudio(web, rustNow) : { ok: false, detail: 'no viewer' }
+        h.check(`${label}: …and decodes its share audio again by itself, sustained`, autoAudio.ok, autoAudio.ok ? autoAudio.detail : `${autoAudio.detail}; ${await audioDiag(autoFrom)}`)
+
+        // A manual rewatch, separately: close the viewer, open it again from
+        // the badge; picture and sustained audio again.
+        if (await viewerOpen()) await web.page.locator(`.viewer[data-viewer-session="${rustNow}"] [data-viewer-close]`).click()
+        const closed = await until(async () => ((await viewerOpen()) ? null : true), 10000)
+        h.check(`${label}: closing the viewer stops watching`, Boolean(closed))
+        await sleep(500)
+        const manualFrom = tapLines().length
+        await memberBadge(web, rustNow).click()
+        const reopened = await until(async () => ((await viewerOpen()) ? true : null), 10000)
+        const redrewManual = reopened ? await redraws() : null
+        h.check(`${label}: a manual rewatch draws the Rust share again`, Boolean(redrewManual), redrewManual ? `${redrewManual.a} -> ${redrewManual.b}` : 'no frames')
+        const manualAudio = reopened ? await sustainedShareAudio(web, rustNow) : { ok: false, detail: 'no viewer' }
+        h.check(`${label}: …and decodes its share audio, sustained`, manualAudio.ok, manualAudio.ok ? manualAudio.detail : `${manualAudio.detail}; ${await audioDiag(manualFrom)}`)
         // Rust watches the browser's new session.
         const framesBefore = rust.seen.frames.filter((f) => f.sender === browserSession).length
         const audioBefore = rust.seen.shareAudio[browserSession] ?? 0
         rust.send(`watch ${browserSession}`)
         const rframes = await until(() => (rust.seen.frames.filter((f) => f.sender === browserSession && f.key).length > 0 && rust.seen.frames.filter((f) => f.sender === browserSession).length > framesBefore ? true : null), 30000)
         h.check(`${label}: Rust receives the browser's share again`, Boolean(rframes))
-        const raudio = await until(() => ((rust.seen.shareAudio[browserSession] ?? 0) > audioBefore ? true : null), 20000)
-        h.check(`${label}: …with its share audio`, Boolean(raudio), `${audioBefore} -> ${rust.seen.shareAudio[browserSession] ?? 0}`)
+        // Sustained: 100 more packets (2 s of it), then still more 2 s later.
+        const raudio = await until(() => ((rust.seen.shareAudio[browserSession] ?? 0) >= audioBefore + 100 ? rust.seen.shareAudio[browserSession] : null), 20000)
+        if (raudio) await sleep(2000)
+        const rlater = rust.seen.shareAudio[browserSession] ?? 0
+        h.check(`${label}: …with its share audio, sustained`, Boolean(raudio) && rlater >= raudio + 50, `${audioBefore} -> ${raudio ?? 'never +100'} -> ${rlater} 2 s later`)
         rust.send('voice on')
       }
     } else {

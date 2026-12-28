@@ -3936,6 +3936,60 @@ fn custom_media_limits_are_advertised_and_enforced_over_webtransport() {
     rt().block_on(custom_media_limits(&f));
 }
 
+/// The next share audio datagram's sequence number, if one comes within `ms`.
+async fn share_audio_in(c: &Client, ms: u64) -> Option<u16> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+    loop {
+        let d = tokio::time::timeout_at(deadline, c.session.receive_datagram())
+            .await
+            .ok()?
+            .ok()?;
+        if d[0] >> 4 == neo_wire::TYPE_SHARE_AUDIO {
+            // [hdr][sender varint (one byte here)][seq u16]...
+            return Some(u16::from_be_bytes([d[2], d[3]]));
+        }
+    }
+}
+
+#[test]
+fn share_audio_switched_off_is_dropped_by_the_server_even_if_sent() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, _) = join_as(&f, "b").await;
+        a.say(1, share_start_msg(true)).await;
+        wait_for(&mut a, |m| match m {
+            Rsp::ScreenShareStarted(s) => Some(s.share_id),
+            _ => None,
+        })
+        .await;
+        b.ok(Req::ScreenShareWatch(pb::ScreenShareWatch {
+            session: sa,
+            watch: true,
+        }))
+        .await;
+        let up = a.session.clone();
+        let send = |seq: u16| {
+            let dg = neo_wire::encode_client_share_audio(false, seq, &[6u8; 60]);
+            up.send_datagram(bytes::Bytes::from(dg)).unwrap();
+        };
+        send(1);
+        assert_eq!(share_audio_in(&b, 3000).await, Some(1));
+        a.ok(Req::ScreenShareUpdate(pb::ScreenShareUpdate { has_audio: false }))
+            .await;
+        // Sent after the server applied it (its Result came back): none may
+        // be relayed.
+        for seq in 2..=11 {
+            send(seq);
+        }
+        assert_eq!(share_audio_in(&b, 700).await, None);
+        a.ok(Req::ScreenShareUpdate(pb::ScreenShareUpdate { has_audio: true }))
+            .await;
+        send(12);
+        assert_eq!(share_audio_in(&b, 3000).await, Some(12));
+    });
+}
+
 #[test]
 fn share_requests_are_checked_like_go() {
     let f = req_fixture(|_| {}, |_| {});

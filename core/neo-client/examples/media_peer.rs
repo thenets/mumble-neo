@@ -22,6 +22,10 @@
 //!        screen keyframe SHARE LAYER | screen watch SESSION WATCH CODE
 //!        screen audio ON CODE | result REQ CODE | left SESSION REASON | sent WHAT CODE
 //!        stats SENT DROPPED UNDECRYPTABLE RECEIVED (voice and share audio, every second)
+//!        boundary voice SEQ (self-mute applied: the last voice packet sent
+//!        before its Result came; the peer keeps sending, the server must
+//!        drop what follows) | boundary shareaudio SEQ (share audio off: the
+//!        last share audio packet sent; none follows); -1: none sent yet
 use std::{
     collections::HashMap,
     env, fs,
@@ -211,6 +215,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let connected = status_until(&rx, Phase::Connected)?;
     println!("connected {} {}", connected.session, connected.transport);
+    let mut my_session = connected.session;
 
     let (lines_tx, lines) = mpsc::channel::<String>();
     thread::spawn(move || {
@@ -224,6 +229,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut counts = Counts::default();
     let (mut voice_on, mut share_audio_on, mut need_key) = (false, false, true);
     let (mut voice_seq, mut audio_seq) = (0u16, 0u16);
+    // The sequence number of the last voice / share audio packet handed to
+    // the client (-1: none yet), for the `boundary` lines.
+    let (mut last_voice, mut last_audio) = (-1i32, -1i32);
+    // The request that turned self-mute on, until its Result arrives.
+    let mut selfmute_req: Option<u32> = None;
     let mut voice_packets = packets.iter().cycle();
     let mut audio_packets = packets.iter().cycle();
     let (mut next_voice, mut next_audio, mut next_video) =
@@ -248,6 +258,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 ["selfmute", state] if on_off(state).is_some() => {
                     req += 1;
+                    if on_off(state) == Some(true) {
+                        selfmute_req = Some(req);
+                    }
                     client.send(
                         &pb::ClientMessage {
                             req,
@@ -289,6 +302,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 ["share", "audio", state] if on_off(state).is_some() => {
                     share_audio_on = on_off(state).unwrap();
+                    if !share_audio_on {
+                        // Nothing after this one is sent until it is on again.
+                        println!("boundary shareaudio {last_audio}");
+                    }
                     client.screen_set_audio(share_audio_on)
                 }
                 ["share", "stop"] => {
@@ -317,6 +334,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if !matches!(code, 0 | -4 | -5) {
                     return Err(format!("send voice: {code}").into());
                 }
+                if code == 0 {
+                    last_voice = i32::from(voice_seq);
+                }
                 voice_seq = voice_seq.wrapping_add(2);
             }
         }
@@ -331,6 +351,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let code = client.screen_audio(audio_seq, false, packet);
                 if !matches!(code, 0 | -4 | -5) {
                     return Err(format!("send share audio: {code}").into());
+                }
+                if code == 0 {
+                    last_audio = i32::from(audio_seq);
                 }
                 audio_seq = audio_seq.wrapping_add(2);
             }
@@ -430,10 +453,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ),
             Ok(Event::Server(message)) => match &message.msg {
                 Some(pb::server_message::Msg::Result(r)) => {
+                    // The server has applied self-mute: voice this peer sends
+                    // from now on (it keeps sending) must not be relayed.
+                    if selfmute_req == Some(message.req) {
+                        selfmute_req = None;
+                        println!("boundary voice {last_voice}");
+                    }
                     println!("result {} {}", message.req, r.code);
                 }
                 Some(pb::server_message::Msg::UserRemoved(u)) => {
                     println!("left {} {}", u.session, u.reason);
+                }
+                // Or the server's echo of our own self-mute (the client
+                // library may number requests itself, so the Result above
+                // need not carry our req).
+                Some(pb::server_message::Msg::UserState(u))
+                    if selfmute_req.is_some()
+                        && u.session == my_session
+                        && u.self_mute == Some(true) =>
+                {
+                    selfmute_req = None;
+                    println!("boundary voice {last_voice}");
                 }
                 _ => {}
             },
@@ -444,6 +484,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if status.phase == Phase::Connected as i32 {
                     // A reconnect: the new session id.
                     println!("connected {} {}", status.session, status.transport);
+                    my_session = status.session;
                     // The share audio switch is the server's; ours is what the app wants.
                 } else {
                     println!("status {}", status.phase);
