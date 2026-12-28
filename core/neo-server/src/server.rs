@@ -59,6 +59,13 @@ fn tls_config() -> Result<Arc<ServerConfig>, String> {
     Ok(Arc::new(cfg))
 }
 
+/// Whether the answer carries a `Content-Length`, as Go's server decides it:
+/// not for 204 and 304, not for the 400 it writes itself, and not for the
+/// redirect to a HEAD (`http.Redirect` writes no body there and sets none).
+fn sends_length(method: &str, status: u16) -> bool {
+    !matches!(status, 204 | 304 | 400) && !(method == "HEAD" && status == 307)
+}
+
 pub fn bind(listen: &str) -> Result<TcpListener, String> {
     let addr = bind_addr(listen);
     TcpListener::bind(&addr).map_err(|e| format!("listen {addr}: {e}"))
@@ -115,11 +122,11 @@ fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, handler: &Handler) -> std::io:
     for (n, v) in &resp.headers {
         out.push_str(&format!("{n}: {v}\r\n"));
     }
-    out.push_str(&format!(
-        "Date: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        http_date(SystemTime::now()),
-        resp.body.len()
-    ));
+    out.push_str(&format!("Date: {}\r\n", http_date(SystemTime::now())));
+    if sends_length(method, resp.status) {
+        out.push_str(&format!("Content-Length: {}\r\n", resp.body.len()));
+    }
+    out.push_str("Connection: close\r\n\r\n");
     tls.write_all(out.as_bytes())?;
     if method != "HEAD" {
         tls.write_all(&resp.body)?;
@@ -307,8 +314,8 @@ mod tests {
         assert!(head.contains("Last-Modified: "), "{head}");
 
         let (code, _, body) = get("127.0.0.1", &port, "/a/../healthz", "").unwrap();
-        assert_eq!(code, 301);
-        assert!(body.contains("Moved Permanently"));
+        assert_eq!(code, 307);
+        assert!(body.contains("Temporary Redirect"));
         let (code, head, body) =
             get("127.0.0.1", &port, "/index.html", "Range: bytes=0-3\r\n").unwrap();
         assert_eq!((code, body.as_str()), (206, "<!do"));

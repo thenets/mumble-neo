@@ -80,9 +80,20 @@ Code: `src/web.rs` (routing, `/healthz`, `/api/v1/info`, the app, the
   extension table, else from the first 512 bytes (`.map`, `.woff2` and
   `.bin` have no entry in Go's table); `Last-Modified`, `If-Modified-Since`
   and `If-Unmodified-Since` for `-web-dir` files (an embedded file has no
-  modification time, in Go either); `Range` (one range) and `If-Range`;
-  `301` for a path that is not clean (`/a/../b`, `//x`) and for `/api`;
-  `400` for a bad `%` escape; `HEAD` as `GET` without the body.
+  modification time, in Go either); `Range` (one range) and `If-Range`
+  (`416` says `invalid range` or `invalid range: failed to overlap`, with
+  `Content-Range: bytes */size`); `412` keeps the headers set so far;
+  **`307`** (not 301) for a path that is not clean (`/a/../b`, `//x`) and for
+  `/api`, with a body only for GET, a `Content-Type` for GET and HEAD, and
+  only `Location` for other methods; `400` for a bad `%` escape (no
+  `Content-Length`, as Go's own); `HEAD` as `GET` without the body; no
+  `Content-Length` on `204`, `304` and the redirect to a HEAD.
+- **A deliberate difference.** A gzipped file's `Content-Type` comes from the
+  file. Go sniffs the compressed bytes when the extension is not in its table,
+  so a `.txt` or `.map` that is gzipped goes out as `application/x-gzip` beside
+  `Content-Encoding: gzip` in the Go image (distroless, no mime database): a
+  browser asking for `/THIRD_PARTY_NOTICES.txt` with `Accept-Encoding: gzip`
+  is offered a download. The Rust server sends `text/plain; charset=utf-8`.
 - **`/api/v1/info`.** Go's fields in Go's order: `name`, `version`,
   `protocol`, `webtransport` (`url` from `-public-url` or the `Host`
   header, `certHashes`), `passwordRequired`, `maxUsers`, and `ui`, the build
@@ -94,6 +105,34 @@ Code: `src/web.rs` (routing, `/healthz`, `/api/v1/info`, the app, the
   `certHashes`, `/neo/v1`), `Alt-Svc: h3`, several byte ranges in one
   request (Go sends `multipart/byteranges`; Rust sends the whole file),
   `sessions` other than 0.
+
+## The web parity command
+
+`scripts/rust-port/web-parity.sh` writes a fixture web client (index, hashed
+assets, wasm, woff2, source map, notices, a build id, a 10-byte file with
+fixed times), starts the Go and the Rust server on it with `-web-dir`, and
+sends 80 requests to both: the health and info endpoints with every method,
+routes, files, missing assets, path cleaning, bad escapes, gzip and its
+`q` values, ranges, and the conditional headers. It compares the status, every
+header but `Date` and `Connection`, and the body. It reads no build output of
+the real client and runs no browser.
+
+Result with the Rust binary built with Go's version and commit: 78 pass, 1
+pending (`relay-path`: Go's relay answers `/neo/v1/ws`, Rust has none yet),
+0 differ. Not compared, and listed by the script: `Alt-Svc`, the `relay` and
+`certNotAfter` keys of `/api/v1/info` and the length that depends on them, the
+bytes and length of a gzip (Go's and Rust's compressors differ; the
+decompressed body is compared), and the type of a gzipped `.txt` / `.map`
+(the deliberate difference above).
+
+What the web client needs from the server, from `web/src`: `GET /api/v1/info`
+(`contracts/api.ts`, `net/info.ts`, the update check in `update/controller.ts`,
+the server info dialog), `GET /healthz` (the admin overview), the app and its
+hashed assets under `/assets/` (the wasm must be `application/wasm`),
+`/THIRD_PARTY_NOTICES.txt`, and the relay and WebTransport endpoints to join a
+server. The first three are served and compared. **The client cannot join a
+Rust server yet**, because `info` carries no `relay` and there is no QUIC.
+Browser behaviour is **unverified**: no browser test was run.
 
 ## Tests
 

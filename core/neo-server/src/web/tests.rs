@@ -429,6 +429,28 @@ fn text_and_wasm_go_out_gzipped_to_a_client_that_accepts_it() {
     assert!(r.header("Vary").unwrap().contains("Accept-Encoding"));
 }
 
+#[test]
+fn a_gzipped_file_keeps_the_type_of_the_file_not_of_its_gzip() {
+    // `.txt` and `.map` are not in Go's built-in table: Go sniffs the bytes it
+    // sends, and sniffs a gzip as application/x-gzip. Here the file is sniffed.
+    let text = b"Third party notices\n".repeat(200);
+    let h = handler_with(
+        vec![
+            ("index.html".into(), b"<!doctype html>".to_vec()),
+            ("THIRD_PARTY_NOTICES.txt".into(), text),
+            ("assets/a.js.map".into(), b"{\"version\":3}".repeat(200)),
+        ],
+        |_| {},
+    );
+    for path in ["/THIRD_PARTY_NOTICES.txt", "/assets/a.js.map"] {
+        let plain = get(&h, path);
+        let gz = go(&h, "GET", path, &[("Accept-Encoding", "gzip")]);
+        assert_eq!(gz.header("Content-Encoding"), Some("gzip"));
+        assert_eq!(gz.header("Content-Type"), Some("text/plain; charset=utf-8"));
+        assert_eq!(gz.header("Content-Type"), plain.header("Content-Type"));
+    }
+}
+
 // --- net/http behaviours --------------------------------------------------------
 
 #[test]
@@ -444,16 +466,25 @@ fn paths_are_cleaned_by_redirect_like_servemux() {
         ("/%61/../b", "/b"),
     ] {
         let r = get(&h, target);
-        assert_eq!(r.status, 301, "{target}");
+        // Go's ServeMux redirects with 307, not 301.
+        assert_eq!(r.status, 307, "{target}");
         assert_eq!(r.header("Location"), Some(to), "{target}");
+        assert_eq!(r.header("Content-Type"), Some("text/html; charset=utf-8"));
         assert_eq!(
             text(&r),
             format!(
-                "<a href=\"{}\">Moved Permanently</a>.\n\n",
+                "<a href=\"{}\">Temporary Redirect</a>.\n\n",
                 to.replace('&', "&amp;")
             )
         );
-        assert_eq!(go(&h, "HEAD", target, &[]).body.len(), 0);
+        // HEAD: the type and no body; any other method: just the Location.
+        let hd = go(&h, "HEAD", target, &[]);
+        assert_eq!((hd.status, hd.body.len()), (307, 0));
+        assert!(hd.header("Content-Type").is_some());
+        let po = go(&h, "POST", target, &[]);
+        assert_eq!((po.status, po.body.len()), (307, 0));
+        assert!(po.header("Content-Type").is_none());
+        assert_eq!(po.header("Location"), Some(to));
     }
     assert_eq!(
         get(&h, "/channel/3/").status,
@@ -516,6 +547,12 @@ fn a_web_dir_serves_last_modified_and_conditional_requests() {
         &[("If-Unmodified-Since", "Thu, 01 Jan 1970 00:00:01 GMT")],
     );
     assert_eq!(r.status, 412);
+    // Go answers with the headers it had set: the cache rule and Last-Modified.
+    assert_eq!(
+        r.header("Cache-Control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert!(r.header("Last-Modified").is_some() && r.header("Content-Type").is_none());
     // The embedded and in-memory files have no modification time.
     assert!(get(&handler(|_| {}), "/").header("Last-Modified").is_none());
 }
@@ -536,6 +573,8 @@ fn ranges() {
     let r = range("bytes=10-");
     assert_eq!(r.status, 416);
     assert_eq!(r.header("Content-Range"), Some("bytes */10"));
+    assert_eq!(text(&r), "invalid range: failed to overlap\n");
+    assert_eq!(text(&range("bytes=5-2")), "invalid range\n");
     assert_eq!(range("bytes=5-2").status, 416);
     assert_eq!(range("lines=1-2").status, 416);
     assert_eq!(range("bytes=a-b").status, 416);

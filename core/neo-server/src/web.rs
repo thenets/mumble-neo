@@ -65,7 +65,7 @@ impl Response {
             200 => "OK",
             204 => "No Content",
             206 => "Partial Content",
-            301 => "Moved Permanently",
+            307 => "Temporary Redirect",
             304 => "Not Modified",
             400 => "Bad Request",
             404 => "Not Found",
@@ -355,6 +355,12 @@ impl Handler {
         if compressible(name, body.len()) {
             headers.push(("Vary", "Accept-Encoding".into()));
             if accepts_gzip(req.header("Accept-Encoding").unwrap_or("")) {
+                // The type comes from the file, not from its gzip: Go
+                // sniffs the compressed bytes when the extension is not in
+                // its table (a `.txt` or `.map` then goes out as
+                // application/x-gzip beside `Content-Encoding: gzip`).
+                let ct = mime_by_ext(name).map_or_else(|| sniff(&body), |s| s.to_string());
+                headers.push(("Content-Type", ct));
                 body = Body::Shared(self.gzip(name, &body));
                 headers.push(("Content-Encoding", "gzip".into()));
             }
@@ -628,9 +634,10 @@ fn serve_content(
         && let Some(t) = parse_http_date(v)
         && ms > t
     {
+        // Go answers with the headers set so far (cache rules, Last-Modified).
         return Response {
             status: 412,
-            headers: vec![],
+            headers,
             body: Body::Static(b""),
         };
     }
@@ -671,7 +678,7 @@ fn serve_content(
                 body = Body::Owned(body[a as usize..=b as usize].to_vec());
             }
             RangeSpec::NoOverlap => {
-                let mut r = plain(416, "requested range not satisfiable");
+                let mut r = plain(416, "invalid range: failed to overlap");
                 r.set("Content-Range", format!("bytes */{size}"));
                 return r;
             }
@@ -998,20 +1005,25 @@ fn redirect(method: &str, path: &str, query: Option<&str>) -> Response {
         url.push('?');
         url.push_str(q);
     }
+    // `http.Redirect` as `ServeMux` calls it (307): a GET or HEAD gets a
+    // `Content-Type`, and a GET a one-line body; any other method just the
+    // `Location`.
+    let get_or_head = method == "GET" || method == "HEAD";
     let body = if method == "GET" {
         format!(
-            "<a href=\"{}\">Moved Permanently</a>.\n\n",
+            "<a href=\"{}\">Temporary Redirect</a>.\n\n",
             url.replace('&', "&amp;").replace('"', "&#34;")
         )
     } else {
         String::new()
     };
+    let mut headers = vec![("Location", url)];
+    if get_or_head {
+        headers.push(("Content-Type", "text/html; charset=utf-8".into()));
+    }
     Response {
-        status: 301,
-        headers: vec![
-            ("Location", url),
-            ("Content-Type", "text/html; charset=utf-8".into()),
-        ],
+        status: 307,
+        headers,
         body: Body::Owned(body.into_bytes()),
     }
 }
