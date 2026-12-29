@@ -1,12 +1,11 @@
 # libneo and the native client C ABI
 
-Every native app uses **libneo**, the Rust client core in
-[`core/`](../core/Cargo.toml): the macOS, iPhone and watch apps, the
-Windows and Linux apps, and Android. Their debug and release builds all
+The macOS, iPhone, watchOS, Windows, Linux and Android protocol apps use
+**libneo**, the Rust client core in [`core/`](../core/Cargo.toml).
+Their debug and release builds all
 compile it from the Rust sources and the protocol schemas in `proto/`.
-The Go library in `server/cmd/libneo` is no longer built by any app,
-package or app test. It is kept as a reference, and only
-`make rust-interop` reads it, to compare the Rust core with it.
+App builds, packages and app tests use the Rust library. The Go library in
+`server/cmd/libneo` is kept for reference comparisons in `make rust-interop`.
 
 ## The contract
 
@@ -59,7 +58,7 @@ toolchains.
 | macOS | `make macos`, `make macos-test`, `make macos-dist` | `macos/scripts/libneo-rs.sh`: `macos/build/libneo-rs/LibNeo.xcframework`, arm64 (plus x86_64 with `UNIVERSAL=1`, as `macos-dist` sets) |
 | iPhone | `make ios`, `make ios-test`, `make ios-e2e` | the same script with `IOS=1`: adds the iOS device and simulator slices |
 | watch | `make watch`, `make watch-test`, `make watch-e2e` | the same script with `IOS=1 WATCH=1`: adds arm64 and arm64_32 watchOS and the arm64 watch simulator, built with the nightly in `core/watch/rust-toolchain.toml` (`-Z build-std`) and without the `native` feature |
-| Windows, Linux (.NET) | `make dotnet-native`, `make dotnet-test`, `make windows`, `make linux` | `dotnet/scripts/native.sh` calls `dotnet/scripts/libneo-rs.sh <rid>` and stages `libneo.dll` / `.so` / `.dylib` with `include/libneo.h` in `dotnet/native/<rid>/`; the Windows DLLs are the `*-windows-gnullvm` targets linked by zig, cross-Linux builds use zig with glibc 2.34 |
+| Windows, Linux (.NET) | `make dotnet-native`, `make dotnet-test`, `make windows`, `make linux` | `dotnet/scripts/native.sh` calls `dotnet/scripts/libneo-rs.sh <rid>` and stages `libneo.dll` / `.so` / `.dylib` in `dotnet/native/<rid>/`, with the shared header and module map in its `include/` directory; the Windows DLLs are the `*-windows-gnullvm` targets linked by zig, cross-Linux builds use zig with glibc 2.34 |
 | Android | `make android` (Gradle) | `android/scripts/native.sh`: the JNI adapter [`core/neo-android`](../core/neo-android/src/lib.rs) over neo-ffi |
 
 `macos/Package.swift` always takes the framework from
@@ -769,6 +768,19 @@ numbers and the encryption details dialog work from the forwarded
   `make dotnet-test` (`Neo.Native.Tests` against a real server; the
   Windows and Linux VM suites need `WINDOWS_GATE=1` / `LINUX_GATE=1`) and
   the Android suites.
+- To run the app suites against a local Rust server, build the web app and
+  the server, then select that binary for the test harness:
+
+  ```sh
+  make web
+  SERVER_IMPL=rust NEO_WEB_DIST="$PWD/web/dist" scripts/rust-port/server-bin.sh --build
+  SERVER_IMPL=rust make ios-e2e
+  SERVER_IMPL=rust make watch-e2e
+  SERVER_IMPL=rust make dotnet-test
+  ```
+
+  You can also set `NEO_SERVER_BIN` to the absolute path of a prebuilt
+  server executable. These suites exercise a real server without building
+  the reference client.
 - `make rust-interop` compares the Rust core with the Go reference library
   (`server/cmd/libneo`) peer to peer, and the Rust client with Chromium.
-  It is the only check that still builds the Go library.

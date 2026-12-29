@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # sync.sh <worktree> <lane> [--dirty]
 #
-# Copies a worktree's committed tree (git archive HEAD) into ~/neo/<lane> in
-# the VM, through tar over SSH. With --dirty, the uncommitted changes go on
+# Copies the Linux app and its build inputs into ~/neo/<lane> in the VM,
+# through git archive and tar over SSH. With --dirty, the uncommitted changes go on
 # top: modified and untracked files that are not ignored are copied, and files
 # deleted since HEAD are removed.
 #
@@ -26,8 +26,9 @@ target="$NEO_LINUXVM_USER@$ip"
 dest="neo/$lane"   # relative to neo's home
 untar="mkdir -p ~/$dest && tar -x -m -f - -C ~/$dest"
 mactar() { COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata "$@"; }
+inputs=(linux dotnet proto design/icons licenses global.json scripts/lib/safe-rm.sh)
 
-git -C "$wt" archive --format=tar HEAD | ssh "${NEO_LINUXVM_SSH_OPTS[@]}" "$target" "$untar"
+git -C "$wt" archive --format=tar HEAD -- "${inputs[@]}" | ssh "${NEO_LINUXVM_SSH_OPTS[@]}" "$target" "$untar"
 echo "synced $(git -C "$wt" rev-parse --short HEAD) of $wt to ~/$dest"
 
 natives=()
@@ -41,7 +42,7 @@ list="" want="" have=""
 trap 'rm -f ${list:+"$list"} ${want:+"$want"} ${have:+"$have"}' EXIT
 if [ "$dirty" = --dirty ]; then
 	list="$(mktemp "${TMPDIR:-/tmp}/neo-sync.XXXXXX")"
-	(cd "$wt" && git ls-files -z -m -o --exclude-standard | while IFS= read -r -d '' f; do
+	(cd "$wt" && git ls-files -z -m -o --exclude-standard -- "${inputs[@]}" | while IFS= read -r -d '' f; do
 		[ -f "$f" ] && printf '%s\0' "$f"
 	done) > "$list"
 	if [ -s "$list" ]; then

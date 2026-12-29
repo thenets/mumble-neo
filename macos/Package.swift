@@ -115,7 +115,7 @@ let package = Package(
             // it in the build directory for `swift run`.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
-        .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"]),
+        .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"], resources: [.copy("Fixtures/webcrypto_vectors.json")]),
         .testTarget(name: "NeoLiveTests", dependencies: ["NeoLive", "NeoKit", "NeoAudio"]),
         .testTarget(name: "NeoAudioTests", dependencies: ["NeoAudio", "COpus", "NeoObjC"]),
         .testTarget(name: "NeoUITests", dependencies: ["NeoUI"]),

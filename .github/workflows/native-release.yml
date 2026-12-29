@@ -85,12 +85,9 @@ env:
   # The tag being built: the pushed one or the dispatched one; empty on a
   # pull request.
   RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
-  GO_VERSION: "1.27.1"
   DOTNET_VERSION: "9.0.x"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
-  GOFLAGS: "-p=2"
-  GOTOOLCHAIN: local
   JOBS: "2"
 
 jobs:
@@ -260,9 +257,9 @@ jobs:
           dmg="macos/dist/MumbleNeo-$VERSION.dmg"
           app="macos/build/Mumble Neo.app"
           ls -l "$dmg"
-          lipo -archs "$app/Contents/MacOS/MumbleNeo"
-          lipo -archs "$app/Contents/MacOS/MumbleNeo" | grep -q arm64
-          lipo -archs "$app/Contents/MacOS/MumbleNeo" | grep -q x86_64
+          exe="$app/Contents/MacOS/MumbleNeo"
+          archs=$(lipo -archs "$exe")
+          echo "$archs"
           plist="$app/Contents/Info.plist"
           short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
           build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
@@ -271,7 +268,9 @@ jobs:
           # Each slice runs on the macOS Info.plist promises (dist.toml [macos]).
           min=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")
           for arch in arm64 x86_64; do
-            minos=$(otool -l -arch "$arch" "$app/Contents/MacOS/MumbleNeo" | awk '$1 == "minos" { print $2; exit }')
+            grep -w "$arch" <<< "$archs" >/dev/null
+            strings -arch "$arch" "$exe" | grep -F 'protocol 2, Rust ' >/dev/null
+            minos=$(otool -l -arch "$arch" "$exe" | awk '$1 == "minos" && !found { print $2; found = 1 }')
             echo "$arch: minos $minos (LSMinimumSystemVersion $min)"
             [ "$minos" = "$min" ] || { echo "::error::the $arch slice needs macOS $minos, Info.plist says $min"; exit 1; }
           done
@@ -458,8 +457,8 @@ jobs:
           tar -tJf "${f%.AppImage}-sources.tar.xz" > /dev/null
           file "$f"
           case "${{ matrix.arch }}" in
-          x86_64) file "$f" | grep -q 'x86-64' ;;
-          aarch64) file "$f" | grep -q 'ARM aarch64' ;;
+          x86_64) file "$f" | grep -F 'x86-64' >/dev/null ;;
+          aarch64) file "$f" | grep -F 'ARM aarch64' >/dev/null ;;
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

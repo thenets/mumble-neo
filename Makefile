@@ -374,7 +374,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 # as its pins. Built for the simulator, unsigned, into ios/build/; a device
 # build signs with the team in IOS_TEAM_ID. The simulator is the one named
 # IOS_SIM (ios/scripts/sim.sh creates it when missing). Needs a Mac with
-# Xcode and its iOS platform, Go and xcodegen (ios/scripts/toolchain.sh says
+# Xcode and its iOS platform, Rust and xcodegen (ios/scripts/toolchain.sh says
 # what is missing). ios-test runs the package's platform-neutral test targets
 # on the simulator, one shared scheme each in macos/.swiftpm/xcode/
 # xcshareddata/xcschemes (IOS_TEST_SCHEMES), then the app's own tests
@@ -417,7 +417,7 @@ WATCH_APP := $(WATCH_BUILD)/Build/Products/Debug-watchsimulator/MumbleNeoWatch.a
 WATCH_XCODE = xcodebuild -quiet -project ios/MumbleNeoCompanion.xcodeproj -configuration Debug -derivedDataPath $(WATCH_BUILD) $(IOS_PACKAGES)
 .PHONY: watch-project watch watch-test watch-run watch-companion watch-e2e
 
-watch-project:
+watch-project: ios-vpx
 	ios/scripts/watch-opus.sh
 	IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
 	cd ios && $(XCODEGEN) generate --quiet --spec watch.yml
@@ -427,7 +427,7 @@ watch-project:
 watch: watch-project ## Build the watchOS simulator voice client
 	$(WATCH_XCODE) -scheme MumbleNeoWatch -destination 'generic/platform=watchOS Simulator' $$(ios/scripts/version.sh) build
 
-watch-companion: watch-project ios-vpx ## Build the iPhone simulator app with the watch app embedded
+watch-companion: watch-project ## Build the iPhone simulator app with the watch app embedded
 	$(WATCH_XCODE) -scheme MumbleNeo -destination 'generic/platform=iOS Simulator' $$(ios/scripts/version.sh) build
 
 watch-test: watch-project ## Run the watchOS simulator tests
@@ -435,7 +435,7 @@ watch-test: watch-project ## Run the watchOS simulator tests
 		$(WATCH_XCODE) -scheme MumbleNeoWatch -destination "platform=watchOS Simulator,id=$$id" $$(ios/scripts/version.sh) test
 
 watch-e2e: watch-companion ## Test paired simulator configuration handoff and authenticated voice against a real server
-	@test -x server/bin/mumble-neo || $(MAKE) server
+	@scripts/rust-port/ensure-server.sh
 	WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-e2e.sh
 
 watch-run: watch ## Launch the watch app on WATCH_SIM
@@ -521,8 +521,13 @@ dotnet-native: ## Native clients: libneo, opus and the VP9 codec (neovpx, libvpx
 
 dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs linux/test/*.test.mjs
 	dotnet/scripts/native.sh host
-	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
-	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../dotnet/native/mumble-neo-server ./cmd/mumble-neo
+	@# Honour the selected server, or build the usual fixture without a web client.
+	@set -e; \
+	if [ -n "$${NEO_SERVER_BIN:-}$${SERVER_IMPL:-}" ]; then \
+		NEO_SERVER_BIN="$$(scripts/rust-port/server-bin.sh)"; export NEO_SERVER_BIN; \
+	else \
+		(cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../dotnet/native/mumble-neo-server ./cmd/mumble-neo); \
+	fi; \
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test dotnet/Neo.sln
 	@# The VM suites' driver, host-side (no VM): its wait windows, the platform flags.
 	node --test windows/test/*.test.mjs linux/test/*.test.mjs

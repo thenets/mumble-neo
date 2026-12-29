@@ -395,8 +395,7 @@ function go() {
     dirs: new Set(pkgs.map((p) => (p === MODULE ? 'server' : 'server/' + p.slice(MODULE.length + 1)))),
     binary: new Set(run(['list', '-deps', '-f', '{{.ImportPath}}', './cmd/mumble-neo']).trim().split('\n')),
     integration: deps(['./test/integration/...']),
-    // What LibNeo.xcframework is built from (cmd/libneo, which needs cgo to
-    // be listed, adds only itself; LIBNEO_CMD claims it).
+    // Dependencies of the Go reference client used in the parity suite.
     libneo: new Set(run(['list', '-deps', '-f', '{{.ImportPath}}', './internal/libneo/...']).trim().split('\n')),
   }
   return goInfo

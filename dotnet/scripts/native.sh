@@ -21,7 +21,7 @@
 # SHA-256; VP9 only, realtime, Neon on arm64, portable C on x64) linked with
 # the shim dotnet/scripts/neo_vpx.c, whose neo_vpx_* functions (neo_vpx.h) are
 # its only exports. Every library gets dotnet/native/<rid>/include/ with
-# core/neo-ffi/include/libneo.h, the opus headers and neo_vpx.h.
+# the libneo header and module map, the opus headers and neo_vpx.h.
 #
 # After each build the exports are checked: every neo_* function of libneo.h,
 # the opus_* API and the neo_vpx_* functions (and nothing else from neovpx)
@@ -297,7 +297,8 @@ for rid in "${rids[@]}"; do
 	printf '%s\n' rust >"$dir/libneo-core.txt"
 	build_opus "$rid" "$dir"
 	build_vpx "$rid" "$dir"
-	cp "$libneo_header" "$opus"/include/opus*.h "$here/scripts/neo_vpx.h" "$dir/include/"
+	cp "$root/dotnet/native/libneo-rs/$rid/include/"{libneo.h,module.modulemap} \
+		"$opus"/include/opus*.h "$here/scripts/neo_vpx.h" "$dir/include/"
 	if [ "$rid" = "$(host_rid)" ]; then
 		abi_check "$dir"
 		vpx_test "$dir"
