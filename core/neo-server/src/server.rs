@@ -400,7 +400,12 @@ async fn read_head<R: tokio::io::AsyncRead + Unpin>(
     loop {
         let from = scanned.saturating_sub(3);
         if let Some(i) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
-            return Ok(Head::Complete(from + i + 4));
+            let end = from + i + 4;
+            return Ok(if end > MAX_HEADER_BYTES {
+                Head::TooLarge
+            } else {
+                Head::Complete(end)
+            });
         }
         scanned = buf.len();
         if buf.len() > MAX_HEADER_BYTES {

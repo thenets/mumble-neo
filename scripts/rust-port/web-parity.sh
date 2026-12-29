@@ -8,7 +8,6 @@
 #
 #   scripts/rust-port/web-parity.sh
 #   PARITY_REF_BIN / PARITY_CAND_BIN   binaries (default: server-bin.sh)
-#   PARITY_SHOW=1                      print each case's answer too
 #
 # Exit 1 when a case differs. What differs per server by nature (each one's
 # certificates, UDP port and multipart boundary) is normalised and listed at
@@ -73,54 +72,6 @@ start() { # name bin -> port in $work/<name>.port
 start ref "$ref"
 start cand "$cand"
 
-# One request to one server: status, all headers but Date/Connection (sorted,
-# names lowercased), the body (text, or a hash if it is not text).
-ask() { # name, path, curl args...
-	local name="$1" path="$2" port; shift 2
-	port="$(cat "$work/$name.port")"
-	curl -ks --http1.1 --path-as-is -D "$work/h" -o "$work/b" "$@" "https://127.0.0.1:$port$path"
-	# A gzip body differs byte for byte between Go's and Rust's compressors
-	# (and so its length and the range of it): compare what it holds.
-	local gz=0 skip='^(date|connection):'
-	if tr -d '\r' <"$work/h" | grep -qi '^content-encoding: gzip$'; then
-		gz=1; skip='^(date|connection|content-length|content-range):'
-		echo "gzip: compare the decompressed body"
-	fi
-	head -1 "$work/h" | tr -d '\r' | awk '{print "status " $2}'
-	tr -d '\r' <"$work/h" | tail -n +2 | grep -v '^$' | grep -vi -E "$skip" |
-		awk -F: '{ n=tolower($1); sub(/^[^:]*:/, ""); print n ":" $0 }' | sort
-	echo "--- body"
-	case " $* " in *" -I "*) return 0 ;; esac
-	if [ "$gz" = 1 ]; then
-		if [ -n "$(head -c 10 "$work/b")" ] && [ "$(echo "$*" | grep -c Range)" = 0 ]; then
-			gzip -dc <"$work/b" | shasum -a 256 | cut -d' ' -f1
-		else
-			echo "(a part of a gzip: not compared)"
-		fi
-		return 0
-	fi
-	if [ "$(wc -c <"$work/b")" -gt 4096 ] || [ "$(LC_ALL=C tr -d '[:print:][:space:]' <"$work/b" | wc -c)" -gt 0 ]; then
-		echo "sha256 $(shasum -a 256 <"$work/b" | cut -d' ' -f1) $(wc -c <"$work/b") bytes"
-	else
-		sed -E -e 's/"uptime_s":[0-9]+/"uptime_s":N/' \
-			-e 's#https://127\.0\.0\.1:[0-9]+#https://127.0.0.1:PORT#' "$work/b"
-	fi
-}
-
-# Normalised: the certificates' hashes and expiry (each server makes its own;
-# the keys and the number of hashes are compared), the UDP port in Alt-Svc,
-# and the random multipart/byteranges boundary (60 hex digits in both, so the
-# lengths still compare). The "relay" key of /api/v1/info is compared as it is.
-norm() {
-	sed -E -e 's/"certNotAfter":"[^"]*"/"certNotAfter":"T"/' \
-		-e 's/"certHashes":\["[^"]*","[^"]*"\]/"certHashes":[H,H]/' \
-		-e 's/"certHashes":\["[^"]*"\]/"certHashes":[H]/' \
-		-e 's/^alt-svc: h3=":[0-9]+"/alt-svc: h3=":PORT"/' \
-		-e 's/[0-9a-f]{60}/BOUNDARY/g'
-}
-# The Content-Length of an /api/v1/info answer depends on the host's port.
-info_len() { case "$1" in /api/v1/info*) grep -v '^content-length:' ;; *) cat ;; esac; }
-
 lm='Tue, 02 Jan 2024 15:04:05 GMT'
 cases=(
 	"healthz|/healthz"
@@ -183,7 +134,7 @@ cases=(
 	"relay-no-key|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Protocol: neo.v1"
 	"relay-bad-origin|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==|-H|Sec-WebSocket-Protocol: neo.v1|-H|Origin: https://evil.example.com"
 	"relay-post|/neo/v1/ws|-X|POST"
-	"relay-upgrade|/neo/v1/ws|-m|1|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==|-H|Sec-WebSocket-Protocol: neo.v1"
+	"relay-upgrade|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==|-H|Sec-WebSocket-Protocol: neo.v1"
 	"session-path|/neo/v1"
 	"clean-dots|/a/../healthz"
 	"clean-dots-query|/a/../healthz?x=1&y=2"
@@ -219,41 +170,5 @@ cases=(
 	"inm|/assets/ten.bin|-H|If-None-Match: \"x\""
 )
 
-# Differences that are known and listed in the summary, not failures:
-#   pending: none now. The relay is served: the relay-* cases compare the
-#     refusals and a real upgrade (the 101 head; curl is stopped after 1 s).
-#     The frames after the upgrade, with ping, idle and stream-kind timeouts,
-#     are covered by core/neo-server/tests/relay.rs.
-#   type_exempt: none now. A gzipped .txt or .map has the file's type in both
-#     (Go's handler.go sets it before compressing; it used to sniff the gzip
-#     and say application/x-gzip).
-pending=" "
-type_exempt=" "
-pass=0; fail=0; failed=""; waiting=""
-for c in "${cases[@]}"; do
-	IFS='|' read -r -a parts <<<"$c"
-	name="${parts[0]}"; path="${parts[1]}"; args=("${parts[@]:2}")
-	drop='^$^'
-	case "$type_exempt" in *" $name "*) drop='^content-type:' ;; esac
-	# After a 101 the bytes are WebSocket frames, not an HTTP body: compare
-	# the head only.
-	tail='cat'
-	[ "$name" != relay-upgrade ] || tail='sed /^---.body/q'
-	ask ref "$path" "${args[@]}" 2>&1 | norm | info_len "$path" | grep -v "$drop" | $tail >"$work/ref.out"
-	ask cand "$path" "${args[@]}" 2>&1 | norm | info_len "$path" | grep -v "$drop" | $tail >"$work/cand.out"
-	if cmp -s "$work/ref.out" "$work/cand.out"; then
-		printf 'PASS  %s\n' "$name"; pass=$((pass + 1))
-		[ "${PARITY_SHOW:-0}" != 1 ] || sed 's/^/        /' "$work/ref.out"
-	elif [[ "$pending" == *" $name "* ]]; then
-		printf 'PENDING  %s (known difference)\n' "$name"; waiting="$waiting $name"
-	else
-		printf 'FAIL  %s\n' "$name"; fail=$((fail + 1)); failed="$failed $name"
-		diff -u --label reference --label candidate "$work/ref.out" "$work/cand.out" | sed 's/^/        /' | head -40
-	fi
-done
-echo
-echo "web-parity: $pass passed, $fail differ, $(echo $waiting | wc -w | tr -d ' ') pending (reference $ref, candidate $cand)"
-[ "$type_exempt" = " " ] || echo "web-parity: Content-Type not compared:$type_exempt"
-echo "web-parity: normalised, not equal: /api/v1/info certNotAfter and certHashes values, its Content-Length, the Alt-Svc port, the multipart boundary (each server's own certificate, port and random boundary); a gzip body is compared decompressed"
-[ "$fail" -eq 0 ] || { echo "web-parity: differ:$failed"; exit 1; }
-exit 0
+printf 'web-parity: reference %s, candidate %s\n' "$ref" "$cand"
+python3 "$here/http_wire.py" "$web" "$(cat "$work/ref.port")" "$(cat "$work/cand.port")" "${cases[@]}"

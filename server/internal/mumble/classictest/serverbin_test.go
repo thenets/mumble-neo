@@ -411,6 +411,36 @@ func TestServerBinaryClassic(t *testing.T) {
 		}
 	})
 
+	t.Run("linked_channels_in_classic_snapshots", func(t *testing.T) {
+		admin, err := neoclient.Dial(crossCtx(t), "wss://"+s.https+"/neo/v1/ws", neoclient.Options{
+			Name: "link-admin", Key: adminKey, InsecureSkipVerify: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close()
+		create := func(name string) uint32 {
+			t.Helper()
+			sm, err := admin.Request(crossCtx(t), &pb.ChannelCreate{Name: name})
+			if err != nil || sm.GetResult().GetChannelId() == 0 {
+				t.Fatalf("create %s: %v (%v)", name, sm, err)
+			}
+			return sm.GetResult().GetChannelId()
+		}
+		left, right := create("Link left"), create("Link right")
+		if sm, err := admin.Request(crossCtx(t), &pb.ChannelUpdate{ChannelId: left, LinksAdd: []uint32{right}}); err != nil || sm.GetResult() == nil || sm.GetResult().GetCode() != pb.Code_CODE_OK {
+			t.Fatalf("link %d and %d: %v (%v)", left, right, sm, err)
+		}
+		peer := dialCross(t, s, classictest.Config{Username: "link-observer"})
+		channels := peer.Channels()
+		for from, to := range map[uint32]uint32{left: right, right: left} {
+			links := channels[from].GetLinks()
+			if len(links) != 1 || links[0] != to {
+				t.Fatalf("channel %d links = %v, want [%d]", from, links, to)
+			}
+		}
+	})
+
 	t.Run("same_certificate_same_identity", func(t *testing.T) {
 		daveCert, err := classictest.SelfSignedCert("dave")
 		if err != nil {
@@ -462,6 +492,29 @@ func TestServerBinaryClassic(t *testing.T) {
 			t.Logf("bob got %q", tm.GetMessage())
 		case <-time.After(crossWait):
 			t.Fatal("bob got no text message")
+		}
+	})
+
+	t.Run("queued_classic_text_arrives_in_order", func(t *testing.T) {
+		// The preceding message spent one of this sender's five default burst tokens.
+		const count = 4
+		for i := range count {
+			if err := alice.Send(&mumblepb.TextMessage{
+				Session: []uint32{bob.Session()}, Message: proto.String(fmt.Sprintf("queued %02d", i)),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx := crossCtx(t)
+		for i := range count {
+			select {
+			case tm := <-bobTexts:
+				if tm.GetActor() != alice.Session() || tm.GetMessage() != fmt.Sprintf("queued %02d", i) {
+					t.Fatalf("message %d arrived with actor %d and body %q", i, tm.GetActor(), tm.GetMessage())
+				}
+			case <-ctx.Done():
+				t.Fatalf("missing message %d: %v", i, ctx.Err())
+			}
 		}
 	})
 

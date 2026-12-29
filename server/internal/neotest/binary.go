@@ -1,7 +1,6 @@
 package neotest
 
-// The binary backend: with NEO_SERVER_BIN naming a server binary other than
-// this tree's Go one (the Rust port, say), Start runs that binary as a child
+// The binary backend: with NEO_SERVER_BIN set, Start runs that exact binary as a child
 // process instead of app.Run in-process. The child gets the configuration a
 // test asks for as command-line flags (every config.Config field that differs
 // from config.Default, through config.RegisterFlags, so a new flag needs no
@@ -34,7 +33,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,10 +69,8 @@ const (
 // its process group is killed.
 const stopGrace = 15 * time.Second
 
-// ServerBin returns the server binary the tests target: "" for the Go server
-// in-process (NEO_SERVER_BIN unset, or naming this tree's Go binary
-// server/bin/mumble-neo, which runs the same code), else the absolute path of
-// the binary to start. An error means NEO_SERVER_BIN names nothing usable.
+// ServerBin returns the absolute path of the explicitly selected executable.
+// Only an unset NEO_SERVER_BIN uses the in-process Go server.
 func ServerBin() (string, error) {
 	want := os.Getenv(ServerBinEnv)
 	if want == "" {
@@ -91,22 +87,7 @@ func ServerBin() (string, error) {
 	if fi.IsDir() || fi.Mode()&0o111 == 0 {
 		return "", fmt.Errorf("%s=%s is not an executable file", ServerBinEnv, want)
 	}
-	if goBin := goBinary(); goBin != "" {
-		if gi, err := os.Stat(goBin); err == nil && os.SameFile(fi, gi) {
-			return "", nil
-		}
-	}
 	return abs, nil
-}
-
-// goBinary is this tree's Go server binary (server/bin/mumble-neo), found
-// from this source file's location.
-func goBinary() string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(file), "..", "..", "bin", "mumble-neo")
 }
 
 // proc is a running server binary.
@@ -282,24 +263,31 @@ func (s *Server) runBinary(addr, classic string) error {
 		p.err = cmd.Wait()
 		close(p.exited)
 	}()
+	accepted := false
+	defer func() {
+		if !accepted {
+			_ = s.stopProc(p)
+		}
+	}()
 
 	info, err := waitReady(addr, p)
 	if err != nil {
-		_ = s.stopProc(p)
 		return fmt.Errorf("%v\nlast output:\n%s", err, p.tail.String())
+	}
+	base := "https://" + addr
+	if want := base + transport.SessionPath; info.WebTransport.URL != want {
+		return fmt.Errorf("/api/v1/info: WebTransport URL %q, want %q", info.WebTransport.URL, want)
 	}
 	var hashes [][32]byte
 	for _, h := range info.WebTransport.CertHashes {
 		b, err := base64.StdEncoding.DecodeString(h)
 		if err != nil || len(b) != 32 {
-			_ = s.stopProc(p)
 			return fmt.Errorf("/api/v1/info: bad certificate hash %q", h)
 		}
 		hashes = append(hashes, [32]byte(b))
 	}
 	relayHash, err := tlsLeafHash(addr)
 	if err != nil {
-		_ = s.stopProc(p)
 		return err
 	}
 
@@ -310,15 +298,13 @@ func (s *Server) runBinary(addr, classic string) error {
 	if cfg.Classic {
 		s.ClassicAddr = classic
 	}
-	s.BaseURL = "https://" + s.Addr
-	s.URL = s.BaseURL + "/neo/v1"
+	s.BaseURL = base
+	s.URL = base + transport.SessionPath
 	s.RelayURL = "wss://" + s.Addr + "/neo/v1/ws"
 	s.InfoURL = s.BaseURL + "/api/v1/info"
 	s.CertHashes = hashes
 	s.RelayCertHashes = [][32]byte{relayHash}
-	if info.WebTransport.URL != s.URL {
-		return fmt.Errorf("/api/v1/info: WebTransport URL %q, want %q", info.WebTransport.URL, s.URL)
-	}
+	accepted = true
 	// The token is logged right at the start; give the log reader a moment
 	// to have seen it.
 	if tok := s.binTokenLocked(); tok != "" {
@@ -417,6 +403,9 @@ func waitReady(addr string, p *proc) (web.Info, error) {
 		return web.Info{}, err
 	}
 	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return web.Info{}, fmt.Errorf("/api/v1/info: %s", rsp.Status)
+	}
 	var info web.Info
 	if err := json.NewDecoder(rsp.Body).Decode(&info); err != nil {
 		return web.Info{}, fmt.Errorf("/api/v1/info: %v", err)

@@ -10,14 +10,18 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use neo_server::{certs, server};
+use neo_server::{assets::Assets, certs, server};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{DigitallySignedStruct, SignatureScheme};
+use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
+use wtransport::proto::frame::{Frame, FrameKind};
+use wtransport::proto::headers::Headers;
+use wtransport::proto::settings::Settings;
+use wtransport::proto::stream_header::StreamHeader;
 use wtransport::quinn;
 
 #[allow(deprecated)]
@@ -118,6 +122,7 @@ struct Bin {
     child: Child,
     port: u16,
     stderr: Arc<Mutex<String>>,
+    stderr_changed: Arc<Condvar>,
 }
 
 impl Drop for Bin {
@@ -130,6 +135,16 @@ impl Drop for Bin {
 impl Bin {
     fn logged(&self, needle: &str) -> bool {
         self.stderr.lock().unwrap().contains(needle)
+    }
+
+    fn wait_log(&self, needle: &str, timeout: Duration) {
+        let (log, _) = self
+            .stderr_changed
+            .wait_timeout_while(self.stderr.lock().unwrap(), timeout, |s| {
+                !s.contains(needle)
+            })
+            .unwrap();
+        assert!(log.contains(needle), "missing {needle:?} in {log}");
     }
 
     fn signal(&self, sig: libc::c_int) {
@@ -151,7 +166,9 @@ fn free_port() -> u16 {
 }
 
 fn command(data: &Path, port: u16, extra: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_mumble-neo"));
+    let binary = std::env::var_os("NEO_TLS_SERVER_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_mumble-neo").into());
+    let mut c = Command::new(binary);
     // No classic gateway: its default port (64738) is the same for every
     // run, and tests run side by side.
     c.args([
@@ -195,18 +212,22 @@ fn spawn(data: &Path, extra: &[&str]) -> Bin {
     let stderr = Arc::new(Mutex::new(String::new()));
     let pipe = child.stderr.take().unwrap();
     let s = stderr.clone();
+    let stderr_changed = Arc::new(Condvar::new());
+    let changed = stderr_changed.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(pipe).lines() {
             let Ok(line) = line else { return };
             let mut s = s.lock().unwrap();
             s.push_str(&line);
             s.push('\n');
+            changed.notify_all();
         }
     });
     Bin {
         child,
         port,
         stderr,
+        stderr_changed,
     }
 }
 
@@ -284,6 +305,7 @@ fn certificate_files_serve_both_listeners_and_sighup_reloads_them() {
         bin.logged("SIGHUP: tls certificate reload failed; keeping the previous one")
     });
     assert_eq!(tcp_leaf(bin.port), two.der);
+    assert_eq!(quic_leaf(bin.port), two.der);
 
     // SIGTERM: the listeners stop, the store closes, exit status 0.
     let mut bin = bin;
@@ -298,6 +320,201 @@ fn certificate_files_serve_both_listeners_and_sighup_reloads_them() {
     };
     assert!(status.success(), "{status}");
     wait_for("the shutdown log line", 5, || bin.logged("shutting down"));
+}
+
+#[test]
+fn file_watcher_reloads_and_retains_the_pair_on_both_listeners() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    let (one, two) = (pair(), pair());
+    std::fs::write(&cert, &one.cert).unwrap();
+    std::fs::write(&key, &one.key).unwrap();
+    let bin = start(
+        &dir.path().join("data"),
+        &[
+            "-tls-cert",
+            cert.to_str().unwrap(),
+            "-tls-key",
+            key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(tcp_leaf(bin.port), one.der);
+    assert_eq!(quic_leaf(bin.port), one.der);
+
+    std::fs::write(&cert, &two.cert).unwrap();
+    std::fs::write(&key, &two.key).unwrap();
+    let deadline = certs::FILE_POLL + Duration::from_secs(5);
+    bin.wait_log("msg=\"tls certificate reloaded\"", deadline);
+    assert_eq!(tcp_leaf(bin.port), two.der);
+    assert_eq!(quic_leaf(bin.port), two.der);
+
+    std::fs::write(&cert, "invalid PEM").unwrap();
+    bin.wait_log(
+        "tls certificate reload failed; keeping the previous one",
+        deadline,
+    );
+    assert_eq!(tcp_leaf(bin.port), two.der);
+    assert_eq!(quic_leaf(bin.port), two.der);
+}
+
+fn trusted_config(der: Vec<u8>, alpn: &[u8]) -> rustls::ClientConfig {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(der)).unwrap();
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    cfg
+}
+
+async fn h3_index(port: u16, cfg: rustls::ClientConfig) -> (Headers, Vec<u8>) {
+    let qc = quinn::crypto::rustls::QuicClientConfig::try_from(cfg).unwrap();
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(qc)));
+    let conn = endpoint
+        .connect(format!("127.0.0.1:{port}").parse().unwrap(), "localhost")
+        .unwrap()
+        .await
+        .unwrap();
+    let mut control = conn.open_uni().await.unwrap();
+    let mut bytes = Vec::new();
+    StreamHeader::new_control().write(&mut bytes).unwrap();
+    Settings::builder()
+        .build()
+        .generate_frame()
+        .write(&mut bytes)
+        .unwrap();
+    control.write_all(&bytes).await.unwrap();
+    let authority = format!("localhost:{port}");
+    let request: Headers = [
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", &authority),
+        (":path", "/"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    let (mut sender, mut receiver) = conn.open_bi().await.unwrap();
+    bytes.clear();
+    request.generate_frame().write(&mut bytes).unwrap();
+    sender.write_all(&bytes).await.unwrap();
+    sender.finish().unwrap();
+    let response = receiver.read_to_end(1024 * 1024).await.unwrap();
+    let mut response = response.as_slice();
+    let first = Frame::read(&mut response).unwrap().unwrap();
+    let headers = Headers::with_frame(&first).unwrap();
+    let mut body = Vec::new();
+    while let Some(frame) = Frame::read(&mut response).unwrap() {
+        assert!(matches!(frame.kind(), FrameKind::Data));
+        body.extend_from_slice(frame.payload());
+    }
+    (headers, body)
+}
+
+async fn h2_index(port: u16, cfg: rustls::ClientConfig) -> Vec<u8> {
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+    let (mut client, conn) = h2::client::handshake(tls).await.unwrap();
+    tokio::spawn(conn);
+    let request = http::Request::get(format!("https://localhost:{port}/"))
+        .body(())
+        .unwrap();
+    let (response, _) = client.send_request(request, true).unwrap();
+    let response = response.await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut recv = response.into_body();
+    let mut body = Vec::new();
+    while let Some(frame) = recv.data().await {
+        let frame = frame.unwrap();
+        recv.flow_control().release_capacity(frame.len()).unwrap();
+        body.extend_from_slice(&frame);
+    }
+    body
+}
+
+#[test]
+#[ignore = "requires make server and the embedded production web build"]
+fn trusted_http3_serves_the_release_index_on_the_advertised_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    let local = pair();
+    std::fs::write(&cert, &local.cert).unwrap();
+    std::fs::write(&key, &local.key).unwrap();
+    let bin = start(
+        &dir.path().join("data"),
+        &[
+            "-tls-cert",
+            cert.to_str().unwrap(),
+            "-tls-key",
+            key.to_str().unwrap(),
+        ],
+    );
+    let port = bin.port;
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    tcp.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+    let conn = rustls::ClientConnection::new(
+        Arc::new(trusted_config(local.der.clone(), b"http/1.1")),
+        ServerName::try_from("localhost").unwrap(),
+    )
+    .unwrap();
+    let mut tls = rustls::StreamOwned::new(conn, tcp);
+    write!(
+        tls,
+        "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    tls.flush().unwrap();
+    let mut response = Vec::new();
+    tls.read_to_end(&mut response).unwrap();
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let headers = std::str::from_utf8(&response[..split])
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(headers.starts_with("http/1.1 200 "), "{headers}");
+    let alt_svc = format!("alt-svc: h3=\":{port}\"; ma=86400");
+    assert!(headers.lines().any(|line| line == alt_svc), "{headers}");
+    let index = Assets::Embedded
+        .file("index.html")
+        .expect("missing built web index");
+    assert_eq!(&response[split + 4..], &*index.data);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let h2_body = rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h2_index(port, trusted_config(local.der.clone(), b"h2")),
+        )
+        .await
+        .expect("HTTP/2 request timed out")
+    });
+    assert_eq!(h2_body, &*index.data);
+    let (headers, body) = rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            h3_index(port, trusted_config(local.der, b"h3")),
+        )
+        .await
+        .expect("HTTP/3 request timed out")
+    });
+    assert_eq!(headers.as_ref()[":status"], "200");
+    assert_eq!(
+        headers.as_ref()["content-length"],
+        index.data.len().to_string()
+    );
+    assert_eq!(body, &*index.data);
 }
 
 #[test]

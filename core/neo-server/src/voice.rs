@@ -33,9 +33,12 @@ pub const TAP_MAX: usize = 20_000;
 /// Receives a relayed body and its sender's session ID.
 pub type VoiceTap = Arc<dyn Fn(u32, &[u8]) + Send + Sync>;
 
-/// The tap [`TAP_ENV`] asks for (`None` when unset).
+/// The tap [`TAP_ENV`] asks for when the test knobs are explicitly enabled.
 pub fn tap_from_env() -> Result<Option<VoiceTap>, String> {
     use std::io::Write;
+    if std::env::var(crate::testknobs::ENABLE).as_deref() != Ok("1") {
+        return Ok(None);
+    }
     let path = std::env::var(TAP_ENV).unwrap_or_default();
     if path.is_empty() {
         return Ok(None);

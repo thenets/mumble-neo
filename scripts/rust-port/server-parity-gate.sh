@@ -19,19 +19,34 @@ if go version -m "$rust_server" >/dev/null 2>&1; then
 	exit 2
 fi
 
+run_named() {
+	local package=$1 name=$2 count=$3 timeout=$4
+	go test -json -count="$count" -timeout="$timeout" "$package" -run "^${name}$" \
+		| awk -v name="$name" -v want="$count" '
+			{ print }
+			/"Action":"pass"/ && index($0, "\"Test\":\"" name "\"") { passed++ }
+			END {
+				if (passed != want) {
+					printf "%s: expected %d completed tests, got %d\n", name, want, passed > "/dev/stderr"
+					exit 1
+				}
+			}'
+}
+
 for server in "$go_server" "$rust_server"; do
 	printf 'Server %s\n' "$server"
 	"$server" -version
+	openssl dgst -sha256 "$server"
 	(
 		cd "$root/server"
-		NEO_SERVER_BIN="$server" go test -count=1 -v -timeout=3m ./internal/session -run '^TestScreenShareRejects$'
-		NEO_SERVER_BIN="$server" go test -count=1 -v -timeout=3m ./internal/mumble/classictest -run '^TestServerBinaryClassic$'
+		NEO_SERVER_BIN="$server" run_named ./internal/session TestScreenShareRejects 1 3m
+		NEO_SERVER_BIN="$server" run_named ./internal/mumble/classictest TestServerBinaryClassic 1 3m
 	)
 done
 (
 	cd "$root/server"
-	NEO_SERVER_BIN="$go_server" NEO_OBSERVE_CLASSIC_SHUTDOWN=1 go test -count=5 -v -timeout=2m \
-		./internal/mumble/classictest -run '^TestClassicShutdownDeparture$'
-	NEO_SERVER_BIN="$rust_server" NEO_OBSERVE_CLASSIC_SHUTDOWN=0 go test -count=5 -v -timeout=2m \
-		./internal/mumble/classictest -run '^TestClassicShutdownDeparture$'
+	NEO_SERVER_BIN="$go_server" NEO_OBSERVE_CLASSIC_SHUTDOWN=1 \
+		run_named ./internal/mumble/classictest TestClassicShutdownDeparture 5 2m
+	NEO_SERVER_BIN="$rust_server" NEO_OBSERVE_CLASSIC_SHUTDOWN=0 \
+		run_named ./internal/mumble/classictest TestClassicShutdownDeparture 5 2m
 )

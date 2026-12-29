@@ -104,6 +104,25 @@ jobs:
           core/interop/live.sh
       - name: Compare the selected servers with the same protocol clients
         run: bash scripts/rust-port/server-parity-gate.sh server/bin/mumble-neo core/target/release/mumble-neo
+      - name: Compare HTTP payloads and framing on the selected servers
+        env:
+          PARITY_REF_BIN: ${{ github.workspace }}/server/bin/mumble-neo
+          PARITY_CAND_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        run: |
+          python3 scripts/rust-port/test_http_wire.py
+          bash scripts/rust-port/web-parity.sh
+      - name: Verify TLS on the release binary
+        env:
+          NEO_TLS_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        working-directory: core
+        run: |
+          cargo test --locked -p neo-server --test tls_bin file_watcher_reloads_and_retains_the_pair_on_both_listeners -- --exact
+          cargo test --locked -p neo-server --test tls_bin trusted_http3_serves_the_release_index_on_the_advertised_port -- --exact --ignored
+      - name: Verify default admission and test hooks on the release binary
+        env:
+          NEO_RELAY_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        working-directory: core
+        run: cargo test --locked -p neo-server --test relay_bin
       - name: Stage the Linux x64 .NET library
         run: dotnet/scripts/libneo-rs.sh linux-x64
       - name: Install the Android NDK

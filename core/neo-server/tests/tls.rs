@@ -241,22 +241,30 @@ fn http1_refuses_huge_and_malformed_heads_like_go() {
     let dir = tempfile::tempdir().unwrap();
     let srv = dev_serve(dir.path());
     rt().block_on(async {
-        // Over 1 MiB (plus Go's 4 KiB of slack) of headers: 431, closed.
-        let mut s = connect(srv.addr, &[b"http/1.1"]).await;
-        let mut req = b"GET / HTTP/1.1\r\nHost: x\r\nX-Big: ".to_vec();
-        req.resize(server::MAX_HEADER_BYTES + 2048, b'a');
-        s.write_all(&req).await.unwrap();
-        let mut got = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut got)).await;
-        let text = String::from_utf8_lossy(&got);
-        assert!(
-            text.starts_with("HTTP/1.1 431 Request Header Fields Too Large\r\n"),
-            "{text}"
-        );
-        assert!(
-            text.ends_with("\r\n\r\n431 Request Header Fields Too Large"),
-            "{text}"
-        );
+        // Flush the last TLS record before waiting for 431. Otherwise the
+        // limit-crossing bytes can stay in rustls until the header timer ends.
+        for ending in [&b"aaaa"[..], &b"\r\n\r\n"[..]] {
+            let mut s = connect(srv.addr, &[b"http/1.1"]).await;
+            let mut req = b"GET / HTTP/1.1\r\nHost: x\r\nX-Big: ".to_vec();
+            req.resize(server::MAX_HEADER_BYTES - 3, b'a');
+            req.extend_from_slice(ending);
+            s.write_all(&req).await.unwrap();
+            s.flush().await.unwrap();
+            let mut got = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut got))
+                .await
+                .expect("oversized head must receive 431 and close promptly")
+                .unwrap();
+            let text = String::from_utf8_lossy(&got);
+            assert!(
+                text.starts_with("HTTP/1.1 431 Request Header Fields Too Large\r\n"),
+                "{text}"
+            );
+            assert!(
+                text.ends_with("\r\n\r\n431 Request Header Fields Too Large"),
+                "{text}"
+            );
+        }
 
         // Just under the limit is a request like any other.
         let mut s = connect(srv.addr, &[b"http/1.1"]).await;
@@ -264,6 +272,7 @@ fn http1_refuses_huge_and_malformed_heads_like_go() {
         req.resize(1 << 20, b'a');
         req.extend_from_slice(b"\r\n\r\n");
         s.write_all(&req).await.unwrap();
+        s.flush().await.unwrap();
         let mut buf = Vec::new();
         let (head, _) = read_answer(&mut s, &mut buf).await;
         assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
@@ -282,8 +291,12 @@ fn http1_refuses_huge_and_malformed_heads_like_go() {
         ] {
             let mut s = connect(srv.addr, &[b"http/1.1"]).await;
             s.write_all(req).await.unwrap();
+            s.flush().await.unwrap();
             let mut got = Vec::new();
-            let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut got)).await;
+            tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut got))
+                .await
+                .expect("malformed head must receive 400 and close promptly")
+                .unwrap();
             let text = String::from_utf8_lossy(&got);
             assert!(text.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{text}");
             assert!(text.ends_with(&format!("400 Bad Request: {why}")), "{text}");

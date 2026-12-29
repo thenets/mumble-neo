@@ -87,7 +87,7 @@ cat >"$ctl" <<EOF
 set -uo pipefail
 pidfile="$pidfile"
 start() {
-	NEO_E2E_VOICE_TAP="$voicetap" "$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info -mumble-classic=false ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
+	NEO_TEST_KNOBS=1 NEO_E2E_VOICE_TAP="$voicetap" "$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info -mumble-classic=false ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
 	echo \$! >"\$pidfile"
 	for _ in \$(seq 1 100); do
 		curl -fsSk "https://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return 0

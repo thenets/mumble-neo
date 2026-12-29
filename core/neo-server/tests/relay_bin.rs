@@ -46,12 +46,15 @@ fn start_env(extra: &[&str], envs: &[(&str, &str)]) -> Bin {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let log = std::fs::File::create(dir.path().join("stderr.log")).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+    let binary = std::env::var_os("NEO_RELAY_SERVER_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_mumble-neo").into());
+    let child = Command::new(binary)
         .args(["-listen", &format!("127.0.0.1:{port}"), "-data-dir"])
         .arg(dir.path())
         .arg("-mumble-classic=false")
         .args(extra)
         .env_remove("NEO_TEST_KNOBS")
+        .env_remove(neo_server::voice::TAP_ENV)
         .envs(envs.iter().copied())
         .stdout(Stdio::null())
         .stderr(log)
@@ -188,10 +191,68 @@ fn the_origin_flags_apply_to_the_relay_too() {
     );
 }
 
-/// The integration suite's NEO_TEST_* knobs act only with NEO_TEST_KNOBS=1
-/// (src/testknobs.rs): a stray variable leaves the production per-IP rate
-/// (burst 10) in force and is named in a WARN line; enabled, a tightened
-/// rate refuses the second upgrade with 429 and the start says so at WARN.
+#[test]
+fn default_connection_burst_is_shared_by_webtransport_and_relay() {
+    let bin = start(&[]);
+    let port = bin.port.to_string();
+    let address = format!("127.0.0.1:{port}");
+    rt().block_on(async {
+        let pin = match dial(&address, &DialOptions::default()).await {
+            Err(Error::UntrustedCertificate { sha256, .. }) => sha256,
+            other => panic!("expected development certificate: {:?}", other.map(|_| ())),
+        };
+        let started = Instant::now();
+        let direct = dial(
+            &address,
+            &DialOptions {
+                mode: DialMode::WebTransport,
+                pinned_cert_sha256: vec![pin],
+                timeout: Duration::from_secs(3),
+                ..DialOptions::default()
+            },
+        )
+        .await
+        .expect("WebTransport is admitted on a fresh bucket");
+        assert_eq!(direct.session.transport(), Transport::WebTransport);
+        let relay = DialOptions {
+            mode: DialMode::Relay,
+            pinned_cert_sha256: vec![pin],
+            timeout: Duration::from_secs(3),
+            ..DialOptions::default()
+        };
+        for attempt in 1..=10 {
+            let result = dial(&address, &relay).await;
+            if attempt < 10 {
+                assert_eq!(result.unwrap().session.transport(), Transport::Relay);
+            } else {
+                assert!(
+                    matches!(result, Err(Error::HttpStatus(429))),
+                    "relay attempt {attempt} must share the WebTransport bucket: {result:?}"
+                );
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "a default token could refill"
+        );
+    });
+}
+
+#[test]
+fn voice_tap_requires_explicit_test_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let tap = dir.path().join("voice-tap");
+    let config = (neo_server::voice::TAP_ENV, tap.to_str().unwrap());
+    let bin = start_env(&[], &[config]);
+    assert!(!tap.exists());
+    drop(bin);
+
+    let bin = start_env(&[], &[config, ("NEO_TEST_KNOBS", "1")]);
+    assert!(tap.is_file());
+    drop(bin);
+}
+
+/// Stray test knobs leave production admission in force and emit a warning.
 #[test]
 fn the_test_knobs_act_only_when_enabled() {
     let tight = [

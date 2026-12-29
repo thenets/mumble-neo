@@ -94,7 +94,7 @@ RUN set -eux; \
 		--enable-demuxer=ivf --enable-muxer=ivf --enable-protocol=pipe \
 		--enable-filter=select,scale,format,null,fps,trim,setpts; \
 	PKG_CONFIG_LIBDIR="/usr/lib/$triplet/pkgconfig:/usr/share/pkgconfig" ./configure "$@"; \
-	make -j"$(nproc)" ffmpeg; \
+	make -j2 ffmpeg; \
 	"$triplet-strip" ffmpeg; \
 	mkdir -p /out/doc && cp ffmpeg /out/ffmpeg; \
 	# What the LGPL asks of a binary distribution: the licence, and the
