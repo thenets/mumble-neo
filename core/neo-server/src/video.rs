@@ -36,9 +36,18 @@
 //! `ESTIMATE_MAX_AGE`) is short of `UP_HEADROOM` times the next layer's base
 //! bitrate (Go `up`); without a fresh one the step is a probe.
 //!
+//! With a [`Transcoding`] (`-video-transcode`) a share whose state owner
+//! lists a transcoded layer gets Go's server-made rung under its client
+//! layers (Go `video/transcode.go`; "the transcoded layer" below): a viewer
+//! steps down to it from the smallest client layer, or starts on it when
+//! its cap allows nothing larger, and a [`Transcoder`] (an ffmpeg child,
+//! `crate::transcode`) fed that client layer makes its frames while it has
+//! viewers.
+//!
 //! **Simpler than Go:** no queue-delay down step, no stepping between
-//! temporal layers (only the cap bounds them), the switch up is
-//! break-before-make, and there is no transcoded layer.
+//! temporal layers (only the cap bounds them; a viewer refused a transcoder
+//! gets the smallest layer's lowest temporal layer until its next layer
+//! step), and the switch up is break-before-make.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -67,6 +76,9 @@ pub const MAX_UP_STREAMS: usize = 2;
 pub const MAX_TEMPORAL_LAYERS: u32 = 3;
 /// Most open 0x04 and 0x05 streams of one session, both kinds together.
 pub const MAX_SESSION_UP_STREAMS: usize = 2 * MAX_UP_STREAMS * MAX_LAYERS;
+/// Most layers of a share the relay forwards: the client's, then the
+/// transcoded one.
+const ALL_LAYERS: usize = MAX_LAYERS + 1;
 
 /// Invalid GOPs within the window that end a share.
 const STRIKE_LIMIT: usize = 3;
@@ -147,11 +159,120 @@ type HookCell = Mutex<Option<Arc<dyn Hooks>>>;
 pub struct LayerIn {
     pub width: u32,
     pub height: u32,
-    /// The share's temporal layer count (1..=3).
+    /// The share's temporal layer count (1..=3; 1 for the transcoded
+    /// layer).
     pub temporal: u32,
     /// The layer's declared bitrate, all temporal layers (bits/s; 0 when
-    /// unknown).
+    /// unknown); the transcoded layer's nominal one.
     pub bitrate: u32,
+    /// The relay makes this layer itself (the last one listed, after the
+    /// client layers). Without a [`Transcoding`] it is left out.
+    pub transcoded: bool,
+}
+
+// --- the transcoded layer's interface (Go video/transcode.go) ---------------
+
+/// The transcoded layer's frame rate (Go `TranscodeFPS`).
+pub const TRANSCODE_FPS: u32 = 10;
+/// The transcoder's bitrate is clamped to this range (Go
+/// `TranscodeMinBitrate`, `TranscodeMaxBitrate`).
+pub const TRANSCODE_MIN_BITRATE: u32 = 100_000;
+pub const TRANSCODE_MAX_BITRATE: u32 = 400_000;
+/// The part of the slowest viewer's estimate the transcoder may use: the
+/// rest is room for its keyframes (Go `transcodeShare`).
+const TRANSCODE_SHARE: f64 = 0.7;
+/// A running transcoder more than this above what its slowest viewer can
+/// take restarts lower (Go `transcodeOver`).
+const TRANSCODE_OVER: f64 = 1.25;
+/// A transcoder without viewers stops after this (Go `TranscodeLinger`).
+pub const TRANSCODE_LINGER: Duration = Duration::from_secs(30);
+/// The least time between two transcoder starts of a share, and how long a
+/// viewer refused a transcoder waits before asking again (Go
+/// `TranscodeRestartEvery`).
+pub const TRANSCODE_RESTART_EVERY: Duration = Duration::from_secs(10);
+/// `-video-transcode-max` and `-camera-transcode-max` default (Go
+/// `DefaultMaxTranscoders`).
+pub const DEFAULT_MAX_TRANSCODERS: usize = 4;
+
+/// A layer's size for a transcoder (Go `vp9.Config`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VideoSize {
+    pub width: u32,
+    pub height: u32,
+    pub temporal: u32,
+}
+
+/// One frame a transcoder made (Go `wire.VideoFrame`): `ts` in µs since its
+/// keyframe.
+#[derive(Clone, Debug, Default)]
+pub struct TcFrame {
+    pub key: bool,
+    pub ts: u32,
+    pub data: Vec<u8>,
+}
+
+/// Turns one client layer into the transcoded layer (Go `Transcoder`).
+pub trait Transcoder: Send + Sync {
+    /// One relayed source frame (`ts` µs since its GOP's keyframe). Never
+    /// blocks: it drops when behind.
+    fn push(&self, key: bool, ts: u32, data: &[u8]);
+    /// Stops it; may block (ffmpeg's grace period). An error only if it had
+    /// ended on its own before.
+    fn close(&self) -> Result<(), String>;
+}
+
+/// Receives a transcoder's output frames, in order.
+pub type Emit = Box<dyn Fn(TcFrame) + Send + Sync>;
+
+/// Starts a transcoder from `src` (the source layer's size) to `out` at
+/// `fps` and `bitrate` bits/s (Go `TranscoderFactory`). Called off the
+/// relay's paths, on a thread that may block.
+pub type TranscoderFactory = Arc<
+    dyn Fn(VideoSize, VideoSize, u32, u32, Emit) -> Result<Arc<dyn Transcoder>, String>
+        + Send
+        + Sync,
+>;
+
+/// The relay's transcoded layer (Go `Options.Transcode`,
+/// `MaxTranscoders`, `MaxCameraTranscoders` and the tuning it uses).
+#[derive(Clone)]
+pub struct Transcoding {
+    pub factory: TranscoderFactory,
+    /// Transcoders running at once in the relay, screen shares and cameras
+    /// (`-video-transcode-max`, `-camera-transcode-max`).
+    pub max_screen: usize,
+    pub max_camera: usize,
+    pub linger: Duration,
+    pub restart_every: Duration,
+    /// The relay's transcoder lines (Go logs them on the server's logger).
+    pub log: crate::slog::Log,
+}
+
+impl Transcoding {
+    /// Go's defaults for the rest; a cap of 0 is `DEFAULT_MAX_TRANSCODERS`.
+    pub fn new(
+        factory: TranscoderFactory,
+        max_screen: usize,
+        max_camera: usize,
+        log: crate::slog::Log,
+    ) -> Transcoding {
+        let cap = |n: usize| if n == 0 { DEFAULT_MAX_TRANSCODERS } else { n };
+        Transcoding {
+            factory,
+            max_screen: cap(max_screen),
+            max_camera: cap(max_camera),
+            linger: TRANSCODE_LINGER,
+            restart_every: TRANSCODE_RESTART_EVERY,
+            log,
+        }
+    }
+
+    fn max(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Screen => self.max_screen,
+            Kind::Camera => self.max_camera,
+        }
+    }
 }
 
 /// A viewer's limit on one subscription (`CameraViewCap`); a zero field is no
@@ -203,6 +324,7 @@ pub struct ViewerState {
     pub estimate: f64,
 }
 
+#[derive(Default)]
 pub struct Input {
     /// `-max-video-bandwidth` and `-max-camera-bandwidth` (bits/s), and the
     /// largest frame of each kind (bytes).
@@ -234,6 +356,13 @@ pub struct Stats {
     pub steps_down: AtomicU64,
     pub steps_up: AtomicU64,
     pub switches: AtomicU64,
+    /// Transcoder (re)starts, the frames they made that passed validation,
+    /// those that did not; and the transcoders running now (each holds one
+    /// of the kind's `Transcoding` slots, from its start to its close).
+    pub transcode_starts: AtomicU64,
+    pub transcode_frames: AtomicU64,
+    pub transcode_invalid: AtomicU64,
+    pub transcoders: AtomicUsize,
     /// Share audio bodies received, deliveries, bodies refused, deliveries
     /// a sink refused (screen shares only).
     pub audio: AtomicU64,
@@ -261,17 +390,19 @@ impl Stats {
             steps_down: l(&self.steps_down),
             steps_up: l(&self.steps_up),
             switches: l(&self.switches),
+            transcode_starts: l(&self.transcode_starts),
+            transcode_frames: l(&self.transcode_frames),
+            transcode_invalid: l(&self.transcode_invalid),
+            transcoders: self.transcoders.load(Ordering::SeqCst) as u32,
             audio: l(&self.audio),
             audio_forwarded: l(&self.audio_forwarded),
             audio_dropped: l(&self.audio_dropped),
             audio_send_errors: l(&self.audio_send_errors),
-            ..StatsSnapshot::default()
         }
     }
 }
 
-/// The cumulative counters of one kind of share (Go `video.Stats`). The
-/// transcoder ones stay 0: there is no transcoded layer.
+/// The cumulative counters of one kind of share (Go `video.Stats`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatsSnapshot {
     pub frames: u64,
@@ -448,7 +579,7 @@ const FIN_PAUSED: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 struct LiveInner {
-    lay: [LayerState; MAX_LAYERS],
+    lay: [LayerState; ALL_LAYERS],
     strikes: Vec<Instant>,
     out: bool,
     /// Each viewer's last 0x14 gop, kept across forwarders.
@@ -459,7 +590,18 @@ struct LiveInner {
 struct Live {
     id: u32,
     kind: Kind,
+    /// The client layers (`client_layers` of them), then the transcoded
+    /// one at `tc_index` when the relay transcodes.
     layers: Vec<LayerIn>,
+    client_layers: usize,
+    tc_index: Option<usize>,
+    /// The relay's transcoding (set when `tc_index` is), the share's
+    /// transcoder, the relay's table (where its output goes) and the
+    /// runtime its timers and blocking starts and stops run on.
+    tc_conf: Option<Arc<Transcoding>>,
+    tc: Mutex<TcState>,
+    table: std::sync::Weak<RwLock<Arc<Snap>>>,
+    rt: Option<tokio::runtime::Handle>,
     max_frame: usize,
     /// The declared frame rate of all temporal layers (0: unknown).
     framerate: u32,
@@ -478,8 +620,10 @@ impl Live {
         self.hooks.lock().unwrap().clone()
     }
 
+    /// Asks the sharer for a keyframe of a client layer (none of the
+    /// transcoded layer: its transcoder makes one every 2 s on its own).
     fn ask(&self, layer: usize) {
-        if layer >= MAX_LAYERS {
+        if layer >= self.client_layers.min(MAX_LAYERS) {
             return;
         }
         {
@@ -505,7 +649,8 @@ impl Live {
         if self.closed() {
             return Open::Closed;
         }
-        if layer >= self.layers.len() {
+        // The transcoded layer is the server's.
+        if layer >= self.client_layers {
             return Open::Invalid;
         }
         let ls = &mut i.lay[layer];
@@ -606,15 +751,18 @@ struct Forwarder {
     ladder: Arc<Mutex<Ladder>>,
 }
 
-/// Which client layer a viewer gets (Go `forwarder`'s layer ladder, without
-/// the estimate, the queue-delay steps and the temporal steps).
+/// Which layer a viewer gets (Go `forwarder`'s layer ladder, without the
+/// queue-delay steps and the temporal steps).
 struct Ladder {
     cap: Cap,
+    /// The layers, the client ones and the transcoded one (`tc`).
     layers: usize,
+    client_layers: usize,
+    tc: Option<usize>,
     /// The largest layer (lowest index) the cap allows.
     cap_layer: usize,
     /// The cap's temporal ceiling on each layer.
-    want_t: [usize; MAX_LAYERS],
+    want_t: [usize; ALL_LAYERS],
     /// The layer wanted, and the one forwarded (`None` before its first
     /// keyframe). They differ while a switch waits for the target's
     /// keyframe.
@@ -635,9 +783,21 @@ struct Ladder {
     ask: u8,
     /// Each layer's base temporal layer bitrate (Go `need(l, 0)`): an up
     /// step needs a fresh estimate of `UP_HEADROOM` times it.
-    base_need: [f64; MAX_LAYERS],
+    base_need: [f64; ALL_LAYERS],
     /// The viewer's bandwidth estimate, fed by its task's writes.
     est: Estimator,
+    /// Counted among the transcoded layer's viewers (its target or layer
+    /// is it); refused a transcoder, not to step down to it before
+    /// `tc_retry` (Go `tcHeld`, `tcRetry`), after which it waits
+    /// `restart_every`.
+    tc_held: bool,
+    tc_retry: Option<Instant>,
+    restart_every: Duration,
+    /// Refused a transcoder: only the lowest temporal layer of the
+    /// smallest client layer, until the next layer step (Go: `maxT` 0).
+    low_t: bool,
+    /// The viewer stopped watching.
+    stopped: bool,
 }
 
 /// The calm period before an up step (Go `Tuning.UpStable`).
@@ -673,13 +833,16 @@ impl Ladder {
     /// The first stream is of the smallest layer (Go `newForwarder`: no
     /// estimate yet; the cap's layer is never smaller).
     fn new(live: &Live, cap: Cap, now: Instant) -> Ladder {
-        let layers = live.layers.len().clamp(1, MAX_LAYERS);
+        let layers = live.layers.len().clamp(1, ALL_LAYERS);
+        let client_layers = live.client_layers.clamp(1, layers);
         let mut l = Ladder {
             cap,
             layers,
+            client_layers,
+            tc: live.tc_index.filter(|&t| t < layers),
             cap_layer: 0,
-            want_t: [0; MAX_LAYERS],
-            target: layers - 1,
+            want_t: [0; ALL_LAYERS],
+            target: client_layers - 1,
             cur: None,
             in_gop: None,
             dropping: true,
@@ -688,8 +851,16 @@ impl Ladder {
             last_down: None,
             up_wait: UP_STABLE,
             ask: 0,
-            base_need: [0.0; MAX_LAYERS],
+            base_need: [0.0; ALL_LAYERS],
             est: Estimator::default(),
+            tc_held: false,
+            tc_retry: None,
+            restart_every: live
+                .tc_conf
+                .as_ref()
+                .map_or(TRANSCODE_RESTART_EVERY, |c| c.restart_every),
+            low_t: false,
+            stopped: false,
         };
         l.apply(live, cap);
         l.target = l.target.max(l.cap_layer);
@@ -710,16 +881,64 @@ impl Ladder {
         }
     }
 
+    /// The keyframe wish for `layer`: none for the transcoded layer (Go
+    /// `keyBit`).
+    fn key_bit(&self, layer: usize) -> u8 {
+        if layer < self.client_layers {
+            bit(layer)
+        } else {
+            0
+        }
+    }
+
+    /// Whether there is a layer under `l` to step down to now: the
+    /// transcoded one only when it was not refused lately (Go `below`).
+    fn below(&self, l: usize, now: Instant) -> bool {
+        l + 1 < self.layers && (Some(l + 1) != self.tc || self.tc_retry.is_none_or(|r| now >= r))
+    }
+
+    /// The highest temporal layer forwarded on `layer` from its keyframe.
+    fn ceil(&self, layer: usize) -> usize {
+        if self.low_t && layer + 1 == self.client_layers {
+            0
+        } else {
+            self.want_t[layer]
+        }
+    }
+
+    /// Records whether the viewer needs the transcoded layer now (its
+    /// target or its layer is it); whether that changed (Go `holdTC`).
+    fn hold_tc(&mut self) -> bool {
+        let held = self
+            .tc
+            .is_some_and(|tc| !self.stopped && (self.target == tc || self.cur == Some(tc)));
+        let changed = held != self.tc_held;
+        self.tc_held = held;
+        changed
+    }
+
+    /// The transcoder bitrate this viewer can take: `TRANSCODE_SHARE` of
+    /// its estimate, at most its cap's `max_bitrate` (0: no opinion; Go
+    /// `tcWant`).
+    fn tc_want(&self) -> f64 {
+        let mut w = self.est.estimate() * TRANSCODE_SHARE;
+        let c = f64::from(self.cap.max_bitrate);
+        if c > 0.0 && (w <= 0.0 || c < w) {
+            w = c;
+        }
+        w
+    }
+
     /// Moves a target the sharer paused (no frame for `PAUSED_AFTER` while
     /// another layer sends) to the largest layer that sends within the cap,
     /// else the largest that sends; the layer to ask a keyframe of (Go
-    /// `checkPaused`).
+    /// `checkPaused`; the transcoded layer is never paused).
     fn check_paused(&mut self, active: u8) -> Option<usize> {
-        if active == 0 || active & bit(self.target) != 0 {
+        if active == 0 || self.target >= self.client_layers || active & bit(self.target) != 0 {
             return None;
         }
         for from in [self.cap_layer, 0] {
-            if let Some(l) = (from..self.layers).find(|&l| active & bit(l) != 0) {
+            if let Some(l) = (from..self.client_layers).find(|&l| active & bit(l) != 0) {
                 self.target = l;
                 return Some(l);
             }
@@ -729,16 +948,19 @@ impl Ladder {
 
     /// One step down after an overflow (Go `down(now, true)`): cancel a
     /// switch up still waiting for its keyframe, else target the next
-    /// smaller layer. A first step down soon after a step up is that probe
-    /// failing: the next one waits longer. Whether it stepped.
+    /// smaller layer (the transcoded one under the smallest client layer,
+    /// unless it was refused lately). A first step down soon after a step
+    /// up is that probe failing: the next one waits longer. Whether it
+    /// stepped.
     fn down(&mut self, now: Instant) -> bool {
         let unmade = match self.cur {
             Some(c) if self.target < c => {
                 self.target = c;
                 true
             }
-            _ if self.target + 1 < self.layers => {
+            _ if self.below(self.target, now) => {
                 self.target += 1;
+                self.low_t = false;
                 false
             }
             _ => return false,
@@ -783,7 +1005,7 @@ impl Ladder {
             return None;
         }
         let next = self.target - 1;
-        if next < self.cap_layer || active & bit(next) == 0 {
+        if next < self.cap_layer || (next < self.client_layers && active & bit(next) == 0) {
             return None;
         }
         if self.est.fresh(now, ESTIMATE_MAX_AGE)
@@ -792,6 +1014,7 @@ impl Ladder {
             return None;
         }
         self.target = next;
+        self.low_t = false;
         self.last_up = Some(now);
         self.calm = now;
         Some(next)
@@ -812,6 +1035,53 @@ struct Pushed {
     stepped_down: bool,
     stepped_up: bool,
     switched: bool,
+    /// The viewer started or stopped needing the transcoded layer.
+    tc_changed: bool,
+}
+
+/// What the transcoded layer's bookkeeping holds of one viewer: its ladder
+/// (who it is, whether it needs the layer, what it can take) and its
+/// temporal ceiling.
+#[derive(Clone)]
+struct Fw {
+    ladder: Arc<Mutex<Ladder>>,
+    ceil_t: Arc<AtomicUsize>,
+}
+
+impl Fw {
+    fn same(&self, o: &Fw) -> bool {
+        Arc::ptr_eq(&self.ladder, &o.ladder)
+    }
+
+    fn held(&self) -> bool {
+        self.ladder.lock().unwrap().tc_held
+    }
+
+    fn want(&self) -> f64 {
+        self.ladder.lock().unwrap().tc_want()
+    }
+
+    /// Takes the viewer off the transcoded layer it could not get (the
+    /// relay's cap, or the transcoder did not start): it targets the
+    /// smallest client layer at its lowest temporal layer and does not
+    /// step down to the transcoded one for `restart_every`. Whether it
+    /// still holds the layer (it is on it; Go `tcDenied`).
+    fn denied(&self, now: Instant) -> bool {
+        let mut l = self.ladder.lock().unwrap();
+        let Some(tc) = l.tc else {
+            return false;
+        };
+        l.tc_retry = Some(now + l.restart_every);
+        if l.target == tc {
+            l.target = tc - 1;
+            l.low_t = true;
+            if l.cur == Some(l.target) {
+                self.ceil_t.store(0, Ordering::SeqCst);
+            }
+        }
+        l.tc_held = l.cur == Some(tc) && !l.stopped;
+        l.tc_held
+    }
 }
 
 /// The share of a layer's bitrate its temporal layers 0..=t carry, by the
@@ -900,10 +1170,12 @@ impl Forwarder {
     /// next frame relayed: `publish` runs under the state owner's lock, so
     /// the hooks are not called from here). A higher cap is reached by up
     /// steps.
-    fn set_cap(&self, live: &Live, cap: Cap) {
+    ///
+    /// Whether the viewer started or stopped needing the transcoded layer.
+    fn set_cap(&self, live: &Live, cap: Cap) -> bool {
         let mut l = self.ladder.lock().unwrap();
-        if l.cap == cap {
-            return;
+        if l.cap == cap || l.stopped {
+            return false;
         }
         l.apply(live, cap);
         if l.target < l.cap_layer {
@@ -911,12 +1183,20 @@ impl Forwarder {
                 Some(c) if c >= l.cap_layer => l.target = c,
                 _ => {
                     l.target = l.cap_layer;
-                    l.ask |= bit(l.target);
+                    l.ask |= l.key_bit(l.target);
                 }
             }
         }
         if let Some(cur) = l.cur {
-            self.ceil_t.fetch_min(l.want_t[cur], Ordering::SeqCst);
+            self.ceil_t.fetch_min(l.ceil(cur), Ordering::SeqCst);
+        }
+        l.hold_tc()
+    }
+
+    fn fw(&self) -> Fw {
+        Fw {
+            ladder: self.ladder.clone(),
+            ceil_t: self.ceil_t.clone(),
         }
     }
 
@@ -931,9 +1211,14 @@ impl Forwarder {
     }
 
     /// Stops the forwarder: its task resets the viewer's stream with 0x13
-    /// and drops whatever is queued, without waiting for a blocked write.
-    fn stop(&self) {
+    /// and drops whatever is queued, without waiting for a blocked write;
+    /// it stops counting as a viewer of the transcoded layer (whether it
+    /// was one).
+    fn stop(&self) -> bool {
         let _ = self.cancel.send(true);
+        let mut l = self.ladder.lock().unwrap();
+        l.stopped = true;
+        l.hold_tc()
     }
 
     /// Queues a frame without blocking and runs the ladder (Go
@@ -975,7 +1260,7 @@ impl Forwarder {
                 l.in_gop = Some(gop);
                 l.dropping = false;
                 // Every temporal layer may start at a keyframe.
-                self.ceil_t.store(l.want_t[layer], Ordering::SeqCst);
+                self.ceil_t.store(l.ceil(layer), Ordering::SeqCst);
             }
             accept
         } else {
@@ -998,7 +1283,8 @@ impl Forwarder {
                 l.in_gop = None;
                 out.stepped_down = l.down(now);
                 out.congested = true;
-                out.asks |= bit(l.target);
+                out.asks |= l.key_bit(l.target);
+                out.tc_changed = l.hold_tc();
                 return out;
             }
             q.bytes += n;
@@ -1012,9 +1298,10 @@ impl Forwarder {
             });
         }
         if let Some(t) = l.up(now, active) {
-            out.asks |= bit(t);
+            out.asks |= l.key_bit(t);
             out.stepped_up = true;
         }
+        out.tc_changed = l.hold_tc();
         out
     }
 
@@ -1108,14 +1395,9 @@ async fn flushed_after(flushes: &mut watch::Receiver<(u64, u32)>, epoch: u64) {
 /// A write to the viewer failed (its deadline, the viewer reset the
 /// stream): the GOP is lost, the queue dropped, the viewer steps down and a
 /// keyframe of its target is asked for (Go `lost`).
-fn lost(
-    live: &Live,
-    ladder: &Mutex<Ladder>,
-    queue: &Mutex<Queue>,
-    flushed: &watch::Sender<(u64, u32)>,
-) {
-    let target = {
-        let mut l = ladder.lock().unwrap();
+fn lost(live: &Arc<Live>, fw: &Fw, queue: &Mutex<Queue>, flushed: &watch::Sender<(u64, u32)>) {
+    let (target, tc_changed) = {
+        let mut l = fw.ladder.lock().unwrap();
         l.dropping = true;
         l.in_gop = None;
         l.est.break_run();
@@ -1123,9 +1405,12 @@ fn lost(
         if l.down(Instant::now()) {
             Stats::bump(&live.stats.steps_down);
         }
-        l.target
+        (l.target, l.hold_tc())
     };
     Stats::bump(&live.stats.congested);
+    if tc_changed {
+        live.tc_update(std::slice::from_ref(fw));
+    }
     live.ask(target);
 }
 
@@ -1365,7 +1650,13 @@ async fn forward(t: Task) {
                     Outcome::Ok => {}
                     Outcome::Gone => break 'run,
                     Outcome::Flushed => seen = flushes.borrow().0,
-                    Outcome::Lost => lost(&live, &ladder, &queue, &flushed),
+                    Outcome::Lost => {
+                        let fw = Fw {
+                            ladder: ladder.clone(),
+                            ceil_t: ceil_t.clone(),
+                        };
+                        lost(&live, &fw, &queue, &flushed)
+                    }
                 }
             }
         }
@@ -1398,11 +1689,14 @@ struct Snap {
 
 #[derive(Default)]
 pub struct Relay {
-    snap: RwLock<Arc<Snap>>,
+    /// The table (shared with each share's transcoder output).
+    snap: Arc<RwLock<Arc<Snap>>>,
     lives: Mutex<HashMap<u32, Arc<Live>>>,
     hooks: Arc<HookCell>,
     /// The counters, screen shares then cameras.
     stats: [Arc<Stats>; 2],
+    /// The transcoded layer, when the server has one.
+    tc: Option<Arc<Transcoding>>,
 }
 
 struct Frame {
@@ -1482,9 +1776,540 @@ fn encode_frame(f: &Frame) -> Vec<u8> {
     b
 }
 
+/// Fans one frame of a layer's GOP (validated, or the transcoder's) out to
+/// the viewers and, when the layer is the transcoder's source, to the
+/// transcoder (Go `share.relay`).
+fn relay_frame(live: &Arc<Live>, fwd: &[Arc<Forwarder>], layer: usize, gop: u32, f: &Frame) {
+    let bytes = Arc::new(encode_frame(f));
+    let mut asks = 0u8;
+    let mut changed = Vec::new();
+    let now = Instant::now();
+    let (feed, restart) = {
+        let mut i = live.inner.lock().unwrap();
+        i.lay[layer].last_frame = Some(now);
+        let active = (0..live.client_layers.min(MAX_LAYERS))
+            .filter(|&l| {
+                let ls = &i.lay[l];
+                let finished = ls.open == 0
+                    && ls
+                        .fin_at
+                        .is_some_and(|t| now.duration_since(t) >= FIN_PAUSED);
+                !finished
+                    && ls
+                        .last_frame
+                        .is_some_and(|t| now.duration_since(t) < PAUSED_AFTER)
+            })
+            .fold(0u8, |a, l| a | bit(l));
+        let ls = &mut i.lay[layer];
+        if f.key {
+            if ls.has_cur && gop < ls.cur {
+                return; // an older GOP that started after a newer one
+            }
+            ls.cur = gop;
+            ls.has_cur = true;
+        } else if !ls.has_cur || gop != ls.cur {
+            return; // the rest of a superseded GOP
+        }
+        // Holding the lock keeps the frames of the share's streams in one
+        // order for every viewer.
+        let st = &live.stats;
+        for w in fwd {
+            let p = w.push(layer, gop, f.key, f.temporal, &bytes, active);
+            asks |= p.asks;
+            for (c, n) in [
+                (&st.congested, p.congested),
+                (&st.superseded, p.superseded),
+                (&st.steps_down, p.stepped_down),
+                (&st.steps_up, p.stepped_up),
+                (&st.switches, p.switched),
+            ] {
+                if n {
+                    Stats::bump(c);
+                }
+            }
+            if p.tc_changed {
+                changed.push(w.fw());
+            }
+        }
+        live.tc_feed(layer, f.key, now)
+    };
+    live.stats
+        .forwarded
+        .fetch_add(fwd.len() as u64, Ordering::Relaxed);
+    // Outside the lock (Go too): a transcoder may emit from its push.
+    if let Some(t) = feed {
+        t.push(f.key, u32::from_be_bytes(f.ts), &f.data);
+    }
+    if restart {
+        live.tc_restart();
+    }
+    if !changed.is_empty() {
+        live.tc_update(&changed);
+    }
+    for l in (0..MAX_LAYERS).filter(|&l| asks & bit(l) != 0) {
+        live.ask(l);
+    }
+}
+
+// --- the transcoded layer (Go video/transcode.go) ---------------------------
+//
+// Its source is the smallest client layer. A share's transcoder starts when
+// a viewer targets the layer (and a keyframe of the source layer is asked
+// for, the transcoder being fed from the next source keyframe on); it is fed
+// every relayed source frame; it stops `linger` after its last viewer left;
+// it is restarted at a new bitrate (`TRANSCODE_SHARE` of the slowest
+// viewer's estimate, at most its cap, clamped to `TRANSCODE_MIN_BITRATE`..
+// `TRANSCODE_MAX_BITRATE`) when that changed by more than half, or the
+// running one is `TRANSCODE_OVER` above it, at most every `restart_every`.
+// Its output is validated (`vp9::Gop` against the layer's size, one
+// temporal layer) before it is relayed as the layer's GOPs, a new GOP per
+// keyframe; an invalid frame drops the output until the next keyframe. At
+// most `Transcoding::max_*` run at once in the relay; a viewer refused one
+// stays on the smallest client layer at the lowest temporal layer.
+//
+// Starts and stops (ffmpeg's start, its grace period and reaping) run on a
+// blocking thread of the runtime, never under the state owner's lock or on
+// the relay's paths; the linger is a timer task.
+
+/// A share's transcoder (Go `tcState`), under `Live::tc`.
+#[derive(Default)]
+struct TcState {
+    t: Option<Arc<dyn Transcoder>>,
+    /// Identifies the running (or starting) transcoder: emits of an older
+    /// one are ignored.
+    seq: u64,
+    starting: bool,
+    /// Holds one of the relay's transcoder slots of the kind.
+    slot: bool,
+    bitrate: u32,
+    started: Option<Instant>,
+    viewers: Vec<Fw>,
+    /// The armed stop of a transcoder without viewers, and its number (a
+    /// stop that fired after another was armed does nothing).
+    linger: Option<tokio::task::AbortHandle>,
+    linger_gen: u64,
+    /// A source keyframe was fed since the start.
+    src_live: bool,
+    /// Output validation and the layer's GOP numbering.
+    gop: Option<Gop>,
+    out_gop: u32,
+    out_ok: bool,
+}
+
+/// A transcoder taken off a share, to close outside its lock (Go
+/// `tcHandle`).
+#[derive(Default)]
+struct TcHandle {
+    t: Option<Arc<dyn Transcoder>>,
+    slot: bool,
+}
+
+impl Live {
+    fn conf(&self) -> &Transcoding {
+        self.tc_conf
+            .as_deref()
+            .expect("the transcoded layer has a transcoding")
+    }
+
+    /// The transcoder's source layer: the smallest client layer.
+    fn tc_source(&self) -> usize {
+        self.client_layers - 1
+    }
+
+    fn out_size(&self, layer: usize, temporal: u32) -> VideoSize {
+        let l = self.layers[layer];
+        VideoSize {
+            width: l.width,
+            height: l.height,
+            temporal,
+        }
+    }
+
+    /// The bitrate for the transcoder now: what its slowest viewer takes,
+    /// else the layer's nominal one, clamped. Callers hold `tc`.
+    fn tc_bitrate(&self, tc: &TcState) -> u32 {
+        let mut slowest = 0.0f64;
+        for f in &tc.viewers {
+            let w = f.want();
+            if w > 0.0 && (slowest == 0.0 || w < slowest) {
+                slowest = w;
+            }
+        }
+        let mut b = self
+            .tc_index
+            .map_or(0.0, |i| f64::from(self.layers[i].bitrate));
+        if slowest > 0.0 {
+            b = slowest;
+        }
+        b.clamp(
+            f64::from(TRANSCODE_MIN_BITRATE),
+            f64::from(TRANSCODE_MAX_BITRATE),
+        ) as u32
+    }
+
+    /// Brings the transcoded layer's viewers up to date with `changed` and
+    /// starts the transcoder when it gained its first viewer (or arms its
+    /// stop when it lost the last; Go `tcUpdate`). Never blocks.
+    fn tc_update(self: &Arc<Self>, changed: &[Fw]) {
+        if self.tc_index.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let mut tc = self.tc.lock().unwrap();
+        if self.closed() {
+            return;
+        }
+        for f in changed {
+            let i = tc.viewers.iter().position(|v| v.same(f));
+            match (f.held(), i) {
+                (true, None) => tc.viewers.push(f.clone()),
+                (false, Some(i)) => {
+                    tc.viewers.swap_remove(i);
+                }
+                _ => {}
+            }
+        }
+        let mut start = None;
+        if !tc.viewers.is_empty() {
+            if let Some(h) = tc.linger.take() {
+                h.abort();
+            }
+            if tc.t.is_none() && !tc.starting {
+                if !tc.slot {
+                    let n = self.stats.transcoders.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n > self.conf().max(self.kind) {
+                        self.stats.transcoders.fetch_sub(1, Ordering::SeqCst);
+                        Live::tc_deny_all(&mut tc, now);
+                    } else {
+                        tc.slot = true;
+                    }
+                }
+                if tc.slot && !tc.viewers.is_empty() {
+                    tc.starting = true;
+                    start = Some(self.tc_bitrate(&tc));
+                }
+            }
+        }
+        self.tc_arm_linger(&mut tc);
+        drop(tc);
+        if let Some(b) = start {
+            self.blocking(move |me| {
+                me.tc_start(b);
+                me.ask(me.tc_source());
+            });
+        }
+    }
+
+    /// Refuses the transcoded layer to its viewers. Callers hold `tc`.
+    fn tc_deny_all(tc: &mut TcState, now: Instant) {
+        tc.viewers.retain(|f| f.denied(now));
+    }
+
+    /// Arms the stop of a transcoder without viewers. Callers hold `tc`.
+    fn tc_arm_linger(self: &Arc<Self>, tc: &mut TcState) {
+        if !tc.viewers.is_empty()
+            || (tc.t.is_none() && !tc.starting)
+            || tc.linger.is_some()
+            || self.closed()
+        {
+            return;
+        }
+        let Some(rt) = &self.rt else { return };
+        tc.linger_gen += 1;
+        let (me, n, d) = (Arc::downgrade(self), tc.linger_gen, self.conf().linger);
+        tc.linger = Some(
+            rt.spawn(async move {
+                tokio::time::sleep(d).await;
+                if let Some(me) = me.upgrade() {
+                    me.tc_linger_done(n);
+                }
+            })
+            .abort_handle(),
+        );
+    }
+
+    /// Stops the transcoder if it still has no viewers.
+    fn tc_linger_done(self: &Arc<Self>, n: u64) {
+        let mut tc = self.tc.lock().unwrap();
+        if tc.linger_gen != n {
+            return;
+        }
+        tc.linger = None;
+        if !tc.viewers.is_empty() || self.closed() {
+            return;
+        }
+        if tc.starting {
+            self.tc_arm_linger(&mut tc); // try again once it is up
+            return;
+        }
+        let h = self.tc_take(&mut tc);
+        drop(tc);
+        self.tc_close_async(h);
+    }
+
+    /// Takes the transcoder off the share (its emits are ignored from now
+    /// on). A starting one keeps its slot: its start releases it. Callers
+    /// hold `tc`.
+    fn tc_take(&self, tc: &mut TcState) -> TcHandle {
+        let t = tc.t.take();
+        tc.seq += 1;
+        if let Some(h) = tc.linger.take() {
+            h.abort();
+        }
+        let slot = !tc.starting && tc.slot;
+        if slot {
+            tc.slot = false;
+        }
+        TcHandle { t, slot }
+    }
+
+    /// Closes a transcoder taken off the share (blocks: ffmpeg's grace
+    /// period) and gives back its slot.
+    fn tc_close(&self, h: TcHandle) {
+        if let Some(t) = h.t
+            && let Err(e) = t.close()
+        {
+            self.tc_log(&format!(
+                "{}video: transcoder close share={} err={e:?}",
+                crate::slog::DEBUG,
+                self.id
+            ));
+        }
+        if h.slot {
+            self.stats.transcoders.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn tc_close_async(self: &Arc<Self>, h: TcHandle) {
+        if h.t.is_none() {
+            self.tc_close(h);
+            return;
+        }
+        self.blocking(move |me| me.tc_close(h));
+    }
+
+    /// Runs `f` on a thread that may block: the runtime's blocking pool,
+    /// or a thread of its own without a runtime.
+    fn blocking(self: &Arc<Self>, f: impl FnOnce(&Arc<Live>) + Send + 'static) {
+        let me = self.clone();
+        match &self.rt {
+            Some(rt) => {
+                rt.spawn_blocking(move || f(&me));
+            }
+            None => {
+                std::thread::spawn(move || f(&me));
+            }
+        }
+    }
+
+    fn tc_log(&self, line: &str) {
+        if let Some(c) = &self.tc_conf {
+            (c.log)(line);
+        }
+    }
+
+    /// Starts the share's transcoder at `bitrate` (`starting` and `slot`
+    /// are set; Go `tcStart`). Blocks: it runs on a thread of its own.
+    fn tc_start(self: &Arc<Self>, bitrate: u32) {
+        let Some(tci) = self.tc_index else { return };
+        let (src, out) = (
+            self.out_size(self.tc_source(), self.layers[self.tc_source()].temporal),
+            self.out_size(tci, 1),
+        );
+        let seq = {
+            let mut tc = self.tc.lock().unwrap();
+            tc.seq += 1;
+            tc.seq
+        };
+        let me = Arc::downgrade(self);
+        let emit: Emit = Box::new(move |f| {
+            if let Some(me) = me.upgrade() {
+                me.tc_emit(seq, f);
+            }
+        });
+        let r = (self.conf().factory)(src, out, TRANSCODE_FPS, bitrate, emit);
+        let now = Instant::now();
+        let mut tc = self.tc.lock().unwrap();
+        tc.starting = false;
+        match r {
+            Ok(t) if !self.closed() && tc.seq == seq => {
+                tc.t = Some(t);
+                (tc.bitrate, tc.started) = (bitrate, Some(now));
+                (tc.src_live, tc.out_ok) = (false, false);
+                Stats::bump(&self.stats.transcode_starts);
+                self.tc_arm_linger(&mut tc);
+                drop(tc);
+                self.tc_log(&format!(
+                    "{}video: transcoder started share={} bitrate={bitrate} src={}x{} out={}x{}",
+                    crate::slog::DEBUG,
+                    self.id,
+                    src.width,
+                    src.height,
+                    out.width,
+                    out.height
+                ));
+            }
+            r => {
+                let mut h = TcHandle {
+                    t: r.as_ref().ok().cloned(),
+                    slot: false,
+                };
+                if tc.t.is_none() && tc.slot {
+                    (h.slot, tc.slot) = (true, false);
+                }
+                if r.is_err() {
+                    Live::tc_deny_all(&mut tc, now);
+                }
+                drop(tc);
+                if let Err(e) = &r {
+                    self.tc_log(&format!(
+                        "{}video: transcoder did not start share={} err={e:?}",
+                        crate::slog::WARN,
+                        self.id
+                    ));
+                }
+                self.tc_close(h);
+            }
+        }
+    }
+
+    /// The transcoder to push a relayed frame of `layer` to (`None` when it
+    /// is not the source or no transcoder runs), and whether the transcoder
+    /// should restart at a new bitrate (Go `tcFeed`).
+    fn tc_feed(
+        &self,
+        layer: usize,
+        key: bool,
+        now: Instant,
+    ) -> (Option<Arc<dyn Transcoder>>, bool) {
+        if self.tc_index.is_none() || layer != self.tc_source() {
+            return (None, false);
+        }
+        let mut tc = self.tc.lock().unwrap();
+        let Some(t) = tc.t.clone() else {
+            return (None, false);
+        };
+        if key {
+            tc.src_live = true;
+        }
+        let feed = tc.src_live.then_some(t);
+        let mut restart = false;
+        if tc
+            .started
+            .is_some_and(|s| now.duration_since(s) >= self.conf().restart_every)
+        {
+            // Down as soon as it runs above what its slowest viewer can take
+            // (it started on an older, higher estimate: at its viewer's link
+            // it stalls them); otherwise only for a change of more than
+            // half, as a restart costs a keyframe.
+            let (want, cur) = (f64::from(self.tc_bitrate(&tc)), f64::from(tc.bitrate));
+            restart = 2.0 * (want - cur).abs() > cur || cur > TRANSCODE_OVER * want;
+        }
+        (feed, restart)
+    }
+
+    /// Restarts the transcoder at the current bitrate (keeping its slot)
+    /// and asks for a source keyframe (Go `tcRestart`), on a thread of its
+    /// own.
+    fn tc_restart(self: &Arc<Self>) {
+        let (old, bitrate) = {
+            let mut tc = self.tc.lock().unwrap();
+            if tc.t.is_none() || tc.starting || self.closed() {
+                return;
+            }
+            tc.starting = true;
+            (tc.t.take(), self.tc_bitrate(&tc))
+        };
+        self.blocking(move |me| {
+            if let Some(t) = old
+                && let Err(e) = t.close()
+            {
+                me.tc_log(&format!(
+                    "{}video: transcoder close share={} err={e:?}",
+                    crate::slog::DEBUG,
+                    me.id
+                ));
+            }
+            me.tc_start(bitrate);
+            me.ask(me.tc_source());
+        });
+    }
+
+    /// Validates one output frame of transcoder `seq` and relays it as the
+    /// transcoded layer (Go `tcEmit`).
+    fn tc_emit(self: &Arc<Self>, seq: u64, f: TcFrame) {
+        let Some(tci) = self.tc_index else { return };
+        let gop = {
+            let mut tc = self.tc.lock().unwrap();
+            if self.closed() || seq != tc.seq {
+                return;
+            }
+            if f.key {
+                let out = self.layers[tci];
+                tc.gop = Some(Gop::new(out.width, out.height, 1));
+                tc.out_gop = tc.out_gop.wrapping_add(1);
+                tc.out_ok = true;
+            }
+            if !tc.out_ok {
+                return;
+            }
+            let ok = tc
+                .gop
+                .as_mut()
+                .is_some_and(|g| g.check(&f.data, f.key, 0).is_ok());
+            if !ok {
+                tc.out_ok = false;
+                drop(tc);
+                Stats::bump(&self.stats.transcode_invalid);
+                self.tc_log(&format!(
+                    "{}video: invalid transcoder output share={} bytes={}",
+                    crate::slog::WARN,
+                    self.id,
+                    f.data.len()
+                ));
+                return;
+            }
+            tc.out_gop
+        };
+        Stats::bump(&self.stats.transcode_frames);
+        let Some(table) = self.table.upgrade() else {
+            return;
+        };
+        let snap = table.read().unwrap().clone();
+        let Some(e) = snap
+            .by_id
+            .get(&self.id)
+            .filter(|e| Arc::ptr_eq(&e.live, self))
+        else {
+            return;
+        };
+        let frame = Frame {
+            key: f.key,
+            temporal: 0,
+            ts: f.ts.to_be_bytes(),
+            data: f.data,
+        };
+        relay_frame(self, &e.fwd, tci, gop, &frame);
+    }
+}
+
 impl Relay {
     pub fn new() -> Relay {
         Relay::default()
+    }
+
+    /// A relay whose shares get a transcoded layer (Go `Options.Transcode`).
+    pub fn with_transcoding(t: Transcoding) -> Relay {
+        Relay {
+            tc: Some(Arc::new(t)),
+            ..Relay::default()
+        }
+    }
+
+    /// Whether shares get a transcoded layer (Go `Relay.Transcoding`): the
+    /// state owner lists one only then.
+    pub fn transcoding(&self) -> bool {
+        self.tc.is_some()
     }
 
     pub fn set_hooks(&self, h: Arc<dyn Hooks>) {
@@ -1506,11 +2331,45 @@ impl Relay {
     }
 
     /// Replaces the set of live shares. Forwarders and counters of a share
-    /// that stays are kept; the streams of one that went are stopped.
+    /// that stays are kept; the streams of one that went are stopped, and
+    /// so is its transcoder (on a thread of its own: `publish` never
+    /// blocks).
     pub fn publish(&self, input: Input) {
+        for (live, h) in self.publish_inner(input) {
+            live.tc_close_async(h);
+        }
+    }
+
+    /// Ends every share and, before it returns, every transcoder: none of
+    /// the ffmpeg children outlives the server (`Manager::shutdown`).
+    /// Transcoders still starting are closed by their own start, which this
+    /// waits for (a few seconds at most).
+    pub fn shutdown(&self) {
+        let closing = self.publish_inner(Input::default());
+        std::thread::scope(|s| {
+            for (live, h) in closing {
+                s.spawn(move || live.tc_close(h));
+            }
+        });
+        let start = Instant::now();
+        while self
+            .stats
+            .iter()
+            .any(|st| st.transcoders.load(Ordering::SeqCst) > 0)
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// `publish`, handing back the transcoders of the shares that ended,
+    /// to close.
+    fn publish_inner(&self, input: Input) -> Vec<(Arc<Live>, TcHandle)> {
         let old = self.snap();
         let mut lives = self.lives.lock().unwrap();
         let mut next = Snap::default();
+        // Viewers whose need of the transcoded layer changed.
+        let mut changed: Vec<(Arc<Live>, Fw)> = Vec::new();
         for s in input.shares {
             let (bits, max_frame) = match s.kind {
                 Kind::Screen => (input.screen_bitrate, input.screen_frame_bytes),
@@ -1529,10 +2388,33 @@ impl Relay {
                                 + 0.001,
                         );
                     }
+                    // The client layers, then the transcoded one; a
+                    // transcoded layer without a transcoder is left out
+                    // (Go `newShare`).
+                    let (mut layers, mut client_layers, mut tc_index) = (Vec::new(), 0, None);
+                    for l in &s.layers {
+                        if l.transcoded {
+                            if self.tc.is_some() && client_layers > 0 {
+                                tc_index = Some(layers.len());
+                                layers.push(LayerIn { temporal: 1, ..*l });
+                            }
+                            break;
+                        }
+                        if client_layers < MAX_LAYERS {
+                            layers.push(*l);
+                            client_layers += 1;
+                        }
+                    }
                     Arc::new(Live {
                         id: s.id,
                         kind: s.kind,
-                        layers: s.layers.iter().take(MAX_LAYERS).copied().collect(),
+                        layers,
+                        client_layers,
+                        tc_conf: tc_index.and(self.tc.clone()),
+                        tc_index,
+                        tc: Mutex::new(TcState::default()),
+                        table: Arc::downgrade(&self.snap),
+                        rt: tokio::runtime::Handle::try_current().ok(),
                         max_frame: max_frame as usize,
                         framerate: s.framerate,
                         video: Bucket::with_window(bits, window),
@@ -1544,7 +2426,7 @@ impl Relay {
                             lay: [LayerState {
                                 last_frame: Some(Instant::now()),
                                 ..LayerState::default()
-                            }; MAX_LAYERS],
+                            }; ALL_LAYERS],
                             ..LiveInner::default()
                         }),
                         last_ask: Mutex::new([None; MAX_LAYERS]),
@@ -1564,13 +2446,21 @@ impl Relay {
                 let kept = before.and_then(|e| e.fwd.iter().find(|f| f.viewer == v.session));
                 match kept {
                     Some(f) => {
-                        f.set_cap(&live, v.cap);
+                        if f.set_cap(&live, v.cap) {
+                            changed.push((live.clone(), f.fw()));
+                        }
                         fwd.push(f.clone());
                     }
                     None => {
                         if let Some(f) =
                             Forwarder::spawn(&live, v.session, out, s.sender, limit, v.cap)
                         {
+                            // A cap that only the transcoded layer meets:
+                            // its transcoder starts now, not at the first
+                            // relayed frame.
+                            if f.ladder.lock().unwrap().hold_tc() {
+                                changed.push((live.clone(), f.fw()));
+                            }
                             fwd.push(f);
                         }
                     }
@@ -1587,18 +2477,20 @@ impl Relay {
                 },
             );
         }
+        let mut ended = Vec::new();
         lives.retain(|id, live| {
             if next.by_id.contains_key(id) {
                 true
             } else {
                 let _ = live.stop.send(true);
+                ended.push(live.clone());
                 false
             }
         });
         drop(lives);
         // Viewers that stopped watching (unwatch, a move, a share that
         // ended): their streams end now, not when their queue drains.
-        let gone: Vec<Arc<Forwarder>> = old
+        let gone: Vec<(Arc<Live>, Arc<Forwarder>)> = old
             .by_id
             .iter()
             .flat_map(|(id, e)| {
@@ -1606,13 +2498,29 @@ impl Relay {
                 e.fwd
                     .iter()
                     .filter(move |f| !kept.is_some_and(|k| k.fwd.iter().any(|n| Arc::ptr_eq(n, f))))
-                    .cloned()
+                    .map(|f| (e.live.clone(), f.clone()))
             })
             .collect();
         *self.snap.write().unwrap() = Arc::new(next);
-        for f in gone {
-            f.stop();
+        for (live, f) in gone {
+            if f.stop() {
+                changed.push((live, f.fw()));
+            }
         }
+        // The transcoded layer's viewers (Go `share.apply` after `setCap`
+        // and `stop`): a start or a linger runs on its own.
+        for (live, fw) in changed {
+            live.tc_update(std::slice::from_ref(&fw));
+        }
+        // Shares that ended: their streams stop, and so does their
+        // transcoder (Go `share.close`).
+        ended
+            .into_iter()
+            .map(|live| {
+                let h = live.tc_take(&mut live.tc.lock().unwrap());
+                (live, h)
+            })
+            .collect()
     }
 
     /// Reads one video stream of `kind` (the kind byte consumed) from session
@@ -1734,61 +2642,8 @@ impl Relay {
     }
 
     /// Fans one validated frame of a layer's GOP out to the viewers.
-    fn relay(&self, live: &Live, fwd: &[Arc<Forwarder>], layer: usize, gop: u32, f: &Frame) {
-        let bytes = Arc::new(encode_frame(f));
-        let mut asks = 0u8;
-        {
-            let mut i = live.inner.lock().unwrap();
-            let now = Instant::now();
-            i.lay[layer].last_frame = Some(now);
-            let active = (0..live.layers.len().min(MAX_LAYERS))
-                .filter(|&l| {
-                    let ls = &i.lay[l];
-                    let finished = ls.open == 0
-                        && ls
-                            .fin_at
-                            .is_some_and(|t| now.duration_since(t) >= FIN_PAUSED);
-                    !finished
-                        && ls
-                            .last_frame
-                            .is_some_and(|t| now.duration_since(t) < PAUSED_AFTER)
-                })
-                .fold(0u8, |a, l| a | bit(l));
-            let ls = &mut i.lay[layer];
-            if f.key {
-                if ls.has_cur && gop < ls.cur {
-                    return; // an older GOP that started after a newer one
-                }
-                ls.cur = gop;
-                ls.has_cur = true;
-            } else if !ls.has_cur || gop != ls.cur {
-                return; // the rest of a superseded GOP
-            }
-            // Holding the lock keeps the frames of the share's streams in one
-            // order for every viewer.
-            let st = &live.stats;
-            for w in fwd {
-                let p = w.push(layer, gop, f.key, f.temporal, &bytes, active);
-                asks |= p.asks;
-                for (c, n) in [
-                    (&st.congested, p.congested),
-                    (&st.superseded, p.superseded),
-                    (&st.steps_down, p.stepped_down),
-                    (&st.steps_up, p.stepped_up),
-                    (&st.switches, p.switched),
-                ] {
-                    if n {
-                        Stats::bump(c);
-                    }
-                }
-            }
-        }
-        live.stats
-            .forwarded
-            .fetch_add(fwd.len() as u64, Ordering::Relaxed);
-        for l in (0..MAX_LAYERS).filter(|&l| asks & bit(l) != 0) {
-            live.ask(l);
-        }
+    fn relay(&self, live: &Arc<Live>, fwd: &[Arc<Forwarder>], layer: usize, gop: u32, f: &Frame) {
+        relay_frame(live, fwd, layer, gop, f);
     }
 
     /// Unregisters a GOP stream; when it is the layer's relayed GOP its
@@ -2048,6 +2903,7 @@ mod tests {
                         height: 180,
                         temporal,
                         bitrate,
+                        transcoded: false,
                     }],
                     viewers,
                 }]
@@ -2258,12 +3114,14 @@ mod tests {
                 height: 360,
                 temporal: 1,
                 bitrate: 1_200_000,
+                transcoded: false,
             },
             LayerIn {
                 width: 320,
                 height: 180,
                 temporal: 1,
                 bitrate: 300_000,
+                transcoded: false,
             },
         ];
         i
@@ -2761,5 +3619,400 @@ mod tests {
             (1_500_000.0..=2_500_000.0).contains(&est),
             "estimate {est} bit/s for a 2 Mbit/s link"
         );
+    }
+
+    // --- the transcoded layer (Go adapt_test.go) -------------------------------
+
+    const S320: [&[u8]; 8] = [
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-00.bin"),
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-01.bin"),
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-02.bin"),
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-03.bin"),
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-04.bin"),
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-05.bin"),
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-06.bin"),
+        include_bytes!("../../../server/internal/vp9/testdata/real/s320-07.bin"),
+    ];
+
+    /// Go `fakeTranscoder`: real 320x180 frames, s320-00 for each source
+    /// keyframe and deltas s320-01.. for every third source frame; garbage
+    /// when `bad`.
+    struct FakeTc {
+        emit: Emit,
+        bitrate: u32,
+        bad: bool,
+        /// Pushed, closed, deltas since the keyframe.
+        st: Mutex<(usize, bool, u32)>,
+    }
+
+    impl Transcoder for FakeTc {
+        fn push(&self, key: bool, _: u32, _: &[u8]) {
+            let out = {
+                let mut st = self.st.lock().unwrap();
+                if st.1 {
+                    return;
+                }
+                st.0 += 1;
+                if key {
+                    st.2 = 0;
+                    Some(TcFrame {
+                        key: true,
+                        ts: 0,
+                        data: S320[0].to_vec(),
+                    })
+                } else if st.0 % 3 == 0 {
+                    st.2 += 1;
+                    Some(TcFrame {
+                        key: false,
+                        ts: st.2 * 100_000,
+                        data: S320[1 + (st.2 as usize - 1) % 7].to_vec(),
+                    })
+                } else {
+                    None
+                }
+            };
+            if let Some(mut f) = out {
+                if self.bad {
+                    f.data = vec![0, 1, 2, 3];
+                }
+                (self.emit)(f);
+            }
+        }
+        fn close(&self) -> Result<(), String> {
+            self.st.lock().unwrap().1 = true;
+            Ok(())
+        }
+    }
+
+    /// Go `fakeFactory`: what it was asked for and what it made.
+    #[derive(Default)]
+    struct FakeFactory {
+        bad: bool,
+        made: Mutex<Vec<Arc<FakeTc>>>,
+        asked: Mutex<Vec<(VideoSize, VideoSize, u32)>>,
+    }
+
+    impl FakeFactory {
+        fn factory(self: &Arc<Self>) -> TranscoderFactory {
+            let ff = self.clone();
+            Arc::new(move |src, out, fps, bitrate, emit| {
+                let t = Arc::new(FakeTc {
+                    emit,
+                    bitrate,
+                    bad: ff.bad,
+                    st: Mutex::new((0, false, 0)),
+                });
+                ff.made.lock().unwrap().push(t.clone());
+                ff.asked.lock().unwrap().push((src, out, fps));
+                Ok(t as Arc<dyn Transcoder>)
+            })
+        }
+        fn made(&self) -> Vec<Arc<FakeTc>> {
+            self.made.lock().unwrap().clone()
+        }
+        fn running(&self) -> usize {
+            self.made()
+                .iter()
+                .filter(|t| !t.st.lock().unwrap().1)
+                .count()
+        }
+    }
+
+    /// A relay that transcodes with `ff`, at most `max` cameras at once;
+    /// its log lines.
+    fn tc_relay(
+        ff: &Arc<FakeFactory>,
+        max: usize,
+        tune: impl FnOnce(&mut Transcoding),
+    ) -> (Relay, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let mut t = Transcoding::new(
+            ff.factory(),
+            0,
+            max,
+            Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())),
+        );
+        tune(&mut t);
+        let r = Relay::with_transcoding(t);
+        r.set_hooks(Arc::new(Asks::default()));
+        (r, lines)
+    }
+
+    /// Go `tcLayers`: 640x360 at 1 Mbit/s, 320x180 at 600 kbit/s (L1T3),
+    /// and the transcoded 320x180 at 250 kbit/s (what the state lists).
+    fn tc_layers() -> Vec<LayerIn> {
+        let l = |width, height, temporal, bitrate, transcoded| LayerIn {
+            width,
+            height,
+            temporal,
+            bitrate,
+            transcoded,
+        };
+        vec![
+            l(640, 360, 3, 1_000_000, false),
+            l(320, 180, 3, 600_000, false),
+            l(320, 180, 1, 250_000, true),
+        ]
+    }
+
+    /// Camera shares `ids` (sender = id - 6) with the transcoded layer,
+    /// each watched by its viewer, capped at `max_bitrate`.
+    fn tc_input(shares: &[(u32, &Viewer)], max_bitrate: u32) -> Input {
+        let mut i = input(None, 1, 0, false);
+        for &(id, v) in shares {
+            i.shares.push(ShareIn {
+                id,
+                sender: id - 6,
+                kind: Kind::Camera,
+                framerate: 30,
+                has_audio: false,
+                layers: tc_layers(),
+                viewers: vec![ViewerIn {
+                    cap: Cap {
+                        max_short_side: 0,
+                        max_fps: 0,
+                        max_bitrate,
+                    },
+                    session: 2,
+                    audio: None,
+                    out: Some(v.out.clone()),
+                }],
+            });
+        }
+        i
+    }
+
+    /// The sharers of `ids` send GOPs of their smallest client layer (a
+    /// keyframe, then deltas) until `done`.
+    async fn pump(r: &Relay, ids: &[u32], what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        let mut gop = 0;
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for {what}"
+            );
+            gop += 1;
+            for i in 0..6 {
+                for id in ids {
+                    let s = r.snap();
+                    if let Some(e) = s.by_id.get(id) {
+                        r.relay(&e.live, &e.fwd, 1, gop, &frame(i == 0, 0, 300));
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn cam(r: &Relay) -> StatsSnapshot {
+        r.stats(Kind::Camera).snapshot()
+    }
+
+    /// Go `newShare`: the transcoded layer is listed only by a relay that
+    /// transcodes, after the client layers, at one temporal layer; it is
+    /// the server's, so a sharer's stream of it is invalid.
+    #[test]
+    fn the_transcoded_layer_needs_a_transcoding_relay() {
+        let v = viewer();
+        let r = Relay::new();
+        r.publish(tc_input(&[(7, &v)], 0));
+        let live = r.snap().by_id[&7].live.clone();
+        assert_eq!((live.layers.len(), live.client_layers), (2, 2));
+        assert_eq!(live.tc_index, None);
+
+        let ff = Arc::new(FakeFactory::default());
+        let (r, _) = tc_relay(&ff, 4, |_| {});
+        let mut i = tc_input(&[(7, &v)], 0);
+        i.shares[0].layers[2].temporal = 3;
+        r.publish(i);
+        let live = r.snap().by_id[&7].live.clone();
+        assert_eq!((live.layers.len(), live.client_layers), (3, 2));
+        assert_eq!(live.tc_index, Some(2));
+        assert_eq!(live.layers[2].temporal, 1);
+        assert!(matches!(live.open_gop(2, 1), Open::Invalid));
+        assert!(matches!(live.open_gop(1, 1), Open::Ok));
+        // The ladder: no keyframe wish for the transcoded layer; under the
+        // smallest client layer only while it was not refused lately.
+        let now = Instant::now();
+        let mut l = Ladder::new(&live, Cap::default(), now);
+        assert_eq!(l.target, 1, "the smallest client layer first");
+        assert_eq!((l.key_bit(1), l.key_bit(2)), (bit(1), 0));
+        assert!(l.below(1, now));
+        l.tc_retry = Some(now + Duration::from_secs(10));
+        assert!(!l.below(1, now));
+        assert!(l.below(1, now + Duration::from_secs(10)));
+        assert!(l.below(0, now));
+        assert!(!l.below(2, now));
+        // A cap that no client layer meets targets the transcoded one.
+        let capped = Cap {
+            max_short_side: 0,
+            max_fps: 0,
+            max_bitrate: 200_000,
+        };
+        let mut l = Ladder::new(&live, capped, now);
+        assert_eq!(l.target, 2);
+        assert!(l.hold_tc());
+        assert_eq!(l.tc_want(), 200_000.0);
+    }
+
+    /// Go TestTranscodedLayer, with a cap instead of a slow link: a viewer
+    /// that only the transcoded layer fits gets the transcoder's frames on
+    /// it; the transcoder starts from the smallest client layer at the
+    /// viewer's bitrate and stops `linger` after the viewer left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_capped_viewer_gets_the_transcoded_layer_until_it_leaves() {
+        let ff = Arc::new(FakeFactory::default());
+        let (r, lines) = tc_relay(&ff, 4, |t| t.linger = Duration::from_millis(300));
+        let v = viewer();
+        v.gate.open();
+        r.publish(tc_input(&[(7, &v)], 200_000));
+        until("the start", || ff.running() == 1).await;
+        pump(&r, &[7], "transcoded frames", || {
+            v.log.lock().unwrap().writes.len() >= 10
+        })
+        .await;
+        let asked = ff.asked.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            vec![(
+                VideoSize {
+                    width: 320,
+                    height: 180,
+                    temporal: 3
+                },
+                VideoSize {
+                    width: 320,
+                    height: 180,
+                    temporal: 1
+                },
+                TRANSCODE_FPS
+            )]
+        );
+        assert_eq!(ff.made()[0].bitrate, 200_000, "the viewer's cap");
+        let st = r.viewer_state(7, 2).unwrap();
+        assert_eq!((st.layer, st.target), (2, 2), "{st:?}");
+        {
+            let log = v.log.lock().unwrap();
+            assert!(
+                !log.layers.is_empty() && log.layers.iter().all(|&l| l == 2),
+                "{:?}",
+                log.layers
+            );
+        }
+        let s = cam(&r);
+        assert_eq!(
+            (s.transcode_starts, s.transcoders, s.transcode_invalid),
+            (1, 1, 0)
+        );
+        assert!(s.transcode_frames >= 10, "{s:?}");
+        assert!(
+            lines.lock().unwrap()[0].contains("video: transcoder started share=7 bitrate=200000"),
+            "{:?}",
+            lines.lock().unwrap()
+        );
+
+        // The viewer leaves: the transcoder lingers, then stops.
+        let mut i = tc_input(&[(7, &v)], 0);
+        i.shares[0].viewers.clear();
+        r.publish(i);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(ff.running(), 1, "stopped before the linger");
+        until("the stop", || ff.running() == 0 && cam(&r).transcoders == 0).await;
+        assert_eq!(ff.made().len(), 1);
+    }
+
+    /// Go `tcFeed`'s restart: a transcoder running above what its viewer
+    /// now takes restarts at the lower bitrate, keeping its slot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lower_cap_restarts_the_transcoder_at_its_bitrate() {
+        let ff = Arc::new(FakeFactory::default());
+        let (r, _) = tc_relay(&ff, 1, |t| t.restart_every = Duration::from_millis(50));
+        let v = viewer();
+        v.gate.open();
+        r.publish(tc_input(&[(7, &v)], 200_000));
+        until("the start", || ff.running() == 1).await;
+        r.publish(tc_input(&[(7, &v)], 150_000));
+        pump(&r, &[7], "the restart", || ff.made().len() == 2).await;
+        until("the old one closed", || ff.running() == 1).await;
+        let made = ff.made();
+        assert_eq!((made[0].bitrate, made[1].bitrate), (200_000, 150_000));
+        assert!(made[0].st.lock().unwrap().1, "the old transcoder closed");
+        let s = cam(&r);
+        assert_eq!((s.transcode_starts, s.transcoders), (2, 1));
+        // A cap below the floor runs it at TRANSCODE_MIN_BITRATE.
+        r.publish(tc_input(&[(7, &v)], 50_000));
+        pump(&r, &[7], "the second restart", || ff.made().len() == 3).await;
+        assert_eq!(ff.made()[2].bitrate, TRANSCODE_MIN_BITRATE);
+        tokio::task::block_in_place(|| r.shutdown());
+        assert_eq!((ff.running(), cam(&r).transcoders), (0, 0));
+    }
+
+    /// Go TestTranscodeCap: past the relay's cap a viewer that needs a
+    /// transcoder stays on the smallest client layer at the lowest temporal
+    /// layer; `shutdown` closes the one that runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn past_the_cap_a_viewer_stays_on_the_smallest_client_layer() {
+        let ff = Arc::new(FakeFactory::default());
+        let (r, _) = tc_relay(&ff, 1, |_| {});
+        let (a, b) = (viewer(), viewer());
+        a.gate.open();
+        b.gate.open();
+        r.publish(tc_input(&[(7, &a), (8, &b)], 200_000));
+        pump(&r, &[7, 8], "both viewers placed", || {
+            let (s7, s8) = (r.viewer_state(7, 2).unwrap(), r.viewer_state(8, 2).unwrap());
+            s7.layer >= 1 && s8.layer >= 1 && s7.layer != s8.layer
+        })
+        .await;
+        assert_eq!(
+            (ff.made().len(), ff.running(), cam(&r).transcoders),
+            (1, 1, 1)
+        );
+        let (s7, s8) = (r.viewer_state(7, 2).unwrap(), r.viewer_state(8, 2).unwrap());
+        let (on, off) = if s7.layer == 2 { (s7, s8) } else { (s8, s7) };
+        assert_eq!(
+            (on.layer, off.layer, off.target, off.max_temporal),
+            (2, 1, 1, 0),
+            "{s7:?} / {s8:?}"
+        );
+
+        tokio::task::block_in_place(|| r.shutdown());
+        assert_eq!((ff.running(), cam(&r).transcoders), (0, 0));
+    }
+
+    /// Go TestTranscodeInvalidOutput: output that fails validation is not
+    /// relayed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn invalid_transcoder_output_is_not_relayed() {
+        let ff = Arc::new(FakeFactory {
+            bad: true,
+            ..FakeFactory::default()
+        });
+        let (r, lines) = tc_relay(&ff, 4, |_| {});
+        let v = viewer();
+        v.gate.open();
+        r.publish(tc_input(&[(7, &v)], 200_000));
+        pump(&r, &[7], "invalid output", || {
+            cam(&r).transcode_invalid >= 3
+        })
+        .await;
+        let s = cam(&r);
+        assert_eq!(s.transcode_frames, 0, "{s:?}");
+        assert_eq!(v.log.lock().unwrap().opened, 0, "invalid output relayed");
+        assert!(
+            lines
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("video: invalid transcoder output share=7 bytes=4")),
+            "{:?}",
+            lines.lock().unwrap()
+        );
+        r.publish(Input::default());
+        until("the close", || {
+            ff.running() == 0 && cam(&r).transcoders == 0
+        })
+        .await;
     }
 }

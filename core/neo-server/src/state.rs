@@ -66,7 +66,8 @@ pub const MAX_NAME_LENGTH: usize = 64;
 pub const MAX_FRAME_SIZE: usize = 256 << 10;
 
 /// Whether this server relays screen shares and cameras (`video::Relay`).
-/// Only the transcoded layer is missing: `ServerConfig.*.transcode` is false.
+/// The transcoded layer is there when the relay has a transcoder
+/// (`video::Relay::transcoding`).
 pub const VIDEO_RELAYED: bool = true;
 
 /// The least time between two `KeyframeRequest`s of one share and layer (ns).
@@ -83,8 +84,10 @@ pub struct Live {
     pub framerate: u32,
     pub has_audio: bool,
     pub audio_channels: u32,
-    /// `ScreenShareInfo.layers`: the client's layers (no transcoded one).
+    /// `ScreenShareInfo.layers`: the client's layers, then the transcoded
+    /// one when the server transcodes; `client_layers` counts the former.
     pub layers: Vec<pb::ScreenShareLayer>,
+    pub client_layers: usize,
     /// `ScreenShareInfo.temporal_layers` (1..=3).
     pub temporal: u32,
     /// Who watches, with the cap each put on its subscription (always the
@@ -1450,7 +1453,7 @@ impl State {
                 max_frame_bytes: c.max_video_frame_bytes,
                 max_audio_bitrate: c.max_share_audio_bandwidth,
                 max_shares_per_channel: c.max_screen_shares_per_channel,
-                transcode: false,
+                transcode: c.screen_share && self.opts.video.transcoding(),
             }),
             camera: Some(pb::CameraConfig {
                 enabled: c.camera && VIDEO_RELAYED,
@@ -1460,7 +1463,7 @@ impl State {
                 max_bitrate: c.max_camera_bandwidth,
                 max_frame_bytes: c.max_camera_frame_bytes,
                 max_cameras_per_channel: c.max_cameras_per_channel,
-                transcode: false,
+                transcode: self.camera_transcode(),
             }),
             ..Default::default()
         }

@@ -5,8 +5,10 @@
 //! coalesced `KeyframeRequest`s, and the `video::Input` published to the
 //! relay after each change.
 //!
-//! Not ported: the transcoded layer, so a share's `layers` are the client's,
-//! and the viewer caps of `CameraWatch`, which are accepted and not applied.
+//! When the relay transcodes (`video::Relay::transcoding`), a share's
+//! `layers` end with the transcoded layer (docs/protocol.md section 9,
+//! "Transcoded layer"), and so do a camera's when its smallest layer is
+//! larger than the cameras' transcoded size and `-camera-transcode` is on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -15,6 +17,58 @@ use super::*;
 use crate::video::{self, Kind};
 
 const MAX_LAYERS: usize = video::MAX_LAYERS;
+
+/// The screen shares' transcoded layer: the smallest client layer fitted
+/// into 640x360, at a nominal 250 kbit/s (the relay picks the running one;
+/// Go `transcodeMaxW` ...).
+const TRANSCODE_MAX_W: u32 = 640;
+const TRANSCODE_MAX_H: u32 = 360;
+const TRANSCODE_BITRATE: u32 = 250_000;
+/// The cameras': fitted into 320x180 (180x320 upright), only when smaller
+/// than the layer itself, at a nominal 150 kbit/s.
+const CAMERA_TRANSCODE_LONG: u32 = 320;
+const CAMERA_TRANSCODE_SHORT: u32 = 180;
+const CAMERA_TRANSCODE_BITRATE: u32 = 150_000;
+
+/// A transcoded layer of `src` fitted into `max_w` x `max_h` keeping its
+/// aspect ratio (its own size when smaller), even dimensions, at least 16
+/// (Go `fitLayer`).
+fn fit_layer(
+    src: &pb::ScreenShareLayer,
+    max_w: u32,
+    max_h: u32,
+    bitrate: u32,
+) -> pb::ScreenShareLayer {
+    let (mut w, mut h) = (src.width, src.height);
+    if w > max_w || h > max_h {
+        let scale = (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h));
+        (w, h) = ((f64::from(w) * scale) as u32, (f64::from(h) * scale) as u32);
+    }
+    let even = |v: u32| (v & !1).max(16);
+    pb::ScreenShareLayer {
+        width: even(w),
+        height: even(h),
+        bitrate,
+        transcoded: true,
+    }
+}
+
+/// The screen shares' transcoded layer of a smallest client layer `src`
+/// (Go `transcodedLayer`).
+fn transcoded_layer(src: &pb::ScreenShareLayer) -> pb::ScreenShareLayer {
+    fit_layer(src, TRANSCODE_MAX_W, TRANSCODE_MAX_H, TRANSCODE_BITRATE)
+}
+
+/// The cameras' transcoded layer of a smallest client layer `src`, or
+/// `None` when it would not be smaller (Go `cameraTranscodedLayer`).
+fn camera_transcoded_layer(src: &pb::ScreenShareLayer) -> Option<pb::ScreenShareLayer> {
+    let (mut max_w, mut max_h) = (CAMERA_TRANSCODE_LONG, CAMERA_TRANSCODE_SHORT);
+    if src.height > src.width {
+        (max_w, max_h) = (max_h, max_w);
+    }
+    let l = fit_layer(src, max_w, max_h, CAMERA_TRANSCODE_BITRATE);
+    (l.width < src.width && l.height < src.height).then_some(l)
+}
 
 /// The layers and temporal layers of a start request whose coded size is
 /// `w` x `h` (docs/protocol.md: empty or 1..2 layers, the first the coded
@@ -86,6 +140,7 @@ fn new_live(
         framerate,
         has_audio,
         audio_channels,
+        client_layers: layers.len(),
         layers,
         temporal: temporal.max(1),
         viewers: BTreeMap::new(),
@@ -123,6 +178,12 @@ fn client_layers(
 }
 
 impl State {
+    /// Whether cameras get a transcoded layer: the relay transcodes and
+    /// `-camera-transcode` is on (Go `cameraTranscode`).
+    pub(in crate::state) fn camera_transcode(&self) -> bool {
+        self.cfg.camera && self.opts.video.transcoding() && self.cfg.camera_transcode
+    }
+
     fn share_gate(&self, session: u32) -> Res {
         if !self.cfg.screen_share {
             return Err(status(
@@ -264,6 +325,10 @@ impl State {
             layers,
             m.temporal_layers,
         );
+        if self.opts.video.transcoding() {
+            let tl = transcoded_layer(&live.layers[live.client_layers - 1]);
+            live.layers.push(tl);
+        }
         live.started = self.now();
         let c = self.clients.get_mut(&session).unwrap();
         if let Some(old) = c.share.take() {
@@ -391,7 +456,7 @@ impl State {
             self.video_dirty = true;
         }
         // A viewer's first stream is of the smallest client layer.
-        let last = s.layers.len() - 1;
+        let last = s.client_layers - 1;
         self.request_keyframe(m.session, Kind::Screen, last);
         Ok(())
     }
@@ -488,6 +553,11 @@ impl State {
             layers,
             m.temporal_layers,
         );
+        if self.camera_transcode()
+            && let Some(tl) = camera_transcoded_layer(&live.layers[live.client_layers - 1])
+        {
+            live.layers.push(tl);
+        }
         live.started = self.now();
         let c = self.clients.get_mut(&session).unwrap();
         if let Some(old) = c.camera.take() {
@@ -594,7 +664,7 @@ impl State {
                 None => {
                     s.keyframe_asks += 1;
                     self.video_dirty = true;
-                    let last = s.layers.len() - 1;
+                    let last = s.client_layers - 1;
                     self.request_keyframe(sub.session, Kind::Camera, last);
                 }
                 // A new cap for a viewer already subscribed applies at once.
@@ -696,7 +766,7 @@ impl State {
             Kind::Camera => c.camera.as_mut(),
         };
         let Some(s) = live else { return };
-        if layer >= s.layers.len() || layer >= MAX_LAYERS || s.pending[layer] {
+        if layer >= s.client_layers || layer >= MAX_LAYERS || s.pending[layer] {
             return;
         }
         let deferred = s.last_keyframe[layer]
@@ -737,7 +807,7 @@ impl State {
                 (Kind::Camera, c.camera.as_mut()),
             ] {
                 let Some(s) = live else { continue };
-                for l in 0..s.layers.len().min(MAX_LAYERS) {
+                for l in 0..s.client_layers.min(MAX_LAYERS) {
                     if !s.pending[l] {
                         continue;
                     }
@@ -857,11 +927,13 @@ impl State {
                 layers: s
                     .layers
                     .iter()
-                    .map(|l| video::LayerIn {
+                    .enumerate()
+                    .map(|(i, l)| video::LayerIn {
                         width: l.width,
                         height: l.height,
-                        temporal: s.temporal,
+                        temporal: if l.transcoded { 1 } else { s.temporal },
                         bitrate: l.bitrate,
+                        transcoded: l.transcoded && i == s.client_layers,
                     })
                     .collect(),
                 viewers,

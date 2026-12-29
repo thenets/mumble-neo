@@ -27,6 +27,7 @@ use neo_server::server;
 use neo_server::session::{self, Manager};
 use neo_server::state;
 use neo_server::store::{self, Ban, RegisteredUser, Store, UserKey};
+use neo_server::video;
 use neo_server::web::{Handler as WebHandler, Options as WebOptions};
 use neo_transport::{
     CONTROL_STREAM, DialMode, DialOptions, Error, ReceiveStream, SendStream, Session, dial,
@@ -3792,6 +3793,387 @@ fn camera_caps_unwatch_stop_and_moves_follow_go_over_webtransport() {
         ..Default::default()
     });
     rt().block_on(camera_caps_and_unwatch(&f));
+}
+
+/// A usable ffmpeg, or None (the test skips).
+fn ffmpeg() -> Option<String> {
+    use neo_server::transcode;
+    let p = transcode::look_path("ffmpeg", std::env::var("PATH").ok().as_deref())
+        .or_else(|_| transcode::look_path("/opt/homebrew/bin/ffmpeg", None))
+        .ok()?;
+    let p = p.to_string_lossy().into_owned();
+    transcode::available(&p).ok().map(|_| p)
+}
+
+/// 2 s of a 640x360 camera at 30 fps, a keyframe every second, encoded by
+/// `ff` as a client would: (keyframe, data) per frame.
+fn camera_clip(ff: &str) -> Vec<(bool, Vec<u8>)> {
+    use neo_server::transcode::ivf;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cam.ivf");
+    let out = std::process::Command::new(ff)
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30",
+            "-t",
+            "2",
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-lag-in-frames",
+            "0",
+            "-g",
+            "30",
+            "-keyint_min",
+            "30",
+            "-b:v",
+            "600k",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "ivf",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let b = std::fs::read(&file).unwrap();
+    let mut r = ivf::Reader::new(b.as_slice(), 8 << 20);
+    r.read_header().unwrap();
+    let mut frames = Vec::new();
+    while let Ok((data, _)) = r.next_frame() {
+        let key = neo_server::vp9::parse_frame(&data, 640, 360).expect("a valid frame");
+        frames.push((key, data));
+    }
+    assert!(frames.len() >= 50 && frames[0].0, "{} frames", frames.len());
+    frames
+}
+
+/// A server that transcodes with `ff`; the pids of the ffmpeg children
+/// it started.
+fn ffmpeg_fixture(ff: String) -> (Fixture, Arc<std::sync::Mutex<Vec<u32>>>) {
+    let pids = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+    let p = pids.clone();
+    let fp = neo_e2ee::fingerprint(&fixed_identity(ADMIN_SEED).public_spki());
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(move |c| c.admin_fingerprints = vec![fp])),
+        options: Some(Box::new(move |so| {
+            let factory: video::TranscoderFactory =
+                Arc::new(move |src, out, fps, bitrate, emit| {
+                    let t = neo_server::transcode::Process::new(
+                        &ff,
+                        src,
+                        out,
+                        fps,
+                        bitrate,
+                        emit,
+                        neo_server::transcode::Options::default(),
+                    )?;
+                    p.lock().unwrap().push(t.pid());
+                    Ok(Arc::new(t) as Arc<dyn video::Transcoder>)
+                });
+            so.transcode = Some(video::Transcoding::new(
+                factory,
+                0,
+                0,
+                Arc::new(|_: &str| {}),
+            ));
+        })),
+        ..Default::default()
+    });
+    (f, pids)
+}
+
+/// A server whose relay transcodes with a factory that is never called
+/// (no viewer asks for the layer), with `-camera-transcode` set to
+/// `camera_transcode`.
+fn transcoding_fixture(camera_transcode: bool) -> Fixture {
+    Fixture::with(Setup {
+        config: Some(Box::new(move |c| c.camera_transcode = camera_transcode)),
+        options: Some(Box::new(|so| {
+            let factory: video::TranscoderFactory =
+                Arc::new(|_, _, _, _, _| Err("no transcoder in this test".into()));
+            so.transcode = Some(video::Transcoding::new(
+                factory,
+                0,
+                0,
+                Arc::new(|_: &str| {}),
+            ));
+        })),
+        ..Default::default()
+    })
+}
+
+/// `a` starts a camera of `w` x `h`; the layers `b` hears it list.
+async fn camera_layers(
+    a: &mut Client,
+    sa: u32,
+    b: &mut Client,
+    w: u32,
+    h: u32,
+) -> Vec<pb::ScreenShareLayer> {
+    a.say(
+        1,
+        Req::CameraStart(pb::CameraStart {
+            codec: "vp09.00.10.08".into(),
+            coded_width: w,
+            coded_height: h,
+            framerate: 30,
+            ..Default::default()
+        }),
+    )
+    .await;
+    let cam = wait_for(a, |m| match m {
+        Rsp::CameraStarted(s) => Some(s.share_id),
+        _ => None,
+    })
+    .await;
+    wait_for(b, |m| match m {
+        Rsp::UserState(u) if u.session == sa => u
+            .camera
+            .as_ref()
+            .filter(|c| c.share_id == cam)
+            .map(|c| c.layers.clone()),
+        _ => None,
+    })
+    .await
+}
+
+/// Go `TestCameraTranscodedLayer`, upright: a 720x1280 camera gets a
+/// 180x320 transcoded layer, and `ServerConfig` advertises it.
+#[test]
+fn an_upright_camera_gets_a_180x320_transcoded_layer() {
+    let f = transcoding_fixture(true);
+    rt().block_on(async {
+        let mut a = Client::open(&f).await;
+        let snap = a.join("a").await;
+        assert!(
+            server_config(&snap)
+                .camera
+                .as_ref()
+                .is_some_and(|c| c.transcode),
+            "ServerConfig.camera.transcode off"
+        );
+        let sa = sync(&snap).0.session;
+        let (mut b, _) = join_as(&f, "b").await;
+        let layers = camera_layers(&mut a, sa, &mut b, 720, 1280).await;
+        assert_eq!(layers.len(), 2, "{layers:?}");
+        assert_eq!(
+            (layers[1].width, layers[1].height, layers[1].transcoded),
+            (180, 320, true)
+        );
+    });
+}
+
+/// Go `TestCameraTranscodedLayer`, `-camera-transcode` off: a transcoding
+/// relay lists no transcoded layer for a camera, and `ServerConfig` does
+/// not advertise one.
+#[test]
+fn camera_transcode_off_lists_no_transcoded_layer() {
+    let f = transcoding_fixture(false);
+    rt().block_on(async {
+        let mut a = Client::open(&f).await;
+        let snap = a.join("a").await;
+        assert!(
+            !server_config(&snap)
+                .camera
+                .as_ref()
+                .is_some_and(|c| c.transcode),
+            "ServerConfig.camera.transcode on"
+        );
+        let sa = sync(&snap).0.session;
+        let (mut b, _) = join_as(&f, "b").await;
+        let layers = camera_layers(&mut a, sa, &mut b, 640, 360).await;
+        assert_eq!(layers.len(), 1, "{layers:?}");
+        assert!(!layers[0].transcoded);
+    });
+}
+
+/// Go's transcoded camera layer end to end, with a real ffmpeg (skipped
+/// without one): a viewer whose cap only the transcoded layer meets gets
+/// ffmpeg's 320x180 frames on it, and the ffmpeg child is gone soon after
+/// the camera stops.
+#[test]
+fn a_capped_viewer_gets_a_cameras_transcoded_layer_from_ffmpeg() {
+    let Some(ff) = ffmpeg() else {
+        eprintln!("skipped: no usable ffmpeg");
+        return;
+    };
+    let clip = camera_clip(&ff);
+    let (f, pids) = ffmpeg_fixture(ff);
+    rt().block_on(async {
+        use tokio::io::AsyncWriteExt;
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, _) = join_as(&f, "b").await;
+        a.say(
+            1,
+            Req::CameraStart(pb::CameraStart {
+                codec: "vp09.00.10.08".into(),
+                coded_width: 640,
+                coded_height: 360,
+                framerate: 30,
+                ..Default::default()
+            }),
+        )
+        .await;
+        let cam = wait_for(&mut a, |m| match m {
+            Rsp::CameraStarted(s) => Some(s.share_id),
+            _ => None,
+        })
+        .await;
+        // The camera lists the server's 320x180 layer after its own.
+        let layers = wait_for(&mut b, |m| match m {
+            Rsp::UserState(u) if u.session == sa => u
+                .camera
+                .as_ref()
+                .filter(|c| c.share_id == cam)
+                .map(|c| c.layers.clone()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(layers.len(), 2, "{layers:?}");
+        assert_eq!(
+            (layers[1].width, layers[1].height, layers[1].transcoded),
+            (320, 180, true)
+        );
+
+        // 100 kbit/s: only the transcoded layer fits; its ffmpeg starts.
+        b.ok(watch_cam(sa, true, 0, 100_000)).await;
+        let t0 = std::time::Instant::now();
+        while f.mgr.video_stats(video::Kind::Camera).transcode_starts == 0 {
+            assert!(t0.elapsed() < STEP, "no transcoder started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(pids.lock().unwrap().len(), 1);
+        assert_eq!(f.mgr.video_stats(video::Kind::Camera).transcoders, 1);
+
+        // The camera sends its GOPs at their pace; the viewer reads the
+        // transcoded layer's first stream.
+        let send = async {
+            for (g, gop) in clip.chunks(30).enumerate() {
+                let mut up = a
+                    .session
+                    .open_uni(neo_wire::StreamKind::CameraUp as u8)
+                    .await
+                    .unwrap();
+                up.write_all(&video_up_header(cam, 0, g as u32 + 1))
+                    .await
+                    .unwrap();
+                for (i, (key, data)) in gop.iter().enumerate() {
+                    up.write_all(&video_frame(data, *key, i as u32 * 33_333))
+                        .await
+                        .unwrap();
+                    up.flush().await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(33)).await;
+                }
+                fin(up).await;
+            }
+        };
+        let recv = async {
+            let (kind, down) = within(b.session.accept_uni()).await.unwrap();
+            assert_eq!(kind, neo_wire::StreamKind::CameraDown as u8);
+            read_down(down, 5).await
+        };
+        let ((), ((sender, share, layer, _), frames)) = tokio::join!(send, recv);
+        assert_eq!((sender, share, layer), (sa, cam, 1));
+        for (i, (key, data)) in frames.iter().enumerate() {
+            assert_eq!(*key, i == 0, "frame {i}");
+            assert_eq!(
+                neo_server::vp9::parse_frame(data, 320, 180),
+                Some(i == 0),
+                "frame {i} is not a 320x180 VP9 frame"
+            );
+        }
+        let st = f.mgr.video_stats(video::Kind::Camera);
+        assert!(
+            st.transcode_frames >= 5 && st.transcode_invalid == 0,
+            "{st:?}"
+        );
+
+        // The camera stops: so does its ffmpeg, child and process group.
+        a.ok(Req::CameraStop(pb::CameraStop {})).await;
+        let pid = pids.lock().unwrap()[0];
+        let t0 = std::time::Instant::now();
+        while !neo_server::transcode::process_gone(pid)
+            || f.mgr.video_stats(video::Kind::Camera).transcoders != 0
+        {
+            assert!(
+                t0.elapsed() < Duration::from_secs(3),
+                "ffmpeg {pid} outlived its camera"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+}
+
+/// `Manager::shutdown` stops every transcoder before it returns: no ffmpeg
+/// child outlives the server (skipped without ffmpeg).
+#[test]
+fn shutdown_ends_every_ffmpeg_child() {
+    let Some(ff) = ffmpeg() else {
+        eprintln!("skipped: no usable ffmpeg");
+        return;
+    };
+    let (f, pids) = ffmpeg_fixture(ff);
+    let rt = rt();
+    // The clients stay connected until after the shutdown.
+    let _clients = rt.block_on(async {
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, _) = join_as(&f, "b").await;
+        a.say(
+            1,
+            Req::CameraStart(pb::CameraStart {
+                codec: "vp09.00.10.08".into(),
+                coded_width: 640,
+                coded_height: 360,
+                framerate: 30,
+                ..Default::default()
+            }),
+        )
+        .await;
+        wait_for(&mut a, |m| match m {
+            Rsp::CameraStarted(_) => Some(()),
+            _ => None,
+        })
+        .await;
+        b.ok(watch_cam(sa, true, 0, 100_000)).await;
+        let t0 = std::time::Instant::now();
+        while f.mgr.video_stats(video::Kind::Camera).transcode_starts == 0 {
+            assert!(t0.elapsed() < STEP, "no transcoder started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (a, b)
+    });
+    let pids = pids.lock().unwrap().clone();
+    assert_eq!(pids.len(), 1);
+    assert!(!neo_server::transcode::process_gone(pids[0]), "ffmpeg runs");
+    let t0 = std::time::Instant::now();
+    f.mgr.shutdown();
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "shutdown took {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(f.mgr.video_stats(video::Kind::Camera).transcoders, 0);
+    for pid in pids {
+        assert!(
+            neo_server::transcode::process_gone(pid),
+            "ffmpeg {pid} outlived the shutdown"
+        );
+    }
 }
 
 const FRAME_1080: &[u8] = include_bytes!("../../../server/internal/vp9/testdata/real/s1080-00.bin");

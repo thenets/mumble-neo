@@ -79,6 +79,13 @@ impl Gop {
     }
 }
 
+/// Validates one frame (a superframe too) against the size `w` x `h` (Go
+/// `vp9.ParseFrame`): `Some(true)` for a keyframe, `Some(false)` for an
+/// inter frame, `None` when it does not parse.
+pub fn parse_frame(data: &[u8], w: u32, h: u32) -> Option<bool> {
+    parse(data, w, h)
+}
+
 fn marker(byte: u8) -> bool {
     byte & 0xe0 == 0xc0
 }

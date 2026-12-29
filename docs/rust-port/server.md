@@ -90,13 +90,35 @@ server stays the reference.
   parsed and validated like Go's, and `-ffmpeg` is looked up and probed like
   Go's `transcode.Available` (an encoder `libvpx-vp9` and a `vp9` decoder):
   `auto` without a usable ffmpeg logs Go's line, `on` without one stops the
-  start (`mumble-neo: start backend: -video-transcode on: ...`). The
-  transcoded layer itself (Go's `video/transcode.go` and its forwarder
-  wiring) is **not ported**: with a usable ffmpeg the server warns that
-  shares get no transcoded layer and advertises none. Tests:
+  start (`mumble-neo: start backend: -video-transcode on: ...`); with one
+  it logs Go's `screen share transcoding on ffmpeg=... max=...`, and the
+  relay gets the transcoded layer (see "Screen shares and cameras"). Tests:
   `transcode::tests` (`look_path_like_go`, `available_like_go`,
   `resolve_like_go`, and `a_real_ffmpeg_is_probed_like_go`, which skips
   without ffmpeg).
+- **The transcoder** (`transcode/process.rs`, `transcode/ivf.rs`; Go
+  `transcode.go`, `ivf.go`, `sysproc_*.go`) is Go's: one ffmpeg child fed
+  IVF on stdin and read as IVF on stdout, with Go's command line (`args`,
+  checked against Go's `TestArgs`), a never-blocking push with a queue of
+  16 that drops up to the next source keyframe when ffmpeg is behind, the
+  pts carried across GOPs by wall time, every output frame checked with
+  the VP9 parser before it is emitted, the child in its own process group
+  (and on Linux killed with the server, `PR_SET_PDEATHSIG`), and a close
+  that ends stdin, waits 200 ms, SIGKILLs the group, reaps the child and
+  joins its threads (an error only if ffmpeg had ended before). Its
+  goroutines are threads. Differences: on Linux the children are spawned
+  from one long-lived thread, since the parent-death signal follows the
+  thread that forked rather than the process; `-ffmpeg` is resolved once
+  and the child gets an empty environment, as in Go. Tests:
+  `transcode::process_tests` ports `transcode_test.go` on a 3 s 640x360
+  clip (Go: 8 s of 720p) transcoded to 320x180 at 10 fps: the output's
+  count, pace, validity, keyframes and timestamps; a stopped ffmpeg
+  (SIGSTOP) never blocks a push and output resumes after SIGCONT; closing
+  a stopped one; garbage input; a crash; drops before the first keyframe;
+  the first output's latency; `args`, a refused configuration and the IVF
+  round trip. Each real-ffmpeg test checks that the child and its process
+  group are gone after `close` and that every thread ended, runs one at a
+  time, and skips when there is no usable ffmpeg.
 - **`-uplink-bandwidth`** is read and reported as `ServerStatus.network
   .uplink_bits` (`session.rs`
   `the_status_reports_the_uplink_bandwidth_flag`), next to the traffic the
@@ -452,9 +474,9 @@ of `config` the join needs. Both transports feed one `session::Manager`.
     Linux (`/proc`, which the port reads the same way).
   - The overview's users and sessions by transport are counted from the
     state when the status is asked for, not from the last sample.
-  - Transcoder counts and limits stay 0 with the transcoded layer not
-    ported; the "transcoding is off" problem gives the reason the flags
-    resolved to.
+  - Transcoder counts, limits and the `transcode_*` relay counters come
+    from the relay as in Go; the "transcoding is off" problem gives the
+    reason the flags resolved to.
   - The store check runs every 10 samples on its own thread, with a 5 s
     limit (Go: a context deadline, whose message it keeps).
 
@@ -752,8 +774,38 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   status window's `estimate_bits`; on a link that never fills the window
   (loopback) it stays 0, as in Go. The round trip is the transport's
   smoothed one (Go: its minimum). Still simpler than Go: no queue-delay
-  steps, no temporal steps, break-before-make switches up, no transcoded
-  layer.
+  steps, no temporal steps, break-before-make switches up.
+- **The transcoded layer** (`video.rs`, Go `video/transcode.go`). With
+  `-video-transcode` on and a usable ffmpeg the state lists, after a
+  share's client layers, Go's transcoded layer (screen shares: the
+  smallest layer fitted into 640x360, nominally 250 kbit/s; cameras with
+  `-camera-transcode`: fitted into 320x180, or 180x320 upright, at
+  150 kbit/s, only when smaller), at one temporal layer, and
+  `ServerConfig` advertises `transcode`. In the relay it is the rung under
+  the smallest client layer: a viewer steps down to it on congestion, or a
+  cap only it meets puts the viewer there; its transcoder (fed the smallest
+  client layer from the next keyframe, at 10 fps) starts with its first
+  viewer, at 0.7 of the slowest viewer's estimate (at most its cap's
+  bitrate), else the nominal rate, clamped to 100..400 kbit/s; it restarts
+  at most every 10 s when that moved by more than half or it runs 1.25
+  times above it, and stops 30 s after its last viewer left or at once
+  when the share ends. Its output is checked (`vp9::Gop` at the layer's
+  size) before it is relayed, a GOP per keyframe; nobody asks the sharer
+  for keyframes of it, and a sharer's stream of it is invalid.
+  `-video-transcode-max` and `-camera-transcode-max` cap the transcoders
+  running at once per kind; a viewer refused one stays on the smallest
+  client layer at its lowest temporal layer and does not step down to the
+  transcoded one for 10 s. The counters (`transcode_starts`,
+  `transcode_frames`, `transcode_invalid`, transcoders running) and the
+  limits reach the status monitor as in Go. Differences: ffmpeg starts and
+  stops run on the runtime's blocking threads, not inside the relay's
+  calls as in Go (so `publish`, which runs under the state lock, never
+  waits for ffmpeg), and the source keyframe is asked for once the start
+  returns; the denied viewer's lowest temporal layer lasts until its next
+  layer step (there are no temporal steps); and since closes are not
+  synchronous, `Manager::shutdown` (`Relay::shutdown`) closes every
+  transcoder and waits for them before it returns, so no ffmpeg child
+  outlives the server.
 - **Limits.** `-max-video-bandwidth`, `-max-video-frame-bytes`,
   `-max-video-width`, `-max-video-height`, `-max-video-fps`,
   `-max-screen-shares-per-channel`, `-max-share-audio-bandwidth` and the
@@ -761,18 +813,29 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   `MUMBLE_NEO_*` variables) are read and checked with Go's messages,
   advertised in `ServerConfig`, and enforced on live streams (0x14 over the
   bandwidth, 0x10 for a frame over the size, share audio dropped over its
-  rate). The transcoding flags are read, checked and probed like Go's;
-  the transcoded layer is not ported (see "Flags and environment").
+  rate). The transcoding flags are read, checked and probed like Go's
+  (see "Flags and environment").
 
 Tests: `voice::tests`, `video::tests` (a viewer connection that blocks; the
 layer ladder, switches, overflow, superseding keyframes, paused layers and
 two viewers of one share with the relay counters per kind; the estimator
 over a full window, an up step held back by a fresh estimate, and a viewer
-behind a paced 2 Mbit/s link estimated at about its rate), and
-in `tests/session.rs` the token and plugin context reroutes, the camera caps,
-unwatch, stop and move over both transports, and a server started with
-tight limits over both transports; `tests/relay_bin.rs` starts the binary
-with every limit flag.
+behind a paced 2 Mbit/s link estimated at about its rate; with Go's fake
+transcoder emitting real 320x180 frames: the layer listed only by a
+transcoding relay, a capped viewer fed the transcoded layer and the
+transcoder lingering then stopping after it left (Go
+`TestTranscodedLayer`), a restart at a lower cap, the relay's cap
+(`TestTranscodeCap`) and invalid output (`TestTranscodeInvalidOutput`)),
+and in `tests/session.rs` the token and plugin context reroutes, the camera
+caps, unwatch, stop and move over both transports, a server started with
+tight limits over both transports, on a transcoding relay with no ffmpeg
+an upright 720x1280 camera listing a 180x320 transcoded layer and, with
+`-camera-transcode` off, a camera listing none and `ServerConfig` not
+advertising it (Go `TestCameraTranscodedLayer`), and, with a real ffmpeg (skipped
+without one), a 100 kbit/s camera viewer receiving ffmpeg's 320x180 frames
+on the transcoded layer with the child gone after the camera stops, and
+`Manager::shutdown` ending every ffmpeg child; `tests/relay_bin.rs` starts
+the binary with every limit flag.
 
 ## The classic Mumble gateway (`classic/`, `main.rs`)
 

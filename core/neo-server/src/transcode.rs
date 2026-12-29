@@ -6,16 +6,26 @@
 //! With `auto` a missing or unfit ffmpeg only turns transcoding off (an
 //! INFO line); with `on` it stops the start with Go's message.
 //!
-//! The transcoded layer itself (Go's ffmpeg child process fed the smallest
-//! layer as IVF, and the forwarder's extra rung) is not ported: with a
-//! usable ffmpeg the server says so at WARN level and shares keep their
-//! client layers only (`ServerConfig.screen_share.transcode` stays false).
+//! The transcoder itself (Go: `transcode.Process`) is [`Process`]: one
+//! ffmpeg child fed the share's smallest layer as IVF on stdin, read as IVF
+//! on stdout ([`ivf`]), its output validated before the relay
+//! (`video.rs`, "the transcoded layer") relays it as the extra rung.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::relay::go_quote;
+
+pub mod ivf;
+mod process;
+#[cfg(all(test, unix))]
+mod process_tests;
+
+pub use process::{
+    DEFAULT_GRACE, DEFAULT_KEYFRAME_INTERVAL, DEFAULT_QUEUE, DEFAULT_THREADS, ERR_CONFIG, Options,
+    Process, PtsHook, Stats, args, factory, process_gone,
+};
 
 /// Go's `exec.LookPath`: a name with a slash is checked as a path, any other
 /// is searched for in `$PATH` (`path_env`). The error is Go's `*exec.Error`.
@@ -58,9 +68,11 @@ fn find_executable(p: &Path) -> Result<(), String> {
 pub const ERR_NO_FFMPEG: &str = "transcode: ffmpeg not found";
 pub const ERR_NO_VP9: &str = "transcode: ffmpeg lacks the libvpx-vp9 encoder or a VP9 decoder";
 
-fn probe_cache() -> &'static Mutex<HashMap<String, Result<String, String>>> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, Result<String, String>>>> =
-        std::sync::OnceLock::new();
+/// A probe's answer: the resolved path and the decoder to use.
+type Probe = Result<(PathBuf, String), String>;
+
+fn probe_cache() -> &'static Mutex<HashMap<String, Probe>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, Probe>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -68,6 +80,11 @@ fn probe_cache() -> &'static Mutex<HashMap<String, Result<String, String>>> {
 /// or a path) resolves and lists the libvpx-vp9 encoder and a VP9 decoder;
 /// Ok with the decoder it would use. Probed once per name.
 pub fn available(ffmpeg: &str) -> Result<String, String> {
+    probe(ffmpeg).map(|(_, dec)| dec)
+}
+
+/// [`available`] with the resolved path (Go `getProbe`).
+fn probe(ffmpeg: &str) -> Probe {
     if let Some(r) = probe_cache().lock().unwrap().get(ffmpeg) {
         return r.clone();
     }
@@ -79,7 +96,7 @@ pub fn available(ffmpeg: &str) -> Result<String, String> {
     r
 }
 
-fn run_probe(ffmpeg: &str) -> Result<String, String> {
+fn run_probe(ffmpeg: &str) -> Probe {
     if ffmpeg.is_empty() {
         return Err(ERR_NO_FFMPEG.into());
     }
@@ -118,9 +135,9 @@ fn run_probe(ffmpeg: &str) -> Result<String, String> {
         return Err(ERR_NO_VP9.into());
     }
     if dec.iter().any(|n| n == "vp9") {
-        Ok("vp9".into())
+        Ok((path, "vp9".into()))
     } else if dec.iter().any(|n| n == "libvpx-vp9") {
-        Ok("libvpx-vp9".into())
+        Ok((path, "libvpx-vp9".into()))
     } else {
         Err(ERR_NO_VP9.into())
     }
@@ -165,8 +182,7 @@ pub fn resolve(
         return Ok(None);
     }
     log(&format!(
-        "{}screen share transcoding is not ported to this server: shares get no transcoded layer ffmpeg={p:?} max={max}",
-        crate::slog::WARN
+        "screen share transcoding on ffmpeg={p:?} max={max}"
     ));
     Ok(Some((path, max)))
 }

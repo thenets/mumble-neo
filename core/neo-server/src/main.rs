@@ -497,12 +497,26 @@ fn main() -> ExitCode {
     };
     // Channels, ACLs and bans are loaded from the store, and the admin
     // bootstrap token is armed, before anything listens.
+    let cfg_camera_transcode_max = cfg.camera_transcode_max;
     let mut sopts = session::Options::new(cfg, store.clone(), meta::VERSION);
     sopts.log = log.clone();
     sopts.monitor = Some(mon.clone());
     if transcoder.is_none() && a.video_transcode == "auto" {
         sopts.transcode_off = Some(a.ffmpeg.clone());
     }
+    // Go: transcode.Factory(path, transcode.WithLogger(log)) and the caps.
+    sopts.transcode = transcoder.map(|(path, max)| {
+        let opts = neo_server::transcode::Options {
+            log: Some(log.clone()),
+            ..Default::default()
+        };
+        neo_server::video::Transcoding::new(
+            neo_server::transcode::factory(path, opts),
+            max as usize,
+            cfg_camera_transcode_max as usize,
+            log.clone(),
+        )
+    });
     sopts.voice_tap = match neo_server::voice::tap_from_env() {
         Ok(t) => t,
         Err(e) => {

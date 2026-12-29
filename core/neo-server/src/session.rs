@@ -803,6 +803,9 @@ pub struct Options {
     /// `-video-transcode auto` found no usable ffmpeg: the `-ffmpeg` value,
     /// for the status window's "transcoding off" note.
     pub transcode_off: Option<String>,
+    /// The transcoded layer (`-video-transcode` with a usable ffmpeg, Go
+    /// `videoTranscoder`): `None`, shares get none.
+    pub transcode: Option<video::Transcoding>,
 }
 
 /// The type of [`Options::control_hook`].
@@ -832,6 +835,7 @@ impl Options {
             control_hook: None,
             monitor: None,
             transcode_off: None,
+            transcode: None,
         }
     }
 }
@@ -996,7 +1000,15 @@ impl Manager {
             .ok_or_else(|| format!("server id {id_hex:?} is not 16 hex bytes"))?;
         let router = Arc::new(crate::voice::Router::new());
         router.set_tap(opts.voice_tap);
-        let video = Arc::new(video::Relay::new());
+        // The monitor's transcoder limits (Go: session.Start's Backend).
+        let tc_limits = opts
+            .transcode
+            .as_ref()
+            .map(|t| (t.max_screen, t.max_camera));
+        let video = Arc::new(match opts.transcode {
+            Some(t) => video::Relay::with_transcoding(t),
+            None => video::Relay::new(),
+        });
         let mon = opts.monitor.clone().unwrap_or_else(|| {
             Arc::new(Monitor::new(monitor::Options {
                 version: opts.version.clone(),
@@ -1065,6 +1077,9 @@ impl Manager {
             })),
             video: Some(Arc::new(move || rv.stats(video::Kind::Screen).snapshot())),
             camera: Some(Arc::new(move || rc.stats(video::Kind::Camera).snapshot())),
+            transcoding: tc_limits.is_some(),
+            max_transcoders: tc_limits.map_or(video::DEFAULT_MAX_TRANSCODERS, |l| l.0),
+            max_camera_transcoders: tc_limits.map_or(video::DEFAULT_MAX_TRANSCODERS, |l| l.1),
             transcode_off: opts.transcode_off,
             store_check: Some(Arc::new(move || {
                 store
@@ -1103,6 +1118,14 @@ impl Manager {
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.lock().shutdown();
+        // Every share ends with its sessions; no transcoder (ffmpeg child)
+        // outlives the server.
+        self.video.shutdown();
+    }
+
+    /// The video relay's counters of one kind (tests, status).
+    pub fn video_stats(&self, kind: video::Kind) -> video::StatsSnapshot {
+        self.video.stats(kind).snapshot()
     }
 
     fn log(&self, line: &str) {
