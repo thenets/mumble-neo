@@ -160,6 +160,7 @@ modules:
         for f in libneo.so libopus.so libneovpx.so; do
           [ -f dotnet/native/$rid/$f ] || { echo "dotnet/native/$rid/$f missing: run dotnet/scripts/native.sh $rid on the host"; exit 1; }
         done
+        grep -qx rust dotnet/native/$rid/libneo-core.txt || { echo "Rust libneo missing: run dotnet/scripts/native.sh $rid on the host"; exit 1; }
         if [ -x prebuilt/MumbleNeo ]; then
           mkdir -p /app/lib && cp -a prebuilt /app/lib/mumble-neo
         else

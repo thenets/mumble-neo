@@ -56,16 +56,22 @@ toolchains.
 | App | Build | libneo comes from |
 |---|---|---|
 | macOS | `make macos`, `make macos-test`, `make macos-dist` | `macos/scripts/libneo-rs.sh`: `macos/build/libneo-rs/LibNeo.xcframework`, arm64 (plus x86_64 with `UNIVERSAL=1`, as `macos-dist` sets) |
-| iPhone | `make ios`, `make ios-test`, `make ios-e2e` | the same script with `IOS=1`: adds the iOS device and simulator slices |
-| watch | `make watch`, `make watch-test`, `make watch-e2e` | the same script with `IOS=1 WATCH=1`: adds arm64 and arm64_32 watchOS and the arm64 watch simulator, built with the nightly in `core/watch/rust-toolchain.toml` (`-Z build-std`) and without the `native` feature |
-| Windows, Linux (.NET) | `make dotnet-native`, `make dotnet-test`, `make windows`, `make linux` | `dotnet/scripts/native.sh` calls `dotnet/scripts/libneo-rs.sh <rid>` and stages `libneo.dll` / `.so` / `.dylib` in `dotnet/native/<rid>/`, with the shared header and module map in its `include/` directory; the Windows DLLs are the `*-windows-gnullvm` targets linked by zig, cross-Linux builds use zig with glibc 2.34 |
-| Android | `make android` (Gradle) | `android/scripts/native.sh`: the JNI adapter [`core/neo-android`](../core/neo-android/src/lib.rs) over neo-ffi |
+| iPhone | `make ios`, `make ios-test`, `make ios-e2e`. For a Release build, run `make ios-libneo ios-project` and select Release in the generated `ios/MumbleNeo.xcodeproj`. | the same script with `IOS=1` adds the iOS device and simulator slices |
+| watchOS | `make watch`, `make watch-test`, `make watch-e2e`. For a Release build with the watch companion, run `make watch-project` and select Release in `ios/MumbleNeoCompanion.xcodeproj`. | the same script with `IOS=1 WATCH=1` adds arm64 and arm64_32 watchOS and the arm64 watch simulator, built with the nightly in `core/watch/rust-toolchain.toml` (`-Z build-std`) and without the `native` feature |
+| Windows, Linux (.NET) | `make dotnet-native`, `make dotnet-test`, `make windows`, `make linux`. For packages, use `make windows-dist` or `make linux-dist`. | `dotnet/scripts/native.sh` calls `dotnet/scripts/libneo-rs.sh <rid>` and stages `libneo.dll` / `.so` / `.dylib` in `dotnet/native/<rid>/`, with the shared header and module map in its `include/` directory. The Windows DLLs use the `*-windows-gnullvm` targets linked by zig. Cross-Linux builds use zig with glibc 2.34. |
+| Android | `make android` (debug APK and JVM tests), `make android-apk` (release APK) | `android/scripts/native.sh` builds the JNI adapter [`core/neo-android`](../core/neo-android/src/lib.rs) over neo-ffi for arm64-v8a and x86_64 |
 
 `macos/Package.swift` always takes the framework from
 `macos/build/libneo-rs/`; each run of `libneo-rs.sh` builds every slice it
 was asked for, so a framework never mixes archives of different sources.
 The archives need Security, CoreFoundation and libiconv from the system,
 which `NeoKit` links.
+
+Self-contained Windows and Linux publishes require the `rust` marker in
+`dotnet/native/<rid>/libneo-core.txt` and include `RUST_NOTICES.txt`. Restage
+libraries left by an older checkout with `dotnet/scripts/native.sh <rid>`.
+On macOS, provide a JDK 21+ and a complete host Android SDK before running
+`make android-sdk`. See [Android build requirements](android.md#building-from-source).
 
 ```sh
 make rust-core                 # fmt, Clippy, tests, licenses, cbindgen and ABI checks
@@ -784,5 +790,11 @@ numbers and the encryption details dialog work from the forwarded
   targets, including `linux-e2e-package`, use the same server selection.
   The application suites exercise the selected server using the Rust client
   core built for each platform.
+- Run the macOS app end-to-end suite in the `mumble-neo-mac` Tart VM with
+  `MACOS_GATE=1`. When the suite owns a server inside the guest, put `TMPDIR`
+  on the guest's local filesystem. `web/integration/run.sh` creates its
+  server data directory there. With `TMPDIR` on a Tart share, the SQLite
+  health query returned HTTP 503 with `store_ok:false` before the app
+  started. The executable and read-only inputs can still come from a share.
 - `make rust-interop` compares the Rust core with the Go reference library
   (`server/cmd/libneo`) peer to peer, and the Rust client with Chromium.

@@ -70,6 +70,8 @@ on:
       - dotnet/scripts/libneo-rs.sh
       - dotnet/scripts/windows-rust-cc.sh
       - dotnet/scripts/vpx-source.sh
+      - dotnet/scripts/notices/**
+      - dotnet/scripts/notices.targets
       - core/neo-ffi/include/**
       - linux/packaging/appimage/**
 
