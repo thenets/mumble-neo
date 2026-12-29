@@ -72,7 +72,7 @@ async fn opens_both_real_server_paths() {
         writer.flush().await.unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(5), denied.session.closed())
             .await
-            .expect("Go server did not close a session that skipped the control stream");
+            .expect("server did not close a session that skipped the control stream");
         assert!(
             matches!(
                 &closed,

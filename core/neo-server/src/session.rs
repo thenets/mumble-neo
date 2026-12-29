@@ -1183,7 +1183,7 @@ impl Manager {
             Ok(Some(None)) => {
                 t.close_with_error(
                     CLOSE_PROTOCOL_ERROR,
-                    "the first stream must be the control stream",
+                    "first stream must be the control stream",
                 );
                 return;
             }
