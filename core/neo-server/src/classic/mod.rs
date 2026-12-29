@@ -1,6 +1,8 @@
-//! The building blocks of the classic Mumble gateway (Go:
-//! `server/internal/mumble/{mumblewire,mumblepb,cryptstate}`): what a stock
-//! Mumble 1.3 to 1.5 client and murmur speak, at the byte level.
+//! The classic Mumble gateway (Go: `server/internal/mumble/{mumblewire,
+//! mumblepb,cryptstate,bridge}`): it lets a stock Mumble 1.3 to 1.5 client
+//! join, as a session the neo server marks as bridged.
+//!
+//! The pure building blocks, at the byte level:
 //!
 //! - [`pb`]: the protobuf messages, generated from upstream's own
 //!   `proto/mumble/Mumble.proto` (TCP control) and `MumbleUDP.proto` (1.5+
@@ -12,12 +14,34 @@
 //! - [`crypt`]: OCB2-AES128 and Mumble's `CryptState` (nonces, replay
 //!   window, good/late/lost accounting, resync), as UDP voice is encrypted.
 //!
-//! Everything here is pure: no sockets, no state shared between
-//! connections. The gateway (Go: `mumble/bridge`) builds on it, together
-//! with [`crate::opusnorm`] (classic Opus to neo's one 20 ms packet per
-//! frame) and [`crate::opus`] (packet durations). See
-//! docs/rust-port/classic.md.
+//! The gateway itself (Go: `mumble/bridge`):
+//!
+//! - [`gateway`]: the TLS + UDP listener, admission limits, the classic
+//!   certificate, and shutdown;
+//! - [`conn`]: one classic connection, translated both ways to an
+//!   in-process neo session ([`pipe`], dialled by [`neo`]), with the client
+//!   certificate as its identity ([`identity`]);
+//! - [`translate`]: neo state and requests to Mumble messages and back;
+//! - [`text`] and [`html`]: Mumble's HTML to neo's Markdown and back;
+//! - [`udp`]: the shared UDP socket (address learning, server-browser
+//!   pings), and [`voice`]: classic Opus to neo's end-to-end voice frames and
+//!   back, with [`crate::opusnorm`] and [`crate::opus`].
+//!
+//! See docs/rust-port/classic.md.
 
+pub mod conn;
 pub mod crypt;
+pub mod gateway;
+pub mod html;
+pub mod identity;
+pub mod neo;
 pub mod pb;
+pub mod pipe;
+pub mod text;
+pub mod translate;
+pub mod udp;
+pub mod voice;
 pub mod wire;
+
+#[cfg(test)]
+mod tests;

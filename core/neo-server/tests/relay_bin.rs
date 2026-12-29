@@ -265,7 +265,14 @@ fn the_retention_flags_are_read_and_checked_like_go() {
         let dir = tempfile::tempdir().unwrap();
         let err = dir.path().join("stderr");
         let mut child = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
-            .args(["-listen", "127.0.0.1:0", flag, value, "-data-dir"])
+            .args([
+                "-listen",
+                "127.0.0.1:0",
+                "-mumble-classic=false",
+                flag,
+                value,
+                "-data-dir",
+            ])
             .arg(dir.path())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&err).unwrap())

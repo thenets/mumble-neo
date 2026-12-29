@@ -1,9 +1,92 @@
 use std::process::ExitCode;
 
 use neo_server::{
-    acme, admin, assets, certs, cli, config, meta, origin, quic, relay, server, session, state,
-    store, web,
+    acme, admin, assets, certs, classic, cli, config, meta, origin, quic, relay, server, session,
+    state, store, web,
 };
+
+/// The host part of a URL (Go: `url.URL.Hostname`): no user info, no port,
+/// an IPv6 literal without its brackets; "" when there is none.
+fn url_hostname(u: &str) -> String {
+    let Some((_, rest)) = u.split_once("://") else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if let Some(v6) = host.strip_prefix('[') {
+        return v6.split(']').next().unwrap_or("").to_string();
+    }
+    host.split(':').next().unwrap_or("").to_string()
+}
+
+/// The classic Mumble gateway over the session layer (Go:
+/// `newClassicGateway`). It serves TLS with the HTTPS listener's
+/// certificate source (the long-lived development certificate, the
+/// -tls-cert files or ACME), never the rotating QUIC certificate, which a
+/// Mumble client would have to accept again every few days;
+/// -mumble-classic-tls-cert replaces it on the classic port alone.
+fn classic_gateway(
+    a: &cli::Args,
+    tls: &Tls,
+    sessions: &std::sync::Arc<session::Manager>,
+    store: &std::sync::Arc<store::Store>,
+    log: &Log,
+) -> Result<std::sync::Arc<classic::gateway::Gateway>, String> {
+    let certs: std::sync::Arc<dyn certs::Source> = if a.classic_tls_cert.is_empty() {
+        tls.tcp.clone()
+    } else {
+        let f = certs::FileSource::new(
+            std::path::Path::new(&a.classic_tls_cert),
+            std::path::Path::new(&a.classic_tls_key),
+        )
+        .map_err(|e| format!("-mumble-classic-tls-cert: {e}"))?;
+        f.watch(certs::FILE_POLL, log.clone());
+        log(&format!(
+            "tls: classic Mumble certificate files {} (not after {})",
+            a.classic_tls_cert,
+            certs::rfc3339(f.not_after_time())
+        ));
+        f
+    };
+    let host = match a.acme_domains.first() {
+        Some(d) => d.clone(),
+        None => url_hostname(&a.public_url),
+    };
+    // The port as written in the flag, as Go's net.SplitHostPort gives it.
+    let port = a
+        .classic_listen
+        .rsplit_once(':')
+        .map_or("", |(_, p)| p)
+        .to_string();
+    let name = if host.is_empty() {
+        classic::gateway::DEFAULT_AUTHORITY.to_string()
+    } else {
+        host.clone()
+    };
+    let authority = if name.contains(':') {
+        format!("[{name}]:{port}")
+    } else {
+        format!("{name}:{port}")
+    };
+    let mut o = classic::gateway::Options::new(sessions.clone(), certs);
+    o.identities = Some(store.clone());
+    o.acme = tls.acme.clone();
+    o.default_server_name = host;
+    o.authority = authority;
+    o.version = meta::VERSION.to_string();
+    let (users, limits) = (sessions.clone(), sessions.clone());
+    o.ping = classic::udp::PingInfo {
+        users: Some(std::sync::Arc::new(move || users.sessions())),
+        max_users: a.max_users,
+        max_bandwidth: 0,
+        limits: Some(std::sync::Arc::new(move || {
+            let s = limits.lock();
+            (s.config().max_users, s.config().max_bandwidth)
+        })),
+    };
+    o.log = log.clone();
+    classic::gateway::Gateway::new(o)
+}
 
 /// What the HTTP handler needs from the command line and the store: the name
 /// and user limit in effect (an admin's stored setting wins over the flag, as
@@ -229,6 +312,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if a.help {
+        // Go's flag package (ExitOnError): the usage to stderr, exit 0.
+        eprint!("{}", cli::usage());
+        return ExitCode::SUCCESS;
+    }
     if a.version {
         println!("{}", meta::version_line(meta::VERSION, meta::COMMIT));
         return ExitCode::SUCCESS;
@@ -322,6 +410,19 @@ fn main() -> ExitCode {
             eprintln!("mumble-neo: {e}");
             return ExitCode::FAILURE;
         }
+    };
+    // The classic Mumble gateway's TCP and UDP sockets, on one port, bound
+    // before anything serves (Go: listenBoth in run.go).
+    let classic_sockets = if a.classic {
+        match classic::gateway::listen_both("-mumble-classic-listen", &a.classic_listen) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("mumble-neo: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
     };
     let plain = if a.http_listen.is_empty() {
         None
@@ -421,6 +522,34 @@ fn main() -> ExitCode {
         // backlog until the accept loop below runs.
         acme.start();
     }
+    let mut classic_thread = None;
+    if let Some((cln, cudp)) = classic_sockets {
+        let gw = match classic_gateway(&a, &tls, &sessions, &store, &log) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("mumble-neo: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let port = cln.local_addr().map(|x| x.port()).unwrap_or(0);
+        let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+        stops.push(stop.clone());
+        let tcp = tcp_stop.clone();
+        let s = stop.clone();
+        classic_thread = Some((
+            stop,
+            std::thread::spawn(move || {
+                if let Err(e) = gw.serve_until(cln, cudp, s) {
+                    eprintln!("mumble-neo: listener failed; shutting down: mumble classic: {e}");
+                    tcp.notify_one();
+                }
+            }),
+        ));
+        eprintln!(
+            "mumble-neo: classic Mumble clients accepted: their audio, and the audio of every channel they are in, is decrypted by this server (not end-to-end encrypted); -mumble-classic=false turns them off listen={} port={port}",
+            a.classic_listen
+        );
+    }
     watch_signals(stops, tls.files.clone(), log);
     eprintln!(
         "mumble-neo (rust) {} listening on https://{} (tls {})",
@@ -433,6 +562,12 @@ fn main() -> ExitCode {
     }
     let result = server::serve_until_with(listener, handler, Some(relay), tcp_stop, tcp_tls);
     eprintln!("mumble-neo: shutting down");
+    // The classic clients go first (their neo sessions end with them), as
+    // in Go.
+    if let Some((stop, t)) = classic_thread {
+        stop.notify_one();
+        let _ = t.join();
+    }
     sessions.shutdown();
     quic.shutdown();
     if let Err(e) = store.close() {

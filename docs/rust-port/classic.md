@@ -1,11 +1,14 @@
-# Rust port: the classic Mumble building blocks
+# Rust port: the classic Mumble gateway
 
 The Go server serves stock Mumble 1.3 to 1.5 clients through
 `server/internal/mumble/bridge`, which stands on four packages:
 `mumblewire`, `mumblepb`, `cryptstate` and `opusnorm` (plus
-`internal/opus` for packet durations). These are now ported to the Rust
-server (`core/neo-server`), with all of their Go tests; the gateway itself
-(`bridge`) is the next step and builds on the APIs below.
+`internal/opus` for packet durations). All of them, the gateway included,
+are ported to the Rust server (`core/neo-server`), with all of their Go
+tests, and the binary serves classic clients as Go's does (flags and
+wiring: "The classic Mumble gateway" in `server.md`). A cross test runs
+the same classic and neo clients against either binary (see "The cross
+test" below).
 
 ## What is where
 
@@ -16,9 +19,18 @@ server (`core/neo-server`), with all of their Go tests; the gateway itself
 | `mumble/cryptstate` | `neo_server::classic::crypt` | OCB2-AES128 (`aes` 0.8) and `CryptState`. |
 | `opus` | `neo_server::opus` | `duration`, `frame_duration`, `frame_units`. |
 | `opusnorm` | `neo_server::opusnorm` (`mod.rs`, `packet.rs`, `libopus.rs`) | `Normaliser`, `Codec`; libopus linked natively. |
+| `mumble/bridge` `gateway.go` | `classic::gateway` | Listener, TLS (1.2+, a client certificate asked for and not required), admission (per-IP rate 2/s, burst 10; 100 unauthenticated at most), shutdown. |
+| `bridge/conn.go` | `classic::conn` | One connection: handshake, snapshot in murmur's order, both directions of control, ping, CryptSetup and resync, the writer. |
+| `bridge/neo.go` | `classic::neo`, `classic::pipe`, `classic::identity` | The in-server neo client: hello, e2ee announce and authenticate over an in-memory session; the identity key per client certificate hash. |
+| `bridge/translate.go` | `classic::translate` | Neo state, results and rejects to Mumble messages and back; the bandwidth both sides count. |
+| `bridge/text.go` | `classic::text`, `classic::html` | Mumble HTML to neo Markdown and back, links checked like Go's `url.Parse`. |
+| `bridge/udp.go` | `classic::udp` | The one UDP socket: address learning, echo, server-browser pings, per-IP limits. |
+| `bridge/voice.go` | `classic::voice` | Classic Opus to neo e2ee voice frames (through `Normaliser`) and back, the TCP tunnel, spurt ends. |
+| `app/classic.go`, `run.go` | `main.rs`, `cli.rs`, `acme.rs` (`certificate_for`) | Flags, the certificate source, the Authority, start and shutdown order. |
+| `session` (`Bridged`) | `session::Transport::bridged` | A bridged session is marked in the Join, so the status and `UserStats` show it. |
 
 They are modules of `neo-server`, not a crate of their own: only the server
-uses them, and the gateway will need the server's state and voice router
+uses them, and the gateway needs the server's session manager and store
 next to them. `internal/model` is not needed by any of them.
 
 ## The API the gateway uses
@@ -101,7 +113,9 @@ The Rust server links libopus natively through `opusic-sys` 0.7 (feature
 is not). Its build script compiles the libopus source it ships (1.6.1)
 with **cmake** and the C compiler and links it **statically**: the binary
 needs no system libopus, and the Docker build stage needs `cmake` and a C
-toolchain (the Dockerfile is not changed yet). libopus is built with its
+toolchain: **the Dockerfile's build stage must install `cmake` and a C
+compiler before it builds the Rust server** (it is not changed yet; today
+it builds the Go server only). libopus is built with its
 hardening on, so an internal assertion aborts rather than corrupting
 memory (Go's WebAssembly instance would trap and be rebuilt).
 
@@ -130,10 +144,105 @@ measures 2.7 dB SNR against Go's 3 dB floor, so that one case asks for
   `TestStackHeadroom`, which measures the WebAssembly stack; the benchmarks
   are not ported.
 
-## Left for the gateway step
+- `bridge/neo_test.go`, `text_test.go`, `translate_test.go`, `udp_test.go`:
+  all, as `classic::tests` (`dial_neo_through_pipe`, `dial_neo_rejected`,
+  `udp_learns_and_echoes`, `udp_voice`, `udp_server_browser_ping`,
+  `rx_sender_frame_numbers_only_increase`), `classic::text::tests`
+  (`html_to_markdown_like_go`, `markdown_to_html_like_go`,
+  `text_round_trip`) and `classic::translate::tests` (one per Go test).
+  Added: `classic::html` (HTML5 fragment cases, references),
+  `classic::identity` (the key file in Go's PKCS#8 layout, a key Go wrote),
+  `safe_url_follows_gos_url_parse`, the Qt rich-text case and a bounded
+  fuzz of hostile text.
+- `session_test.go` `TestBridgedSessionIsMarked`: `classic::tests::
+  bridged_session_is_marked`.
+- `run_test.go` `TestRunServesClassicMumble`, `TestRunClassicCertificate`:
+  `tests/classic_bin.rs` (`the_server_serves_classic_mumble`,
+  `the_classic_certificate_flag_serves_the_classic_port_only`), plus
+  `the_gateway_can_be_turned_off` and `help_lists_the_classic_flags`; the
+  flag rules in `cli::tests::classic_flags_like_go` and
+  `help_lists_the_flags`.
 
-`mumble/bridge` (TLS listener, the classic handshake and state sync,
-translation between classic and neo messages, UDP and tunnelled voice with
-`CryptState` and `Normaliser`, text, the in-server neo client) and
-`mumble/classictest` (the minimal classic client its tests drive), the
-Dockerfile's build stage (cmake), and the `-mumble-classic*` flags.
+## How the gateway differs from Go
+
+What a classic client sees is the same: the cross test below passes check
+for check against both binaries. Inside:
+
+- **The in-server session.** Go builds its pipe from two relay
+  multiplexers over an in-memory channel; `classic::pipe` hands the session
+  manager direct in-memory streams and bounded datagram queues (a full
+  queue drops, as a network would). The session layer applies the same
+  rules either way.
+- **Text.** Go parses Mumble's HTML with `golang.org/x/net/html` and checks
+  links with `net/url`. `classic::html` is a fragment parser that keeps the
+  parts of HTML5 the translation reads (tokenizer states, raw text and
+  RCDATA elements, implied end tags, scopes, a subset of named character
+  references) and leaves out the adoption agency, active-formatting
+  reconstruction and foster parenting: a malformed message may differ in
+  where whitespace falls. `safe_url` follows `url.Parse` for the schemes
+  kept (http, https, mailto) instead of a URL crate. CSS bold in Qt rich
+  text is not read, as in Go.
+- **The classic writer.** Go writes each message under a lock with a write
+  deadline. The port queues frames (1024 at most: senders wait on a full
+  queue, the writer's 10 s write timeout drops a client that stopped
+  reading, as Go's deadline does) to one writer task, which
+  flushes what is queued for up to 2 s after the connection closes, so a
+  Reject or a kick reason still reaches the client.
+- **No SNI.** Go fills in the server name for a client that sends none;
+  the port's resolver asks `Acme::certificate_for` for the first ACME
+  domain (or the public URL's host) itself.
+- **Channel links.** A ChannelState with an empty `links` list means "no
+  links" in Go's proto2 messages and "no change" here (prost cannot tell an
+  empty repeated field from an absent one); `links_add` / `links_remove`
+  and a non-empty `links` list work as in Go. Mumble clients send the
+  add/remove form.
+- **Runtime.** The gateway runs on its own two-worker tokio runtime and
+  thread, stopped before the session manager shuts down; the classic
+  reader is not cancel safe, so each connection reads in its own task.
+- **Flags.** `-classic-listen` (the obsolete name) is still accepted and
+  ignored; `-h` prints the Rust server's own flag subset, in Go's layout.
+- **Logs.** The info and warning lines are Go's; Go's debug-level lines
+  (per-packet drops, resync details) are left out, as the Rust server has
+  no debug level yet.
+
+## The cross test
+
+`server/internal/mumble/classictest/serverbin_test.go`
+(`TestServerBinaryClassic`) runs against any server binary: it is skipped
+unless `NEO_SERVER_BIN` names one. It starts the binary on free ports with
+a fresh data directory (killed at the end), then drives two `classictest`
+clients (alice and bob, as Mumble 1.5 clients; carl, a 1.4 one, and dave
+join briefly) and a `neoclient` (nina, over the WebSocket relay):
+
+| Subtest | Checks |
+| --- | --- |
+| `help_lists_classic_flags` | `-h` lists `-mumble-classic-listen` (`run.sh`'s check) |
+| `tls_version_authenticate_serversync` | TLS with a client certificate, Version, Authenticate, CryptSetup, ServerSync (session, max bandwidth) |
+| `legacy_udp_format_for_a_1_4_client` | a 1.4 client gets the legacy UDP format |
+| `channel_and_user_lists` | ChannelState for the root, UserState for both clients |
+| `same_certificate_same_identity` | reconnecting with one certificate keeps the hash |
+| `text_message_between_classic_clients` | HTML text from alice reaches bob |
+| `udp_crypt_ping_both_clients` | encrypted UDP ping echoed for both |
+| `voice_udp_alice_to_bob`, `voice_udp_bob_to_alice` | 500 ms of real Opus each way over UDP, received and decoded |
+| `voice_tcp_tunnel_when_udp_blocked` | the same through the TCP tunnel, both ways |
+| `neo_client_and_classic_clients_see_each_other` | a neo client sees the classic users and they see it; text both ways (Markdown to HTML); e2ee voice from alice decrypted by the neo client, and neo voice reaching alice byte for byte |
+| `server_browser_ping` | the unencrypted server-browser ping (users, max users, bandwidth) |
+| `still_connected` | both clients alive, crypt statistics clean |
+
+Run it against a binary (build the Go one with `cd server && go build -o
+<path> ./cmd/mumble-neo`, the Rust one with `cd core && cargo build -p
+neo-server`):
+
+```sh
+cd server
+NEO_SERVER_BIN=/abs/path/to/mumble-neo go test -count=1 -v \
+  ./internal/mumble/classictest/ -run TestServerBinaryClassic
+```
+
+Result: every subtest passes against the Go binary and against the Rust
+(debug) binary, with the same packet counts (26 packets, 25 decoded 20 ms
+frames per direction, 24 frames decrypted by the neo client, 25
+byte-identical frames from it).
+
+No desktop Mumble client was run; `classictest` speaks the protocol a
+stock client does, at the byte level.

@@ -152,9 +152,16 @@ fn free_port() -> u16 {
 
 fn command(data: &Path, port: u16, extra: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_mumble-neo"));
-    c.args(["-listen", &format!("127.0.0.1:{port}"), "-data-dir"])
-        .arg(data)
-        .args(extra);
+    // No classic gateway: its default port (64738) is the same for every
+    // run, and tests run side by side.
+    c.args([
+        "-listen",
+        &format!("127.0.0.1:{port}"),
+        "-mumble-classic=false",
+        "-data-dir",
+    ])
+    .arg(data)
+    .args(extra);
     c
 }
 

@@ -10,9 +10,13 @@
 pub const DEFAULT_LISTEN: &str = ":8443";
 pub const DEFAULT_DATA_DIR: &str = "data";
 
+/// The classic Mumble gateway's default address (murmur's port, TCP and UDP).
+pub const DEFAULT_CLASSIC_LISTEN: &str = ":64738";
+
 /// Flags the Go server has that this server accepts and does not act on yet.
-/// Boolean ones take no separate value (`-mumble-classic=false`).
-const IGNORED_BOOL: &[&str] = &["mumble-classic"];
+/// Boolean ones would take no separate value (`-flag=false`); there are
+/// none left.
+const IGNORED_BOOL: &[&str] = &[];
 const IGNORED_VALUE: &[&str] = &[
     "log-level",
     "max-attachment-bytes",
@@ -26,6 +30,8 @@ const MAX_USERS_LIMIT: u32 = 100_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
+    /// `-h` / `-help`: print the usage (Go's flag package: to stderr, exit 0).
+    pub help: bool,
     pub version: bool,
     pub healthcheck: bool,
     pub listen: String,
@@ -63,6 +69,16 @@ pub struct Args {
     /// `-http-listen`: plain HTTP on a loopback host:port, for a proxy on the
     /// same machine that terminates TLS.
     pub http_listen: String,
+    /// `-mumble-classic` (default true): accept classic Mumble clients
+    /// (their audio is decrypted by the server: not end-to-end encrypted).
+    pub classic: bool,
+    /// `-mumble-classic-listen` (":64738"): their TLS control (TCP) and
+    /// voice (UDP), on one port.
+    pub classic_listen: String,
+    /// `-mumble-classic-tls-cert` / `-key`: a certificate for the classic
+    /// port only (default: the HTTPS one), reloaded on change.
+    pub classic_tls_cert: String,
+    pub classic_tls_key: String,
     /// The other configuration flags the session layer reads
     /// (`config::FLAGS`: `-registered-only`, `-admin-token`, `-welcome-text`,
     /// the limits, ...), as (name, value) in the order given; a flag not on
@@ -83,6 +99,7 @@ fn env_name(flag: &str) -> String {
 /// command line wins over it, an empty variable counts as unset.
 pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Args, String> {
     let mut out = Args {
+        help: false,
         version: false,
         healthcheck: false,
         listen: String::new(),
@@ -102,9 +119,15 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         acme_directory: String::new(),
         acme_http_listen: String::new(),
         http_listen: String::new(),
+        classic: true,
+        classic_listen: String::new(),
+        classic_tls_cert: String::new(),
+        classic_tls_key: String::new(),
         session: Vec::new(),
         ignored: Vec::new(),
     };
+    let (mut classic, mut classic_listen) = (None, None);
+    let (mut classic_tls_cert, mut classic_tls_key) = (None, None);
     let (mut tls_cert, mut tls_key, mut acme_domains, mut acme_email) = (None, None, None, None);
     let (mut acme_directory, mut acme_http_listen, mut http_listen) = (None, None, None);
     let (mut allowed_origins, mut allow_any_origin) = (None, None);
@@ -137,6 +160,15 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             Ok(v)
         };
         match name {
+            // Go's flag package stops at -h and prints the usage.
+            "h" | "help" => {
+                out.help = true;
+                return Ok(out);
+            }
+            "mumble-classic" => classic = Some(bool_value(name, inline.as_deref())?),
+            "mumble-classic-listen" => classic_listen = Some(value(name)?),
+            "mumble-classic-tls-cert" => classic_tls_cert = Some(value(name)?),
+            "mumble-classic-tls-key" => classic_tls_key = Some(value(name)?),
             "version" => out.version = bool_value(name, inline.as_deref())?,
             "healthcheck" => out.healthcheck = bool_value(name, inline.as_deref())?,
             "listen" => listen = Some(value(name)?),
@@ -244,6 +276,29 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             ));
         }
     }
+    out.classic = match classic {
+        Some(b) => b,
+        None => match from_env("mumble-classic") {
+            Some(v) => bool_value("mumble-classic", Some(&v))?,
+            None => true,
+        },
+    };
+    out.classic_listen = classic_listen
+        .or_else(|| from_env("mumble-classic-listen"))
+        .unwrap_or_else(|| DEFAULT_CLASSIC_LISTEN.into());
+    out.classic_tls_cert = string(classic_tls_cert, "mumble-classic-tls-cert");
+    out.classic_tls_key = string(classic_tls_key, "mumble-classic-tls-key");
+    if out.classic {
+        if split_host_port(&out.classic_listen).is_none() {
+            return Err(format!(
+                "-mumble-classic-listen {:?}: address {}: missing port in address",
+                out.classic_listen, out.classic_listen
+            ));
+        }
+        if out.classic_tls_cert.is_empty() != out.classic_tls_key.is_empty() {
+            return Err("-mumble-classic-tls-cert and -mumble-classic-tls-key go together".into());
+        }
+    }
     out.allow_any_origin = match allow_any_origin {
         Some(b) => b,
         None => match from_env("allow-any-origin") {
@@ -280,6 +335,60 @@ fn bool_value(name: &str, inline: Option<&str>) -> Result<bool, String> {
         Some("0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),
         Some(v) => Err(format!("invalid boolean value {v:?} for -{name}")),
     }
+}
+
+/// The usage text `-h` prints, in Go's `flag.PrintDefaults` layout: the
+/// flags this server acts on, then the session layer's configuration flags.
+pub fn usage() -> String {
+    #[rustfmt::skip]
+    let flags: &[(&str, &str, &str)] = &[
+        ("acme-directory", "string", "ACME directory URL (default: Let's Encrypt)"),
+        ("acme-domains", "string", "comma-separated domains to get certificates for from an ACME CA"),
+        ("acme-email", "string", "contact e-mail for the ACME account"),
+        ("acme-http-listen", "string", "also answer ACME HTTP-01 challenges on this host:port (e.g. :80)"),
+        ("allow-any-origin", "", "skip the WebTransport Origin check (development only)"),
+        ("allowed-origins", "string", "comma-separated Origins allowed besides the page's own host"),
+        ("data-dir", "string", "data directory (default \"data\")"),
+        ("healthcheck", "", "probe the running server's /healthz and exit"),
+        ("http-listen", "string", "plain HTTP on a loopback host:port, for a reverse proxy that terminates TLS"),
+        ("listen", "string", "host:port for HTTPS (TCP) and HTTP/3 (UDP) (default \":8443\")"),
+        ("max-users", "uint", "maximum concurrent users (default 100)"),
+        ("mumble-classic", "", "accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted) (default true)"),
+        ("mumble-classic-listen", "string", "host:port for classic Mumble clients, TCP (TLS control) and UDP (voice) (default \":64738\")"),
+        ("mumble-classic-tls-cert", "string", "PEM certificate chain for the classic port only (default: the HTTPS certificate); reloaded on change"),
+        ("mumble-classic-tls-key", "string", "PEM private key for -mumble-classic-tls-cert"),
+        ("public-url", "string", "public base URL advertised to clients (default: from the Host header)"),
+        ("server-name", "string", "server display name (default \"mumble-neo\")"),
+        ("server-password", "string", "password unregistered users must supply"),
+        ("tls-cert", "string", "PEM certificate chain for both listeners; reloaded on change and SIGHUP"),
+        ("tls-key", "string", "PEM private key for -tls-cert"),
+        ("trusted-proxies", "string", "comma-separated reverse proxy addresses or CIDRs whose X-Forwarded-For is believed"),
+        ("version", "", "print the version and exit"),
+        ("web-dir", "string", "serve the web client from this directory instead of the embedded one"),
+    ];
+    let mut all: Vec<(String, &str, String)> = flags
+        .iter()
+        .map(|(n, t, h)| (n.to_string(), *t, h.to_string()))
+        .collect();
+    for (n, is_bool) in crate::config::FLAGS {
+        if !all.iter().any(|(m, _, _)| m == n) {
+            all.push((
+                n.to_string(),
+                if *is_bool { "" } else { "string" },
+                "see docs/configuration.md".into(),
+            ));
+        }
+    }
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut s = String::from("Usage of mumble-neo:\n");
+    for (n, t, h) in all {
+        if t.is_empty() {
+            s.push_str(&format!("  -{n}\n    \t{h}\n"));
+        } else {
+            s.push_str(&format!("  -{n} {t}\n    \t{h}\n"));
+        }
+    }
+    s
 }
 
 /// `host:port` of the `/healthz` probe for a `-listen` value, as the Go server
@@ -422,7 +531,89 @@ mod tests {
         .unwrap();
         assert_eq!(a.listen, "127.0.0.1:9");
         assert_eq!(a.data_dir, "/d");
-        assert_eq!(a.ignored, vec!["-mumble-classic=false", "-log-level=info"]);
+        assert!(!a.classic);
+        assert_eq!(a.ignored, vec!["-log-level=info"]);
+    }
+
+    /// The classic gateway's flags, their defaults (on, :64738), their
+    /// `MUMBLE_NEO_*` fallbacks and Go's checks (made only when it is on).
+    #[test]
+    fn classic_flags_like_go() {
+        let a = parse(&[], &no_env).unwrap();
+        assert!(a.classic);
+        assert_eq!(a.classic_listen, ":64738");
+        assert!(a.classic_tls_cert.is_empty() && a.classic_tls_key.is_empty());
+        let a = parse(
+            &v(&[
+                "-mumble-classic-listen",
+                "127.0.0.1:0",
+                "-mumble-classic-tls-cert=c.pem",
+                "-mumble-classic-tls-key",
+                "k.pem",
+            ]),
+            &no_env,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                a.classic_listen.as_str(),
+                a.classic_tls_cert.as_str(),
+                a.classic_tls_key.as_str()
+            ),
+            ("127.0.0.1:0", "c.pem", "k.pem")
+        );
+        let env = |k: &str| match k {
+            "MUMBLE_NEO_MUMBLE_CLASSIC" => Some("false".to_string()),
+            "MUMBLE_NEO_MUMBLE_CLASSIC_LISTEN" => Some("[::1]:7".to_string()),
+            _ => None,
+        };
+        let a = parse(&[], &env).unwrap();
+        assert!(!a.classic);
+        assert_eq!(a.classic_listen, "[::1]:7");
+        assert!(parse(&v(&["-mumble-classic"]), &env).unwrap().classic);
+        for (args, want) in [
+            (
+                &["-mumble-classic-listen", "nope"][..],
+                "-mumble-classic-listen \"nope\"",
+            ),
+            (
+                &["-mumble-classic-tls-cert", "c.pem"],
+                "-mumble-classic-tls-cert and -mumble-classic-tls-key go together",
+            ),
+        ] {
+            let e = parse(&v(args), &no_env).unwrap_err();
+            assert!(e.contains(want), "{args:?}: {e}");
+        }
+        // Off, nothing about it is checked.
+        assert!(
+            parse(
+                &v(&["-mumble-classic=false", "-mumble-classic-listen=nope"]),
+                &no_env
+            )
+            .is_ok()
+        );
+    }
+
+    /// `-h` stops parsing and asks for the usage, which lists the flags
+    /// (the integration harness looks for `-mumble-classic-listen` in it).
+    #[test]
+    fn help_lists_the_flags() {
+        assert!(parse(&v(&["-h"]), &no_env).unwrap().help);
+        assert!(
+            parse(&v(&["-listen", ":1", "--help", "-nope"]), &no_env)
+                .unwrap()
+                .help
+        );
+        let u = usage();
+        assert!(u.starts_with("Usage of mumble-neo:\n"));
+        for f in [
+            "-mumble-classic-listen string",
+            "-mumble-classic\n",
+            "-listen string",
+            "-registered-only\n",
+        ] {
+            assert!(u.contains(f), "{f:?} missing from:\n{u}");
+        }
     }
 
     #[test]

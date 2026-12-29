@@ -28,8 +28,15 @@ server stays the reference.
   verified), prints `ok`, exit 0, or exit 1.
 - `mumble-neo admin grant|users|channel|settings ...` works offline on
   `<data-dir>/neo.db`, as Go's does (see "Offline administration" below).
-- The Go flags the harnesses pass (`-mumble-classic`, `-log-level`, ...) are
-  accepted and ignored with a line on stderr; any other flag exits 2.
+- Classic Mumble clients on `-mumble-classic-listen` (default `:64738`, TLS
+  on TCP and voice on UDP), on by default as in Go; see "The classic Mumble
+  gateway" below.
+- `-h` / `-help` prints the usage (the flags this server acts on, Go's
+  `PrintDefaults` layout) to stderr and exits 0, so `run.sh`'s check
+  `"$neo_bin" -h 2>&1 | grep -q -- -mumble-classic-listen` passes.
+- The Go flags the harnesses pass that this server does not act on
+  (`-log-level`, the obsolete `-classic-listen`, ...) are accepted and
+  ignored with a line on stderr; any other flag exits 2.
 
 ## HTTP/3 and WebTransport (`quic.rs`, `certs.rs`, `origin.rs`)
 
@@ -587,6 +594,36 @@ unwatch, stop and move over both transports, and a server started with
 tight limits over both transports; `tests/relay_bin.rs` starts the binary
 with every limit flag.
 
+## The classic Mumble gateway (`classic/`, `main.rs`)
+
+Go's `mumble/bridge` and its wiring in `app/classic.go` and `run.go` are
+ported; `classic.md` has the module map, the differences from Go and the
+cross test. In the binary:
+
+- `-mumble-classic` (default true), `-mumble-classic-listen` (`:64738`),
+  `-mumble-classic-tls-cert` / `-mumble-classic-tls-key` (given together;
+  the pair is polled every 10 s and reloaded on change), each also from
+  `MUMBLE_NEO_<NAME>`. With the gateway on, a listen address without a port
+  and a cert without its key are errors (exit 2), as in Go; with it off they
+  are not checked.
+- Without the classic pair the gateway serves the HTTPS certificate (the
+  development pair, `-tls-cert` files or ACME, a client with no SNI getting
+  the first ACME domain's certificate).
+- The TCP and UDP sockets are bound right after the main listener, so a
+  busy port stops the start with an error. The gateway runs on its own
+  thread and runtime; the warning Go logs ("classic Mumble clients accepted:
+  … not end-to-end encrypted …") is logged at start.
+- Each classic connection is an in-server neo session (`bridged` in the
+  status and in `UserStats`), subject to every limit and rule of a browser
+  session: the live max users and bandwidth, bans, the server password,
+  ACLs. The Authority it shows is the first ACME domain or the public URL's
+  host, with the classic port.
+- At shutdown the gateway stops (10 s at most) before the sessions do.
+- The harness tests in `tests/restart.rs`, `tests/tls_bin.rs` and
+  `tests/relay_bin.rs` start the binary with `-mumble-classic=false`: the
+  classic default port is the same for every run, and tests run side by
+  side.
+
 ## Choosing the binary
 
 `scripts/rust-port/server-bin.sh` is the one place that maps a choice to a
@@ -718,4 +755,6 @@ embedded (`NEO_WEB_DIST`, no `-web-dir`):
 `handler_test.go` (health, info, build id, the app, security headers, gzip),
 the `net/http` behaviours above, the embedded build against the file on disk,
 a real TLS round trip of the server and the probe on an ephemeral port, and
-the store tests (`storage.md`).
+the store tests (`storage.md`). The classic gateway's tests are listed in
+`classic.md`; `tests/classic_bin.rs` starts the binary and joins it as a
+classic client.

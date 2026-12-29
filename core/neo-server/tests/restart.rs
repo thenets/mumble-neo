@@ -19,8 +19,15 @@ fn fixture(v: i64) -> std::path::PathBuf {
 }
 
 fn start(dir: &Path) -> Child {
+    // No classic gateway: its default port (64738) is the same for every
+    // run, and tests run side by side.
     Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
-        .args(["-listen", "127.0.0.1:0", "-data-dir"])
+        .args([
+            "-listen",
+            "127.0.0.1:0",
+            "-mumble-classic=false",
+            "-data-dir",
+        ])
         .arg(dir)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -101,7 +108,12 @@ fn the_server_refuses_a_database_from_a_newer_server() {
         .execute("UPDATE meta SET value='99' WHERE key='schema_version'", [])
         .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
-        .args(["-listen", "127.0.0.1:0", "-data-dir"])
+        .args([
+            "-listen",
+            "127.0.0.1:0",
+            "-mumble-classic=false",
+            "-data-dir",
+        ])
         .arg(dir.path())
         .output()
         .unwrap();

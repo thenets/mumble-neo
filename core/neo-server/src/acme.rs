@@ -340,6 +340,19 @@ fn run(weak: Weak<Acme>) {
     }
 }
 
+impl Acme {
+    /// The certificate held for `name`, for a handshake that named no
+    /// server: the classic Mumble gateway serves its default name's (Go:
+    /// `bridge.Options.DefaultServerName`), since a Mumble client
+    /// connecting to an IP address sends no SNI.
+    pub fn certificate_for(&self, name: &str) -> Option<Arc<CertifiedKey>> {
+        let certs = self.certs.read().unwrap();
+        let held = certs.get(&normalize(name))?;
+        *self.served_not_after.lock().unwrap() = Some(held.not_after);
+        Some(held.key.clone())
+    }
+}
+
 impl ResolvesServerCert for Acme {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = normalize(hello.server_name()?);

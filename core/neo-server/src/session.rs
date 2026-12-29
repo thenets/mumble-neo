@@ -141,6 +141,11 @@ pub trait Transport: Send + Sync + 'static {
     async fn timed_out(&self) -> bool {
         false
     }
+    /// The session is a classic Mumble client served by the server's
+    /// gateway (Go: `transport.IsBridged`), published as `UserState.bridged`.
+    fn bridged(&self) -> bool {
+        false
+    }
     /// One datagram; never waits.
     fn send_datagram(&self, b: &[u8]) -> Result<(), String>;
     async fn receive_datagram(&self) -> Result<Vec<u8>, String>;
@@ -1229,7 +1234,7 @@ impl Manager {
             auth,
             fingerprint,
             addr: state::unmap(t.remote_addr().ip()),
-            bridged: false,
+            bridged: t.bridged(),
             transport: t.kind(),
         };
         let result = self.lock().join(join);
