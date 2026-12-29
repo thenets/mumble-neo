@@ -10,7 +10,8 @@
 #             signed with the Developer ID certificate and notarized and
 #             stapled with the App Store Connect API key when the secrets are
 #             set (below); without them, signed ad hoc with a warning
-#   winlibs   ubuntu: dotnet/scripts/native.sh win-arm64 win-x64 (zig, Go),
+#   winlibs   ubuntu: dotnet/scripts/native.sh win-arm64 win-x64 (Rust
+#             windows-gnullvm targets linked by zig),
 #             the DLLs `make windows-dist` cross-builds on the host
 #   windows   windows-latest: windows/scripts/publish.ps1 with those DLLs,
 #             MumbleNeo-<v>-win-x64.zip and -win-arm64.zip (self-contained,
@@ -66,7 +67,10 @@ on:
       - macos/scripts/**
       - windows/scripts/publish.ps1
       - dotnet/scripts/native.sh
+      - dotnet/scripts/libneo-rs.sh
+      - dotnet/scripts/windows-rust-cc.sh
       - dotnet/scripts/vpx-source.sh
+      - core/neo-ffi/include/**
       - linux/packaging/appimage/**
 
 permissions: {}
@@ -165,11 +169,13 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - run: xcodebuild -version && swift --version && go version
+      - name: Rust (libneo, the client core) for both macOS architectures
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: xcodebuild -version && swift --version && cargo --version
       # The Developer ID certificate, into a keychain of this job's own. Its
       # identity (SHA-1) goes to the build in MACOS_SIGN_IDENTITY (bundle.sh,
       # dmg.sh); without the secret that stays unset and the build signs ad
@@ -307,10 +313,12 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
+      - name: Rust (libneo, the client core) for the Windows targets
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
       - name: Install Zig 0.15.2
         run: &install-zig |
           set -euo pipefail
@@ -422,10 +430,11 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
+      - name: Rust (libneo, the client core) for this runner's architecture
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
       - name: Install Zig 0.15.2
         run: *install-zig
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0

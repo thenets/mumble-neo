@@ -1,16 +1,16 @@
 # Rust libneo build checks
 
-Run these scripts from the repository root. They use the locked `core/` workspace, expect the `neo-ffi` library target to be named `neo`, and share the C header in `server/cmd/libneo/`.
+Run these scripts from the repository root. They use the locked `core/` workspace, expect the `neo-ffi` library target to be named `neo`, and ship the C header and module map in `core/neo-ffi/include/` (see `docs/libneo.md`). Every native app builds libneo this way; no build reads the Go reference library in `server/cmd/libneo`.
 
 ## Apple XCFramework
 
 ```bash
 rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 rustup toolchain install "${WATCH_TOOLCHAIN:-nightly-2026-12-15}" --profile minimal --component rust-src
-macos/scripts/libneo-rs.sh
+UNIVERSAL=1 IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
 ```
 
-Use Xcode with the macOS, iOS, and watchOS SDKs. The output is `macos/build/libneo-rs/LibNeo.xcframework`. It contains universal macOS, arm64 iOS device and simulator, arm64 plus arm64_32 watchOS device, and arm64 watchOS simulator libraries. The watchOS slices build the standard library from source and disable `neo-ffi` default features. Deployment target defaults are macOS 15.0, iOS 18.0, and watchOS 11.0. Override them with `MACOSX_DEPLOYMENT_TARGET`, `IPHONEOS_DEPLOYMENT_TARGET`, and `WATCHOS_DEPLOYMENT_TARGET`.
+Use Xcode with the macOS, iOS, and watchOS SDKs. The output is `macos/build/libneo-rs/LibNeo.xcframework`, with `core/neo-ffi/include/libneo.h` and `module.modulemap` as its headers. Without flags it holds arm64 macOS; `UNIVERSAL=1` adds x86_64 macOS (`make macos-dist`), `IOS=1` the arm64 iOS device and simulator (`make ios-libneo`), and `WATCH=1` arm64 plus arm64_32 watchOS device and arm64 watchOS simulator libraries (`make watch-project`). The watchOS slices build the standard library from source and disable `neo-ffi` default features. Deployment target defaults are macOS 15.0, iOS 18.0, and watchOS 11.0. Override them with `MACOSX_DEPLOYMENT_TARGET`, `IPHONEOS_DEPLOYMENT_TARGET`, and `WATCHOS_DEPLOYMENT_TARGET`.
 
 ## .NET native libraries
 
@@ -28,7 +28,7 @@ For local Windows VM tests from macOS, use the optional GNU/LLVM cross-build wit
 ```bash
 rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
 NEO_WINDOWS_ZIG=1 dotnet/scripts/libneo-rs.sh win-arm64 win-x64
-WINDOWS_GATE=1 NEO_WINDOWS_ZIG=1 NEO_CORE=rust make windows-e2e
+WINDOWS_GATE=1 make windows-e2e
 ```
 
 Some Zig linkers lack the Cortex-A53 erratum 843419 workaround. The ARM64 cross-build reports when it skips that linker option. Same-architecture Linux builds pass through Rust's linker options.

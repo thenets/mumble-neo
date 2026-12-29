@@ -3,13 +3,13 @@ using System.Runtime.InteropServices;
 namespace Neo.Native;
 
 /// <summary>
-/// Raw bindings of server/cmd/libneo/libneo.h, one <c>LibraryImport</c> per
+/// Raw bindings of core/neo-ffi/include/libneo.h, one <c>LibraryImport</c> per
 /// function, plus its constants and structs. <see cref="LibNeoClient"/> is the
 /// safe wrapper; use these directly only in tests.
 /// </summary>
 /// <remarks>
 /// Buffer ownership (docs/libneo.md, "Rules"): every input buffer is copied by
-/// Go before the call returns, so a pinned span (<c>fixed</c>) is enough and
+/// the core before the call returns, so a pinned span (<c>fixed</c>) is enough and
 /// nothing is ever freed on the C# side; a buffer passed to a callback is
 /// valid only during that call. libneo hands out no memory to free: there is
 /// no <c>neo_free</c>. <see cref="neo_version"/> is static storage.
@@ -48,7 +48,7 @@ public static unsafe partial class LibNeo
     public const byte ContextLoopback = 31;
 
     /// <summary>
-    /// The library's version line, e.g. "libneo v1.2.3 (protocol 2, go1.24 windows/arm64)".
+    /// The library's version line, e.g. "libneo 0.1.0 (protocol 2, Rust windows/aarch64)".
     /// The string is owned by libneo and lives for the whole process.
     /// </summary>
     public static string Version => Marshal.PtrToStringUTF8(neo_version()) ?? "";

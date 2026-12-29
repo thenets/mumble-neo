@@ -57,7 +57,7 @@ server/                       Go module github.com/thenets/mumble-neo/server
   internal/voice/             immutable routing snapshot and the datagram router
   internal/acl/               permission engine (a port of murmur's ACL/group rules)
   internal/mumble/            the gateway for stock Mumble clients (wire format, OCB2, bridge)
-  cmd/libneo/                 the protocol stack as a C library, for the native apps
+  cmd/libneo/                 the former Go C library of the native apps, kept as a reference (core/ replaced it)
   internal/store/             Store interface, sqlite and in-memory implementations
   internal/certs/             dev, rotating QUIC, file and ACME certificates
   internal/web/               the embedded SPA, /healthz, /api/v1/info
@@ -72,7 +72,7 @@ web/                          the web client (Vite, React, TypeScript)
   src/state/ src/components/  UI state and React components
   integration/                browser end-to-end suites
 desktop-tauri/                a desktop shell around the server's page in Tauri 2 (Rust, the system web view; macOS first)
-macos/                        the native macOS app (SwiftUI, Swift audio, libneo: server/cmd/libneo)
+macos/                        the native macOS app (SwiftUI, Swift audio, libneo: the Rust core in core/)
 ios/                          the native iPhone app (an xcodegen project over macos/'s Swift package)
 dotnet/                       the .NET projects the Windows and Linux apps share (core, audio, video, native bindings, updates)
 windows/                      the native Windows app (WinUI 3, C# on .NET 9, WASAPI, libneo.dll); windows/vm/ its test VM

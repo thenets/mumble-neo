@@ -281,26 +281,26 @@ desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smo
 
 # --- native macOS app (macos/) ---------------------------------------------------------
 #
-# SwiftUI on top of the Go protocol core: server/cmd/libneo built as a static
-# library into macos/Frameworks/LibNeo.xcframework (macos/scripts/libneo.sh),
-# and the VP9 codec (libvpx + dotnet/scripts/neo_vpx.c) into
+# SwiftUI on top of the Rust client core: core/neo-ffi built as static
+# archives into macos/build/libneo-rs/LibNeo.xcframework, with the header and
+# module map of core/neo-ffi/include (macos/scripts/libneo-rs.sh), and the VP9
+# codec (libvpx + dotnet/scripts/neo_vpx.c) into
 # macos/Frameworks/NeoVpx.xcframework (macos/scripts/vpx.sh), then the SwiftPM package in macos/, then "macos/build/Mumble Neo.app"
 # (macos/scripts/bundle.sh, ad-hoc signed with the hardened runtime unless
-# MACOS_SIGN_IDENTITY names a certificate). Needs a Mac with Xcode and Go
-# (macos/scripts/toolchain.sh says what is missing). Host tests raise no
-# prompts; tests that open audio devices or the Keychain run only with
-# NEO_DEVICE_TESTS=1 (in the test VM), and the end-to-end suite only with
-# MACOS_GATE=1.
-# Keep Go as the default until the platform suites establish parity.
-NEO_CORE ?= go
-export NEO_CORE
-LIBNEO_BUILD = $(if $(filter rust,$(NEO_CORE)),macos/scripts/libneo-rs.sh,macos/scripts/libneo.sh)
+# MACOS_SIGN_IDENTITY names a certificate). Needs a Mac with Xcode and Rust
+# with the Apple targets (core/scripts/README.md; macos/scripts/toolchain.sh
+# says what is missing). Host tests raise no prompts; tests that open audio
+# devices or the Keychain run only with NEO_DEVICE_TESTS=1 (in the test VM),
+# and the end-to-end suite only with MACOS_GATE=1.
+# The Go cgo library (server/cmd/libneo, macos/scripts/libneo.sh) is kept only
+# as a reference; no app or release build uses it.
+LIBNEO_BUILD = macos/scripts/libneo-rs.sh
 
 .PHONY: rust-core rust-interop
 rust-core: ## Format, lint, test and verify the Rust ABI and license inventory
 	core/scripts/test.sh
 
-rust-interop: ## Exercise both C libraries and the Rust client against Go servers
+rust-interop: ## Exercise the Rust client against the Go reference library and Go servers (reads the Go reference in server/cmd/libneo)
 	@test -x server/bin/mumble-neo || $(MAKE) server
 	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/run.sh
 	core/interop/live.sh
@@ -309,7 +309,7 @@ rust-interop: ## Exercise both C libraries and the Rust client against Go server
 MACOS_APP := macos/build/Mumble Neo.app
 
 .PHONY: macos-libneo macos-vpx macos macos-run macos-dist macos-test macos-e2e
-macos-libneo: macos-vpx ## Build the LibNeo and NeoVpx frameworks for macOS (NEO_CORE=go or rust)
+macos-libneo: macos-vpx ## Build the LibNeo (Rust core) and NeoVpx frameworks for macOS
 	$(LIBNEO_BUILD)
 
 macos-vpx: ## Native macOS app: build macos/Frameworks/NeoVpx.xcframework, the VP9 codec (libvpx + neo_vpx.c; arm64; UNIVERSAL=1 adds x86_64)
@@ -368,7 +368,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 #
 # The iPhone app reuses the macOS app's SwiftPM package (macos/, its library
 # products) and its two xcframeworks, which gain iOS slices (ios-arm64 and
-# ios-arm64-simulator; IOS=1 macos/scripts/libneo.sh and vpx.sh) next to the
+# ios-arm64-simulator; IOS=1 macos/scripts/libneo-rs.sh and vpx.sh) next to the
 # macOS one. ios/project.yml is an xcodegen spec: ios/MumbleNeo.xcodeproj is
 # generated from it on every build (gitignored), with macos/Package.resolved
 # as its pins. Built for the simulator, unsigned, into ios/build/; a device
@@ -404,7 +404,7 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
 .PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-install ios-test ios-icons ios-e2e
-ios-libneo: ios-vpx ## Build the LibNeo and NeoVpx frameworks for iOS devices and simulators (NEO_CORE=go or rust)
+ios-libneo: ios-vpx ## Build the LibNeo (Rust core) and NeoVpx frameworks for iOS devices and simulators
 	IOS=1 $(LIBNEO_BUILD)
 
 ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
@@ -417,10 +417,9 @@ WATCH_APP := $(WATCH_BUILD)/Build/Products/Debug-watchsimulator/MumbleNeoWatch.a
 WATCH_XCODE = xcodebuild -quiet -project ios/MumbleNeoCompanion.xcodeproj -configuration Debug -derivedDataPath $(WATCH_BUILD) $(IOS_PACKAGES)
 .PHONY: watch-project watch watch-test watch-run watch-companion watch-e2e
 
-watch-project watch watch-companion watch-run watch-test watch-e2e: export NEO_CORE := rust
 watch-project:
 	ios/scripts/watch-opus.sh
-	macos/scripts/libneo-rs.sh
+	IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
 	cd ios && $(XCODEGEN) generate --quiet --spec watch.yml
 	mkdir -p ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 	cp macos/Package.resolved ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
@@ -506,11 +505,12 @@ ios-e2e: ios ## Native iOS app: the end-to-end suite on two simulators (IOS_SIM,
 
 # --- shared .NET code of the native clients (dotnet/) ----------------------------------
 #
-# C# (.NET 9) over the same Go protocol core, shared by the Windows app
+# C# (.NET 9) over the same Rust client core, shared by the Windows app
 # (windows/) and the Linux one: the portable projects (Neo.Proto, Neo.Native,
 # Neo.Core, Neo.Audio, Neo.Live, Neo.Shell; dotnet/Neo.sln) build and test on
-# this host. server/cmd/libneo and the vendored libopus are cross-built with
-# zig into dotnet/native/<rid>/ (dotnet/scripts/native.sh): libneo.dll and
+# this host. core/neo-ffi (cargo, with zig as the cross linker) and the
+# vendored libopus are cross-built into dotnet/native/<rid>/
+# (dotnet/scripts/native.sh): libneo.dll and
 # opus.dll (win-*), libneo.so and libopus.so (linux-*), plus the host's for
 # the tests. dotnet/scripts/toolchain.sh says what is missing on the host.
 DOTNET ?= $(shell dotnet/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotnet)

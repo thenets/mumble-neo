@@ -111,7 +111,7 @@ NeoKit    Engine protocol, LiveEngine, FakeEngine, mapping, reducer and AppModel
 NeoAudio  AVAudioEngine (VPIO), gate, auto level, Opus, reorder, playout, PLC, mixer
 COpus     libopus 1.5.2          NeoProto   swift-protobuf, generated
 NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/scripts/vpx.sh)
-──────────── C ABI: libneo.h (LibNeo.xcframework, server/cmd/libneo) ────────────
+──────────── C ABI: libneo.h (LibNeo.xcframework, Rust core/neo-ffi) ────────────
 ```
 
 Everything under NeoApp's line is shared with the iPhone app; the

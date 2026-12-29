@@ -39,11 +39,12 @@ make ios-e2e     # the end-to-end suite on two simulators (below)
 make ios-icons   # regenerate the app icon from the Android art (committed)
 ```
 
-- **The xcframeworks:** `make ios-libneo` (`IOS=1 macos/scripts/libneo.sh`)
+- **The xcframeworks:** `make ios-libneo` (`IOS=1 macos/scripts/libneo-rs.sh`,
+  the Rust core; see [libneo](libneo.md))
   and `make ios-vpx` (`IOS=1 macos/scripts/vpx.sh`) add the `ios-arm64`
   (devices) and `ios-arm64-simulator` slices to
-  `macos/Frameworks/LibNeo.xcframework` and `NeoVpx.xcframework`, keeping a
-  current macOS slice. There are arm64 slices only, so there is no Intel
+  `macos/build/libneo-rs/LibNeo.xcframework` and
+  `macos/Frameworks/NeoVpx.xcframework`, keeping a current macOS slice. There are arm64 slices only, so there is no Intel
   simulator. `make ios` runs both.
 - **The project:** `make ios-project` generates `ios/MumbleNeo.xcodeproj`
   from `ios/project.yml` on every build (git-ignored, never edited by hand)

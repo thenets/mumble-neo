@@ -100,8 +100,8 @@ keeps the microphone gated independently of echo cancellation support.
 ## Physical acceptance
 
 Run `make watch-project ios-vpx` and open
-`ios/MumbleNeoCompanion.xcodeproj` with `NEO_CORE=rust` and `IOS_TEAM_ID`
-set in the build environment. Provision the iPhone, watch and widget targets.
+`ios/MumbleNeoCompanion.xcodeproj` with `IOS_TEAM_ID` set in the build
+environment. Provision the iPhone, watch and widget targets.
 Enable `group.org.thenets.mumbleneo.ios.watch` for the watch app and its
 widget. Install the companion on a paired development phone and watch.
 

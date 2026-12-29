@@ -120,12 +120,11 @@ const DESKTOP = { 'desktop-tauri-test': 'desktop-tauri/test/smoke.mjs' }
 const APP_ICONS = /^design\/icons\/app-icons\//
 const ANDROID = ['android-test', 'android-e2e']
 // The native macOS app (macos/, SwiftPM): gate suites, not make targets of the
-// same name. macos-unit is `make macos-test` (which builds libneo, the Go core
-// in server/cmd/libneo and server/internal/libneo) plus `make
-// proto-swift-check`; macos-e2e is the VM suite. Both skip themselves off a
-// Mac with Xcode (macos/scripts/toolchain.sh), and macos-e2e outside the VM.
-// macos/, every Go package libneo is built from, and the VP9 shim in
-// dotnet/scripts/ (NEO_VPX) select them.
+// same name. macos-unit is `make macos-test` (which builds libneo, the Rust
+// client core in core/) plus `make proto-swift-check`; macos-e2e is the VM
+// suite. Both skip themselves off a Mac with Xcode (macos/scripts/toolchain.sh),
+// and macos-e2e outside the VM. macos/, the Rust crates libneo is built from,
+// and the VP9 shim in dotnet/scripts/ (NEO_VPX) select them.
 const MACOS = ['macos-unit', 'macos-e2e']
 // The iPhone app (ios/, an xcodegen project over the same SwiftPM package):
 // ios-unit is `make ios-test`, the package's platform-neutral tests on the
@@ -139,17 +138,17 @@ const MACOS = ['macos-unit', 'macos-e2e']
 const RUST_CORE = ['rust-core', 'rust-interop']
 const WATCH = ['watch-unit', 'watch-e2e']
 const IOS = ['ios-unit', 'ios-e2e']
-const SHARED_PACKAGE = /^macos\/(Sources\/(?!NeoApp\/)|Tests\/|Package\.(swift|resolved)$|\.swiftpm\/|scripts\/(libneo|vpx)\.sh$)/
+const SHARED_PACKAGE = /^macos\/(Sources\/(?!NeoApp\/)|Tests\/|Package\.(swift|resolved)$|\.swiftpm\/|scripts\/(libneo-rs|vpx)\.sh$)/
 const LIBNEO_CMD = /^server\/cmd\/libneo\//
 // The .NET native clients: gate suites too. dotnet-unit is `make dotnet-test`
 // (the shared projects in dotnet/: libneo and opus cross-built with zig, the
 // host libraries, dotnet test of the portable projects; windows-unit before
 // the move); windows-e2e is the Windows VM suite. dotnet-unit skips itself
-// without dotnet 9, zig and Go (dotnet/scripts/toolchain.sh), windows-e2e
+// without dotnet 9, zig, Rust and Go (dotnet/scripts/toolchain.sh), windows-e2e
 // without WINDOWS_GATE=1 and the VM. linux-unit is `make linux-test` (the
 // Linux app's tests in the mumble-neo-linux VM) and linux-e2e the Linux VM
-// suite, both skipped without LINUX_GATE=1 and the VM. dotnet/, libneo's Go
-// packages and C header, proto/libneo (Neo.Proto) and the vendored libopus
+// suite, both skipped without LINUX_GATE=1 and the VM. dotnet/, libneo's Rust
+// crates and C header, proto/libneo (Neo.Proto) and the vendored libopus
 // select them all (DOTNET_ALL); windows/ selects the Windows ones
 // (WINDOWS_ALL), linux/ both Linux ones, linux/vm/ and linux/test/ linux-e2e.
 const DOTNET = ['dotnet-unit']
@@ -497,7 +496,7 @@ function select(files) {
       why(targets, `${f}: ${reason}`)
       out.push([targets, reason])
     }
-    if (/^(core\/|proto\/|licenses\/(android|core)\/|web\/vendor\/rnnoise\/|scripts\/tools\/protoc|server\/cmd\/libneo\/)/.test(f) ||
+    if (/^(core\/|proto\/|licenses\/(android|core)\/|web\/vendor\/rnnoise\/|scripts\/tools\/protoc)/.test(f) ||
         COPUS.test(f) || NEO_VPX.test(f)) note(ANDROID, 'Android native core, media, notices or protobuf input')
     if (NOTICES_INPUTS.test(f)) note(['notices-check'], 'an input of the third-party notices (make notices)')
 
@@ -508,6 +507,13 @@ function select(files) {
     if (/^(core\/|licenses\/core\/|\.github\/workflows\/rust-core\.yml$|(macos|dotnet)\/scripts\/libneo-rs\.sh$|dotnet\/scripts\/windows-rust-cc\.sh$)/.test(f)) {
       note(RUST_CORE, 'Rust client core, ABI and interop')
       if (/^(core\/|macos\/scripts\/libneo-rs)/.test(f)) note(WATCH, 'watchOS Rust client')
+      // The apps' libneo is the Rust core: core/neo-ffi and what it links.
+      if (/^(core\/(neo-(proto|e2ee|wire|transport|client|ffi)\/|vendor\/|Cargo\.(toml|lock)$)|licenses\/core\/|macos\/scripts\/libneo-rs\.sh$)/.test(f)) {
+        note([...MACOS, ...IOS], 'libneo of the macOS and iOS apps (LibNeo.xcframework)')
+      }
+      if (/^(core\/(neo-(proto|e2ee|wire|transport|client|ffi)\/|vendor\/|Cargo\.(toml|lock)$)|licenses\/core\/|dotnet\/scripts\/(libneo-rs|windows-rust-cc)\.sh$)/.test(f)) {
+        note(DOTNET_ALL, 'libneo of the .NET apps (dotnet/native/<rid>/)')
+      }
     } else if (GLOBAL.some((re) => re.test(f))) {
       note(GATE, 'build / harness file: full gate')
     } else if (/^proto\/libneo\//.test(f)) {
@@ -520,7 +526,7 @@ function select(files) {
       // Sourced only by scripts/tools/*.sh, macos/scripts/*.sh and dotnet/scripts/*.sh.
       note(['proto-check', ...MACOS, ...IOS, ...DOTNET], 'checked directory removal for the generator, macOS / iOS and .NET build scripts')
     } else if (LIBNEO_CMD.test(f)) {
-      note(['go-test', ...MACOS, ...IOS, ...DOTNET_ALL], 'libneo cgo exports / C header (macos-unit and ios-unit build and ABI-check the archives, dotnet-unit the libraries)')
+      note(['go-test', 'rust-interop'], 'the Go reference libneo (no app builds from it; rust-interop compares the Rust core with it)')
     } else if (Object.values(NATIVE_E2E).includes(f)) {
       note([Object.keys(NATIVE_E2E).find((t) => NATIVE_E2E[t] === f)], 'the native app VM suite itself')
     } else if (f.startsWith('windows/vm/')) {
@@ -605,7 +611,7 @@ function serverFile(f, note) {
   if (testOnly) return
   if (binary.has(pkg)) note(['notices-check'], `${short} is in server/bin/mumble-neo: its imports decide which Go modules the notices list`)
   if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
-  if (go().libneo.has(pkg)) note([...MACOS, ...IOS, ...DOTNET_ALL], `${short} is in libneo, the macOS, iOS and .NET apps' Go core`)
+  if (go().libneo.has(pkg)) note(['rust-interop'], `${short} is in the Go reference libneo the Rust core is compared with`)
   const tool = SERVER_TOOLS.find((r) => r.re.test(f))
   if (tool) note(tool.suites, tool.why)
   if (!binary.has(pkg)) return

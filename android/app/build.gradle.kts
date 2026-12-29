@@ -219,7 +219,7 @@ val generateNeoProto = tasks.register<GenerateNeoProto>("generateNeoProto") {
 val nativeCore = tasks.register<Exec>("nativeCore") {
     commandLine("bash", "../scripts/native.sh")
     inputs.files(fileTree("../../core") { include("**/src/**", "**/*.toml", "**/build.rs", "Cargo.lock"); exclude("target/**") },
-        fileTree("../../proto"), file("../scripts/native.sh"), file("../../server/cmd/libneo/libneo.h"))
+        fileTree("../../proto"), file("../scripts/native.sh"), file("../../core/neo-ffi/include/libneo.h"))
     outputs.dirs("../build/native/jniLibs")
     outputs.file("../build/native/verifier.aar")
 }

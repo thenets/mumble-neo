@@ -16,7 +16,7 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    # The xcframeworks have arm64 slices only (macos/scripts/libneo.sh,
+    # The xcframeworks have arm64 slices only (macos/scripts/libneo-rs.sh,
     # vpx.sh): no Intel simulator.
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 packages:

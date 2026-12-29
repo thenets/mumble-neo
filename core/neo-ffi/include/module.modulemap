@@ -1,0 +1,4 @@
+module LibNeo {
+    header "libneo.h"
+    export *
+}

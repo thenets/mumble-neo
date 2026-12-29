@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- LibraryImport bindings of libneo (server/cmd/libneo/libneo.h) and opus,
+  <!-- LibraryImport bindings of libneo (core/neo-ffi/include/libneo.h) and opus,
        with a resolver that finds dotnet/native/<rid>/ in development and the
        libraries next to the executable when published. -->
   <PropertyGroup>

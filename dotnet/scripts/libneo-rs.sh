@@ -134,7 +134,7 @@ done
 require_workspace
 
 out="$root/dotnet/native/libneo-rs"
-libneo_headers="$root/server/cmd/libneo"
+libneo_headers="$core_dir/neo-ffi/include"
 for i in "${!rids[@]}"; do
 	rid="${rids[$i]}"
 	target="${targets[$i]}"

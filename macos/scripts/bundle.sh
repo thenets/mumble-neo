@@ -29,10 +29,9 @@ cp "$bin/NeoApp" "$app/Contents/MacOS/MumbleNeo"
 cp "$here/Resources/Info.plist" "$app/Contents/Info.plist"
 cp "$here/Resources/AppIcon.icns" "$app/Contents/Resources/"
 resources="$app/Contents/Resources"
-reports=("$root/licenses/native/THIRD_PARTY_NOTICES.txt" "$root/licenses/apple/SWIFT_NOTICES.txt" "$root/licenses/apple/SPARKLE_NOTICES.txt")
-if [ "${NEO_CORE:-go}" = rust ]; then
-	reports+=("$root/licenses/core/RUST_NOTICES.txt")
-fi
+# The Rust client core's notices last (rust-core.yml compares the tail).
+reports=("$root/licenses/native/THIRD_PARTY_NOTICES.txt" "$root/licenses/apple/SWIFT_NOTICES.txt" "$root/licenses/apple/SPARKLE_NOTICES.txt"
+	"$root/licenses/core/RUST_NOTICES.txt")
 cat "${reports[@]}" > "$resources/THIRD_PARTY_NOTICES.txt"
 textutil -convert rtf -format txt -encoding UTF-8 -output "$resources/Credits.rtf" "$resources/THIRD_PARTY_NOTICES.txt"
 # SwiftPM resource bundles of the dependencies (privacy manifests).

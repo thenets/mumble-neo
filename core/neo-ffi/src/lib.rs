@@ -1,4 +1,4 @@
-//! C ABI for the Mumble Neo client. See server/cmd/libneo/libneo.h for the
+//! C ABI for the Mumble Neo client. See core/neo-ffi/include/libneo.h for the
 //! host's pointer, callback, and lifetime requirements.
 #![deny(unsafe_op_in_unsafe_fn)]
 

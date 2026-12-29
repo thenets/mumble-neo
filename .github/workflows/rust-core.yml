@@ -24,6 +24,7 @@ on:
       - "scripts/affected.mjs"
       - "Makefile"
       - "macos/scripts/libneo-rs.sh"
+      - "macos/Package.swift"
       - "dotnet/scripts/libneo-rs.sh"
       - "dotnet/scripts/windows-rust-cc.sh"
       - "dotnet/scripts/native.sh"
@@ -149,14 +150,13 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
           watch_toolchain=$(awk -F'"' '/^channel =/ { print $2 }' core/watch/rust-toolchain.toml)
           rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src --no-self-update
-      - name: Build the XCFramework
-        run: macos/scripts/libneo-rs.sh
+      - name: Build the XCFramework (macOS universal, iOS and watchOS)
+        run: UNIVERSAL=1 IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
       # Reuse the Apple archives in this job. Keep this development image
       # outside native-release, with no signing secrets or release permissions.
       - name: Package and verify the Rust macOS trial
         if: github.event_name == 'pull_request'
         env:
-          NEO_CORE: rust
           NEO_VERSION: 0.0.0
           NEO_BUILD: ${{ github.run_number }}
           MACOS_SIGN_IDENTITY: "-"

@@ -14,5 +14,6 @@ set -uo pipefail
 command -v xcodebuild >/dev/null 2>&1 && xcodebuild -version >/dev/null 2>&1 ||
 	{ echo "no Xcode (xcodebuild fails; install Xcode and run xcode-select -s /Applications/Xcode.app)"; exit 1; }
 command -v swift >/dev/null 2>&1 || { echo "no swift on PATH (Xcode's toolchain)"; exit 1; }
-command -v "${GO:-go}" >/dev/null 2>&1 || { echo "no go on PATH (libneo is built with Go)"; exit 1; }
+PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
+command -v cargo >/dev/null 2>&1 || { echo "no cargo (libneo is the Rust core in core/; install Rust, see core/scripts/README.md)"; exit 1; }
 exit 0

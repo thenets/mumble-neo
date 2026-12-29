@@ -1,50 +1,87 @@
 # libneo and the native client C ABI
 
-The native macOS, iPhone, Windows and Linux apps use **libneo**. The
-default implementation is Go (`server/cmd/libneo`). On Apple platforms
-`make macos-libneo` packages its static archive in
-`macos/Frameworks/LibNeo.xcframework`. The [iPhone app](ios.md) uses the
-same Swift package and `make ios-libneo` adds the iOS slices.
+Every native app uses **libneo**, the Rust client core in
+[`core/`](../core/Cargo.toml): the macOS, iPhone and watch apps, the
+Windows and Linux apps, and Android. Their debug and release builds all
+compile it from the Rust sources and the protocol schemas in `proto/`.
+The Go library in `server/cmd/libneo` is no longer built by any app,
+package or app test. It is kept as a reference, and only
+`make rust-interop` reads it, to compare the Rust core with it.
 
-The [Android client](android.md) builds the Rust implementation directly.
-The [JNI adapter](../core/neo-android/src/lib.rs) wraps neo-ffi and passes
-the same protobuf payloads and media callbacks to Kotlin. The Android
-build does not use the backend switch below.
+## The contract
 
-## Trying the Rust implementation
+Everything an app needs to call libneo is checked in under
+[`core/neo-ffi/include`](../core/neo-ffi/include):
 
-Select Rust with `NEO_CORE=rust` for the whole build, including Swift
-package resolution. Leave the variable unset to build with Go. Both use
-the same checked-in C header, protobuf schemas and callback contract.
-The Rust framework lives in `macos/build/libneo-rs/LibNeo.xcframework`.
-The .NET build stages the selected dynamic library in the usual RID
-directory. Rebuild the native libraries when switching backends.
+- [`libneo.h`](../core/neo-ffi/include/libneo.h): the functions, the
+  callback and frame structs and the constants (result codes, event kinds,
+  log levels, voice flags, targets and contexts, camera flags and limits).
+- [`module.modulemap`](../core/neo-ffi/include/module.modulemap): the
+  Clang module `LibNeo` that Swift imports (`import LibNeo`).
+- [`proto/libneo/v1/libneo.proto`](../proto/libneo/v1/libneo.proto): the
+  payloads of the byte buffers. Swift gets them from `NeoProto`, C# from
+  `Neo.Proto` and Kotlin from the Android build's generated code.
+- This page: what each one means.
 
-For the macOS comparison, the Rust pull request workflow produces
-`rust-macos-trial`, a universal ad hoc DMG. The native release workflow
-continues to build the Go version. Compare the two builds in separate
-test environments because they share an application identifier and
-settings. The trial is for testing only and is never attached to releases.
+The watch slices add the private host transport of
+[`core/neo-ffi/watch_host.h`](../core/neo-ffi/watch_host.h)
+(`neo_watch_client_new`, `neo_watch_complete`; see [watchOS](watchos.md)).
 
-Install stable Rust with rustfmt and Clippy. The
-[platform build instructions](../core/scripts/README.md) list the
-Apple targets, the pinned watchOS nightly and the .NET toolchains.
+Two checks keep the header equal to the Rust exports:
+
+- `core/interop/check-signatures.sh` generates the declarations with
+  cbindgen (`core/neo-ffi/cbindgen.toml`) and compares every function,
+  typedef and struct field with `libneo.h` through Clang's AST. It needs
+  `cbindgen` 0.29.4 (`cargo install cbindgen --locked --version 0.29.4`);
+  CI installs it.
+- `core/neo-ffi/scripts/abi-check.sh` compiles
+  [`core/neo-ffi/tests/abi_check.c`](../core/neo-ffi/tests/abi_check.c)
+  against `libneo.h`, links it with the Rust shared library and runs it:
+  every prototype links with its exact type, the constants and the struct
+  layouts are the ones the Swift and C# bindings copy, and a client that is
+  not connected answers as this page says. `dotnet/scripts/native.sh` runs
+  it against the library it stages for the host.
+
+The ABI is the one the Go library had: the same symbols, signatures,
+struct layouts, constants, events and protobuf payloads, so the apps'
+bindings, their settings, identity keys and certificate pins carry over
+unchanged.
+
+## Building
+
+Install stable Rust (rustup) with rustfmt and Clippy. The
+[platform build instructions](../core/scripts/README.md) list the Rust
+targets of each platform, the pinned watchOS nightly and the .NET
+toolchains.
+
+| App | Build | libneo comes from |
+|---|---|---|
+| macOS | `make macos`, `make macos-test`, `make macos-dist` | `macos/scripts/libneo-rs.sh`: `macos/build/libneo-rs/LibNeo.xcframework`, arm64 (plus x86_64 with `UNIVERSAL=1`, as `macos-dist` sets) |
+| iPhone | `make ios`, `make ios-test`, `make ios-e2e` | the same script with `IOS=1`: adds the iOS device and simulator slices |
+| watch | `make watch`, `make watch-test`, `make watch-e2e` | the same script with `IOS=1 WATCH=1`: adds arm64 and arm64_32 watchOS and the arm64 watch simulator, built with the nightly in `core/watch/rust-toolchain.toml` (`-Z build-std`) and without the `native` feature |
+| Windows, Linux (.NET) | `make dotnet-native`, `make dotnet-test`, `make windows`, `make linux` | `dotnet/scripts/native.sh` calls `dotnet/scripts/libneo-rs.sh <rid>` and stages `libneo.dll` / `.so` / `.dylib` with `include/libneo.h` in `dotnet/native/<rid>/`; the Windows DLLs are the `*-windows-gnullvm` targets linked by zig, cross-Linux builds use zig with glibc 2.34 |
+| Android | `make android` (Gradle) | `android/scripts/native.sh`: the JNI adapter [`core/neo-android`](../core/neo-android/src/lib.rs) over neo-ffi |
+
+`macos/Package.swift` always takes the framework from
+`macos/build/libneo-rs/`; each run of `libneo-rs.sh` builds every slice it
+was asked for, so a framework never mixes archives of different sources.
+The archives need Security, CoreFoundation and libiconv from the system,
+which `NeoKit` links.
 
 ```sh
-cargo install cbindgen --locked --version 0.29.4
-make rust-core
-make server
-(cd web && npx playwright install chromium)
-make rust-interop
+make rust-core                 # fmt, Clippy, tests, licenses, cbindgen and ABI checks
+core/neo-ffi/scripts/abi-check.sh
 
-# With Xcode and the Apple targets installed
-NEO_CORE=rust make macos-test
-NEO_CORE=rust make ios-e2e
+# Apple (Xcode, rustup targets: core/scripts/README.md)
+make macos-test
+make ios-test ios-e2e
+make watch-test watch-e2e
 
-# With the .NET SDK and native codec build tools installed
-NEO_CORE=rust dotnet/scripts/native.sh host
-dotnet test dotnet/Neo.sln
+# .NET (dotnet 9, zig)
+make dotnet-test
 ```
+
+## Inside the Rust core
 
 The [Rust workspace](../core/Cargo.toml) generates prost types from the
 shared schemas in `neo-proto`. `neo-wire` encodes frames, `neo-e2ee` owns
@@ -55,13 +92,14 @@ reconnect, media and transfers. `neo-ffi` owns handles and the ordered
 certificate pins. It restores its session state after reconnect.
 
 `rust-core` checks formatting, Clippy, unit tests, encryption vectors,
-the dependency license inventory and the cbindgen declarations against
-the canonical header. [Interop tests](../core/interop/README.md) link
-both archives to the same C fixtures. Go and Rust peers exchange voice,
-blobs and VP9 camera frames over QUIC, forced relay and automatic relay
-fallback with UDP blocked. A server restart exercises reconnect and
-camera restoration on each path. Separate live tests check pin rejection,
-session replacement and exact close codes. A [Chromium peer](../core/interop/web/README.md)
+the dependency license inventory, the cbindgen declarations against
+`libneo.h` and the C ABI check. [Interop tests](../core/interop/README.md)
+(`make rust-interop`, which builds the Go reference library) link both
+archives to the same C fixtures: Go and Rust peers exchange voice, blobs
+and VP9 camera frames over QUIC, forced relay and automatic relay fallback
+with UDP blocked. A server restart exercises reconnect and camera
+restoration on each path. Separate live tests check pin rejection, session
+replacement and exact close codes. A [Chromium peer](../core/interop/web/README.md)
 exercises encrypted audio in both directions. Include Rust interop when
 changing the protocol, server or web implementation.
 
@@ -70,10 +108,10 @@ close capsules across HTTP/3 DATA frames. Stream errors carry application
 codes through both transports. A camera bandwidth stop reduces the rate
 once for that group of pictures. Supersession leaves the rate unchanged.
 
-Rust remains opt-in during side-by-side validation. Watch slices build
-without the native sockets feature. The [watch client](watchos.md) uses
-`neo_watch_client_new` to supply URLSession discovery and WebSocket
-callbacks. The regular C constructor and desktop exports stay unchanged.
+Watch slices build without the native sockets feature. The
+[watch client](watchos.md) uses `neo_watch_client_new` to supply
+URLSession discovery and WebSocket callbacks. The regular C constructor
+and desktop exports stay unchanged.
 
 ## Responsibilities
 
@@ -84,23 +122,14 @@ callbacks. The regular C constructor and desktop exports stay unchanged.
   TOFU pins, voice-target resolution, and restoring its own session state
   after a reconnect.
 
-The contract has three parts:
-
-- [`server/cmd/libneo/libneo.h`](../server/cmd/libneo/libneo.h): functions,
-  callbacks, the voice frame struct and the constants.
-- [`proto/libneo/v1/libneo.proto`](../proto/libneo/v1/libneo.proto): the
-  payloads of the byte buffers. Swift gets them from `NeoProto`.
-- This page: what each one means.
-
-The Go implementation is in `server/internal/libneo`, which is pure Go and
-unit-tested against an in-process server. `server/cmd/libneo` holds only the
-cgo exports.
+The contract is [above](#the-contract): `libneo.h`, `libneo.proto` and
+this page.
 
 ## Rules
 
 - **Buffers.**
-  - Every input is a pointer and a length, and Go copies it before the call
-    returns.
+  - Every input is a pointer and a length, and the core copies it before
+    the call returns.
   - A buffer passed to a callback is valid only during that call: copy what
     you keep.
 - **`on_event`.**
@@ -108,7 +137,7 @@ cgo exports.
     queue of 4096 events.
   - These events are **never dropped**: `STATUS`, `SERVER_MESSAGE`, a
     blob's `header` event and its last `done` or `error` event. When the
-    queue is full, the network goroutines wait, so a slow app pushes back on
+    queue is full, the network tasks wait, so a slow app pushes back on
     the server rather than losing roster updates.
   - These events **may be dropped** when the queue is full: `STATS`, `LOG`
     and blob `progress`. The count is in `Stats.events_dropped`, and a WARN
@@ -118,7 +147,7 @@ cgo exports.
     fallback stream reader, and the control reader when it releases frames
     that were held for their key.
 - **`sign`.**
-  - It runs on a Go thread, twice per connection attempt: first the
+  - It runs on a core worker thread, twice per connection attempt: first the
     handshake transcript, then the E2EE agreement key.
   - It must answer promptly and never wait on the main thread.
   - Return 0 and 64 bytes of r‖s (CryptoKit's
@@ -127,13 +156,14 @@ cgo exports.
 - **Callbacks.**
   - They must never block, and never call back into libneo (in particular
     never `neo_client_free`).
-  - Go holds no lock while calling them.
+  - The core holds no lock of its own state while calling them.
   - Plan for Swift: events go into an `AsyncStream` consumed on the main
     actor; voice goes into a lock-protected inbox.
 - **Real-time threads.** Never call libneo from a Core Audio thread: the
   render and IO procs must not call `neo_send_voice`. A TX thread does.
-- **Panics.** A Go panic behind any function is recovered. The call returns
-  `NEO_EPANIC`, and a `LOG` event at ERROR carries the stack.
+- **Panics.** A Rust panic behind any function is caught at the boundary.
+  The call returns `NEO_EPANIC`, and a `LOG` event at ERROR carries the
+  message and backtrace.
 - **Lifetime.** `neo_client_free` waits until no callback is in flight.
   After it returns, no callback for that client ever runs again, so `ctx`
   may be released.
@@ -159,7 +189,7 @@ id (`> 0`).
 
 ### `const char *neo_version(void)`
 
-Returns `"libneo <version> (protocol 2, go<ver> <os>/<arch>)"`. The string
+Returns `"libneo <version> (protocol 2, Rust <os>/<arch>)"`. The string
 has static storage: never free it.
 
 ### `neo_handle neo_client_new(const uint8_t *cfg_pb, size_t cfg_len, const neo_callbacks *cb)`
@@ -233,7 +263,7 @@ What one attempt does, in order:
 ### `int32_t neo_disconnect(neo_handle h)`
 
 Closes the session (close code 0), stops reconnecting and cancels transfers.
-It waits for the connection's goroutines. A `STATUS PHASE_IDLE` follows
+It waits for the connection's tasks. A `STATUS PHASE_IDLE` follows
 unless the client was idle already. Always returns `NEO_OK`.
 
 ### `int32_t neo_retry_now(neo_handle h)`
@@ -499,7 +529,7 @@ its own event queue.
 
 The host owns the camera device, the VP9 encoder and decoder, and drawing.
 The core owns everything else, with the web client's numbers
-(`server/internal/libneo/camera` ports `web/src/video/cameraPlan.ts`,
+(`core/neo-client/src/camera` ports `web/src/video/cameraPlan.ts`,
 `cameraRate.ts`, `cameraWatch.ts`, `playout.ts` and the camera parts of
 `encoder.ts` and `viewers.ts`; docs/protocol.md section 12 is the wire
 contract):
@@ -512,7 +542,7 @@ contract):
   most 1/s per layer, waiting and banking), overshoot correction, the
   top-layer pause, one GOP per `0x05` stream, at most two open per layer;
 - the viewer side: the wanted set, viewer caps, batched `CameraWatch`,
-  `0x15` streams validated (`internal/vp9`) and ordered, a media timeline
+  `0x15` streams validated (VP9 frame checks) and ordered, a media timeline
   and presentation times;
 - stats, and the relay path (everything above works the same over the
   WebSocket relay).
@@ -572,7 +602,7 @@ if (tok > 0)
   the server would reject it; the next frame of the layer is a keyframe)
   or `NEO_ESTATE` (off). Every frame is validated before it is framed, so
   an encoder bug never earns the server's strike.
-- Neither call blocks: frames are written by a goroutine per stream,
+- Neither call blocks: frames are written by a task per stream,
   through a queue bounded by the stream budget, with a 3 s write deadline.
 
 Restarts (a new share id each; viewers keep watching, with their caps):
@@ -638,7 +668,7 @@ resumes at the next keyframe.
 - `neo_camera_frame` and `neo_camera_submit` may be called from the
   capture and encoder threads (any thread, never two at once for the
   same frame token); they never block on the network.
-- `on_camera_frame` runs on one goroutine per watched sender: in order per
+- `on_camera_frame` runs on one task per watched sender: in order per
   sender, concurrently across senders. It must not block: each sender has a
   queue of 64 frames (4 MiB); when it overflows the GOP is given up and a
   reset follows.
@@ -706,8 +736,8 @@ The policy is `desktop-tauri/src/trust.rs`'s.
 
 ## E2EE
 
-The core runs `internal/e2ee/client`, the same state machine as the web
-client's `web/src/e2ee/e2ee.ts`:
+The core runs `core/neo-e2ee` (`client`), the same state machine as the
+web client's `web/src/e2ee/e2ee.ts`:
 
 - a fresh agreement key per connection, announced in Authenticate and signed
   through `sign` (`AnnounceSigned`);
@@ -722,49 +752,23 @@ numbers and the encryption details dialog work from the forwarded
 
 ## Testing
 
-- `cd server && go test ./internal/libneo/...` runs the facade against
-  `internal/neotest` and a `neoclient` peer with E2EE on. It covers:
-  - QUIC, the forced relay, forced QUIC, and the fallback when QUIC is
-    unreachable;
-  - reconnect after a server restart, and `neo_retry_now`;
-  - fatal codes;
-  - TOFU;
-  - a wrong signature;
-  - blobs;
-  - E2EE voice both ways on both transports, including positions,
-    terminators and a whisper through a voice target;
-  - free waiting for a callback in flight;
-  - camera video on QUIC and the forced relay (`camera_integration_test.go`,
-    fed recorded VP9 frames from `internal/vp9/testdata/real`): libneo to a
-    `neoclient` viewer, a `neoclient` camera to libneo, libneo to libneo
-    with replace and a preset change, a refusal over
-    `max_cameras_per_channel`, the server ending the camera on a channel
-    move, a reconnect, a slow `on_camera_frame`, and free while camera
-    frames are in flight. `camera_units_test.go` covers the glue without a
-    server (capability gating, `neo_send` refusing `Camera*`, the roster,
-    the viewer lifecycle, `KeyframeRequest`, server ends, the uplink
-    writer on a stalled stream).
-
-  `go test ./internal/libneo/camera` checks the policy against vectors
-  ported from the web tests (`cameraPlan`, `cameraRate`, `cameraWatch`,
-  `playout`) and the sender and viewer with real and mutated VP9 frames.
-  Add `-race` for the race detector.
-- `cd server && go test -run TestCABICheck -v ./cmd/libneo` (any OS with
-  cgo and a C compiler, not with `-short`) builds the c-archive and
-  compiles and runs `server/cmd/libneo/testdata/abi_check.c` against
-  `libneo.h`: every prototype links, the disconnected answers hold, and the
-  struct layouts (the old `neo_callbacks` and `neo_voice_frame` included)
-  are what the .NET and Swift bindings copy.
-- `cd server && go test -run TestCSmoke -v ./cmd/libneo` (macOS, not with
-  `-short`) builds the c-archive, compiles
-  `server/cmd/libneo/testdata/smoke.c` against `libneo.h` and runs it
-  against a test server. The C program uses the real ABI:
-  - it signs with Security.framework, converting DER to r‖s as the app
-    will;
-  - it connects, reads events, sends, and frees while a callback is in
-    flight.
-
-  It runs inside the `go` gate suite on a Mac.
-- `make macos-libneo` builds the xcframework, then compiles and runs
-  `server/cmd/libneo/testdata/abi_check.c`. That checks every prototype
-  links and checks the answers of a client that is not connected.
+- `make rust-core` (`core/scripts/test.sh`): rustfmt, Clippy (also for
+  the watch build without the `native` feature), the workspace's unit
+  tests, the license inventory, the cbindgen comparison with `libneo.h`
+  and the C ABI check. The live client checks in `core/neo-client/tests`
+  (transports, reconnect, fatal codes, TOFU, blobs, E2EE voice and camera
+  video against a server) run under `make rust-interop`.
+- `core/neo-ffi/scripts/abi-check.sh` alone builds the host's shared
+  library and runs `core/neo-ffi/tests/abi_check.c` (see
+  [The contract](#the-contract)); with a directory argument it checks a
+  library already staged there.
+- The apps' own suites exercise libneo through their bindings against a
+  real server and web clients: `make macos-test` (and the VM suite
+  `make macos-e2e`), `make ios-test` and `make ios-e2e` (two simulators),
+  `make watch-test` and `make watch-e2e` (paired simulators),
+  `make dotnet-test` (`Neo.Native.Tests` against a real server; the
+  Windows and Linux VM suites need `WINDOWS_GATE=1` / `LINUX_GATE=1`) and
+  the Android suites.
+- `make rust-interop` compares the Rust core with the Go reference library
+  (`server/cmd/libneo`) peer to peer, and the Rust client with Chromium.
+  It is the only check that still builds the Go library.

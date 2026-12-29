@@ -9,7 +9,7 @@ namespace Neo.Native.Tests;
 /// <summary>
 /// The binding against a real mumble-neo server (the binary, started by
 /// <see cref="ServerFixture"/>): TOFU, the sync, chat, voice loopback, blobs,
-/// disconnect. As server/cmd/libneo/testdata/smoke.c does from C.
+/// disconnect, through the C ABI of core/neo-ffi/include/libneo.h.
 /// </summary>
 [Collection(ServerCollection.Name)]
 [Trait("Category", "Server")]

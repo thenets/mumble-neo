@@ -20,6 +20,8 @@ now="$(
 	{
 		find Sources -path '*/include/*' -type f -print
 		find Frameworks -name '*.h' -o -name '*.modulemap' 2>/dev/null
+		# LibNeo.xcframework (the Rust core, scripts/libneo-rs.sh).
+		find build/libneo-rs/LibNeo.xcframework -name '*.h' -o -name '*.modulemap' 2>/dev/null || true
 	} | LC_ALL=C sort | while read -r f; do
 		printf '%s %s\n' "$f" "$(shasum -a 256 <"$f" | cut -c1-16)"
 	done | shasum -a 256 | cut -c1-64
