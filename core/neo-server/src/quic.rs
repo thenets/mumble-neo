@@ -79,7 +79,8 @@ const SEND_WINDOW_FLOOR: u64 = 4 * 1200;
 /// send window that follows the congestion window makes writes wait the way
 /// quic-go's do. Datagrams have a buffer of their own and are not held.
 fn send_window(cwnd: u64) -> u64 {
-    cwnd.saturating_add(SEND_WINDOW_SLACK).max(SEND_WINDOW_FLOOR)
+    cwnd.saturating_add(SEND_WINDOW_SLACK)
+        .max(SEND_WINDOW_FLOOR)
 }
 
 /// Keeps `conn`'s send window at its congestion window until it closes.
