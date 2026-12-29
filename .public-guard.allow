@@ -8,3 +8,5 @@
 # than one private range (10/8, 172.16/12).
 *_test.go	^(10|172)[.]
 *.test.ts	^10[.]
+# The Rust server's trusted-proxy unit test (in-file test module): exactly these two addresses.
+core/neo-server/src/relay.rs	^(10[.]200[.]1[.]1|10[.]1[.]2[.]3)$
