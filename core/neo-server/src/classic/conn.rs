@@ -212,7 +212,7 @@ impl Conn {
         }
         if !reason.is_empty() {
             (self.log)(&format!(
-                "mumble-classic: classic connection closed remote={} reason={reason:?}",
+                "classic connection closed component=mumble-classic remote={} reason={reason:?}",
                 self.remote
             ));
         }
@@ -366,7 +366,7 @@ impl Conn {
             Ok(neo_read) => {
                 let (name, version) = self.client.get().cloned().unwrap_or_default();
                 (self.log)(&format!(
-                    "mumble-classic: classic Mumble client joined remote={} session={} name={name:?} version={version} udp_format={} certificate={}",
+                    "classic Mumble client joined component=mumble-classic remote={} session={} name={name:?} version={version:?} udp_format={} certificate={}",
                     self.remote,
                     self.session.load(Ordering::SeqCst),
                     *self.format.lock().unwrap(),
@@ -374,7 +374,15 @@ impl Conn {
                 ));
                 self.run(reader, neo_read).await;
             }
-            Err(_) => self.close(""),
+            Err(e) => {
+                (self.log)(&format!(
+                    "{}classic handshake failed component=mumble-classic remote={} err={:?}",
+                    crate::slog::DEBUG,
+                    self.remote,
+                    e.to_string()
+                ));
+                self.close("");
+            }
         }
         self.close("");
         let _ = writer.await;
@@ -965,7 +973,12 @@ impl Conn {
             // UserStats, QueryUsers, RequestBlob, ContextAction, plugin data
             // and the rest are not bridged; Mumble clients cope with no
             // answer.
-            _ => {}
+            other => (self.log)(&format!(
+                "{}classic message not bridged component=mumble-classic remote={} type={}",
+                crate::slog::DEBUG,
+                self.remote,
+                other.message_type()
+            )),
         }
     }
 

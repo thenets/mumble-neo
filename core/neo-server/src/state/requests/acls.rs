@@ -194,7 +194,7 @@ impl State {
         c.ch.inherit_acl = next.inherit_acl;
         c.acl = next;
         self.log(&format!(
-            "ACL updated: channel={ch} by={} entries={n_entries} groups={n_groups}",
+            "ACL updated channel={ch} by={} entries={n_entries} groups={n_groups}",
             call.session
         ));
         self.acl_changed();

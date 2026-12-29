@@ -158,12 +158,14 @@ impl FileSource {
                     }
                     match src.reload() {
                         Ok(()) => log(&format!(
-                            "tls certificate reloaded: {} (not after {})",
-                            src.cert_file.display(),
+                            "tls certificate reloaded cert={:?} not_after={}",
+                            src.cert_file.display().to_string(),
                             rfc3339(src.not_after_time())
                         )),
                         Err(e) => log(&format!(
-                            "tls certificate reload failed; keeping the previous one: {e}"
+                            "{}tls certificate reload failed; keeping the previous one err={:?}",
+                            crate::slog::WARN,
+                            e.to_string()
                         )),
                     }
                 }

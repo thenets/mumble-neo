@@ -124,7 +124,9 @@ impl Conn {
                     }
                     Err(e) => {
                         (self.log)(&format!(
-                            "mumble-classic: classic voice: no Opus normaliser: {}",
+                            "{}classic voice: no Opus normaliser component=mumble-classic remote={} err={:?}",
+                            crate::slog::WARN,
+                            self.remote,
                             e.0
                         ));
                         return;

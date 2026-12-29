@@ -199,11 +199,13 @@ for check against both binaries. Inside:
 - **Runtime.** The gateway runs on its own two-worker tokio runtime and
   thread, stopped before the session manager shuts down; the classic
   reader is not cancel safe, so each connection reads in its own task.
-- **Flags.** `-classic-listen` (the obsolete name) is still accepted and
-  ignored; `-h` prints the Rust server's own flag subset, in Go's layout.
-- **Logs.** The info and warning lines are Go's; Go's debug-level lines
-  (per-packet drops, resync details) are left out, as the Rust server has
-  no debug level yet.
+- **Flags.** The classic flags are Go's, with Go's defaults and
+  environment names; `-classic-listen`, which Go's server does not have,
+  is refused as in Go. `-h` prints Go's full usage (see "Flags and
+  environment" in `server.md`).
+- **Logs.** The info and warning lines are Go's, and so are the gateway's
+  debug lines (handshake failed, rate limited, message not bridged) at
+  `-log-level debug`.
 
 ## The cross test
 

@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use neo_server::{
-    acme, admin, assets, certs, classic, cli, config, meta, origin, quic, relay, server, session,
-    state, store, web,
+    acme, admin, assets, certs, classic, cli, config, gopath, meta, origin, quic, relay, server,
+    session, slog, state, store, web,
 };
 
 /// The host part of a URL (Go: `url.URL.Hostname`): no user info, no port,
@@ -42,7 +42,7 @@ fn classic_gateway(
         .map_err(|e| format!("-mumble-classic-tls-cert: {e}"))?;
         f.watch(certs::FILE_POLL, log.clone());
         log(&format!(
-            "tls: classic Mumble certificate files {} (not after {})",
+            "tls: classic Mumble certificate files cert={:?} not_after={}",
             a.classic_tls_cert,
             certs::rfc3339(f.not_after_time())
         ));
@@ -130,7 +130,7 @@ fn cert_hosts(a: &cli::Args) -> Vec<String> {
     hosts
 }
 
-type Log = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+type Log = slog::Log;
 
 /// The certificate sources of the two listeners (Go `setupCerts`).
 struct Tls {
@@ -145,7 +145,7 @@ struct Tls {
 
 fn setup_certs(a: &cli::Args, data_dir: &std::path::Path, log: &Log) -> Result<Tls, String> {
     if !a.acme_domains.is_empty() {
-        let dir = data_dir.join("acme");
+        let dir = gopath::join_path(data_dir, "acme");
         let mut o = acme::Options::new(a.acme_domains.clone(), dir.clone());
         o.email = a.acme_email.clone();
         o.directory = a.acme_directory.clone();
@@ -153,9 +153,9 @@ fn setup_certs(a: &cli::Args, data_dir: &std::path::Path, log: &Log) -> Result<T
         o.log = log.clone();
         let src = acme::Acme::new(o)?;
         log(&format!(
-            "tls: ACME for {} (cache {})",
-            a.acme_domains.join(","),
-            dir.display()
+            "tls: ACME domains=\"[{}]\" cache={:?}",
+            a.acme_domains.join(" "),
+            dir.display().to_string()
         ));
         return Ok(Tls {
             mode: "acme",
@@ -173,7 +173,7 @@ fn setup_certs(a: &cli::Args, data_dir: &std::path::Path, log: &Log) -> Result<T
         )?;
         src.watch(certs::FILE_POLL, log.clone());
         log(&format!(
-            "tls: certificate files {} (not after {})",
+            "tls: certificate files cert={:?} not_after={}",
             a.tls_cert,
             certs::rfc3339(src.not_after_time())
         ));
@@ -189,11 +189,18 @@ fn setup_certs(a: &cli::Args, data_dir: &std::path::Path, log: &Log) -> Result<T
     // Development: one long-lived self-signed TCP certificate in
     // <data-dir>/tls (accept the browser warning once) and a rotating QUIC
     // certificate pinned by hash.
-    let tcp = server::dev_source(&data_dir.join("tls"), &cert_hosts(a))?;
+    let dir = gopath::join_path(data_dir, "tls");
+    let tcp = server::dev_source(&dir, &cert_hosts(a))?;
     let quic = certs::Rotating::new(certs::RotatingOptions {
         hosts: cert_hosts(a),
         ..Default::default()
     })?;
+    log(&format!(
+        "tls: development certificates (self-signed HTTPS, rotating QUIC certificate pinned via /api/v1/info) https_cert={:?}",
+        gopath::join_path(&dir, server::DEV_CERT_FILE)
+            .display()
+            .to_string()
+    ));
     Ok(Tls {
         mode: "dev",
         tcp,
@@ -250,11 +257,12 @@ fn watch_signals(
                                 if let Some(f) = &files {
                                     match f.reload() {
                                         Ok(()) => log(&format!(
-                                            "SIGHUP: tls certificate reloaded (not after {})",
+                                            "SIGHUP: tls certificate reloaded not_after={}",
                                             certs::rfc3339(f.not_after_time())
                                         )),
                                         Err(e) => log(&format!(
-                                            "SIGHUP: tls certificate reload failed; keeping the previous one: {e}"
+                                            "{}SIGHUP: tls certificate reload failed; keeping the previous one err={e:?}",
+                                            slog::WARN
                                         )),
                                     }
                                 }
@@ -274,23 +282,18 @@ fn watch_signals(
         });
 }
 
-/// The configuration the session layer reads: Go's defaults, then the flags
-/// (`-server-name`, `-max-users`, `-server-password` and the rest of
-/// `config::FLAGS`), then checked as Go's `Validate` and `CheckSettings` do.
+/// The configuration the session layer reads (`cli::session_config`),
+/// checked as Go's `config.Validate` checks it: every problem, one per line.
 fn session_config(a: &cli::Args) -> Result<config::Config, String> {
-    let mut cfg = config::Config::default();
-    cfg.server_name = a.server_name.clone();
-    cfg.max_users = a.max_users;
-    cfg.server_password = a.server_password.clone();
-    for (name, value) in &a.session {
-        cfg.set_flag(name, value)?;
-    }
-    cfg.validate()?;
-    cfg.check_settings()?;
+    let cfg = cli::session_config(a)?;
+    cli::validate(a, &cfg)?;
     Ok(cfg)
 }
 
 fn main() -> ExitCode {
+    let argv0 = std::env::args()
+        .next()
+        .unwrap_or_else(|| "mumble-neo".into());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env = |k: &str| std::env::var(k).ok();
     // The offline admin subcommands (Go: `runAdmin`): any error exits 1.
@@ -304,18 +307,28 @@ fn main() -> ExitCode {
             }
         };
     }
-    let a = match cli::parse(&args, &env) {
+    let environ: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    let a = match cli::parse_full(&args, &env, &environ) {
         Ok(a) => a,
-        Err(e) => {
+        Err(cli::Error::Flag(e)) => {
             // Go's flag package: message and usage to stderr, exit 2.
-            eprintln!("{e}");
+            eprint!("{e}\n{}", cli::usage(&argv0));
             return ExitCode::from(2);
+        }
+        Err(cli::Error::Env(e)) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
         }
     };
     if a.help {
         // Go's flag package (ExitOnError): the usage to stderr, exit 0.
-        eprint!("{}", cli::usage());
+        eprint!("{}", cli::usage(&argv0));
         return ExitCode::SUCCESS;
+    }
+    for name in &a.unknown_env {
+        eprintln!("mumble-neo: warning: {name} matches no flag and is ignored");
     }
     if a.version {
         println!("{}", meta::version_line(meta::VERSION, meta::COMMIT));
@@ -334,12 +347,22 @@ fn main() -> ExitCode {
             }
         };
     }
+    // Go's app.Run: the configuration is checked (every problem reported,
+    // exit 1), then the log is set up from -log-level and -log-format.
+    let cfg = match session_config(&a) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let log: Log = slog::Logger::stderr(&a.log_level, &a.log_format).into_log();
     // Like Go's: the data directory is created if needed and neo.db is opened
     // (and migrated) before the server listens, so a bad or too-new database
     // stops the start. The store closes, checkpointing the WAL, on exit.
     let data_dir = std::path::Path::new(&a.data_dir);
     let store = std::fs::create_dir_all(data_dir)
-        .map_err(|e| format!("create {}: {e}", data_dir.display()))
+        .map_err(|e| format!("-data-dir: {}", gopath::path_error("mkdir", data_dir, &e)))
         .and_then(|()| store::Store::open_dir(data_dir).map_err(|e| e.to_string()));
     let store = match store {
         Ok(s) => s,
@@ -349,17 +372,19 @@ fn main() -> ExitCode {
         }
     };
     let store = std::sync::Arc::new(store);
-    let log: std::sync::Arc<dyn Fn(&str) + Send + Sync> =
-        std::sync::Arc::new(|line| eprintln!("mumble-neo: {line}"));
+    // Go's videoTranscoder, the first step of building the backend.
+    if let Err(e) = neo_server::transcode::resolve(
+        &a.video_transcode,
+        &a.ffmpeg,
+        cfg.video_transcode_max,
+        std::env::var("PATH").ok().as_deref(),
+        &log,
+    ) {
+        eprintln!("mumble-neo: start backend: {e}");
+        return ExitCode::FAILURE;
+    }
     // Channels, ACLs and bans are loaded from the store, and the admin
     // bootstrap token is armed, before anything listens.
-    let cfg = match session_config(&a) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("mumble-neo: {e}");
-            return ExitCode::from(2);
-        }
-    };
     let mut sopts = session::Options::new(cfg, store.clone(), meta::VERSION);
     sopts.log = log.clone();
     sopts.voice_tap = match neo_server::voice::tap_from_env() {
@@ -446,7 +471,11 @@ fn main() -> ExitCode {
     opts.sessions = Some(Box::new(move || m.sessions()));
     let handler = std::sync::Arc::new(web::Handler::new(opts));
     if !handler.ui_build().is_empty() {
-        eprintln!("mumble-neo: web client ui_build={}", handler.ui_build());
+        log(&format!(
+            "web client ui_build={:?} web_dir={:?}",
+            handler.ui_build(),
+            a.web_dir
+        ));
     }
     // One admission state for WebTransport and the relay: the per-IP rate and
     // the cap on sessions in their handshake count both together.
@@ -463,13 +492,19 @@ fn main() -> ExitCode {
     let mut ropts = relay::Options::new(admission, sessions.relay_handler());
     ropts.log = log.clone();
     ropts.alt_svc = Some(alt_svc);
-    // Validated by cli::parse already.
-    ropts.trusted_proxies = relay::parse_trusted_proxies(&a.trusted_proxies).unwrap_or_default();
+    ropts.trusted_proxies = match relay::parse_trusted_proxies(&a.trusted_proxies) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("mumble-neo: -trusted-proxies: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let relay = relay::Relay::new(ropts);
     if a.allow_any_origin {
-        eprintln!(
-            "mumble-neo: -allow-any-origin: any web page may open WebTransport sessions to this server; use only for development"
-        );
+        log(&format!(
+            "{}-allow-any-origin: any web page may open WebTransport sessions to this server; use only for development",
+            slog::WARN
+        ));
     }
     let quic = match quic::Server::start(qopts) {
         Ok(s) => s,
@@ -491,12 +526,16 @@ fn main() -> ExitCode {
         let stop = std::sync::Arc::new(tokio::sync::Notify::new());
         stops.push(stop.clone());
         if let Ok(addr) = l.local_addr() {
-            eprintln!("mumble-neo: plain HTTP for a reverse proxy on {addr}");
+            log(&format!("plain HTTP for a reverse proxy listen={addr}"));
         }
-        let (h, r) = (handler.clone(), relay.clone());
+        let (h, r, lg) = (handler.clone(), relay.clone(), log.clone());
         std::thread::spawn(move || {
             if let Err(e) = server::serve_plain_until(l, h, Some(r), stop) {
-                eprintln!("mumble-neo: http: {e}");
+                lg(&format!(
+                    "{}listener failed err={:?}",
+                    slog::ERROR,
+                    format!("http: {e}")
+                ));
             }
         });
     }
@@ -511,10 +550,14 @@ fn main() -> ExitCode {
             };
             let stop = std::sync::Arc::new(tokio::sync::Notify::new());
             stops.push(stop.clone());
-            let h = std::sync::Arc::new(acme.http01());
+            let (h, lg) = (std::sync::Arc::new(acme.http01()), log.clone());
             std::thread::spawn(move || {
                 if let Err(e) = server::serve_plain_until(l, h, None, stop) {
-                    eprintln!("mumble-neo: acme http-01: {e}");
+                    lg(&format!(
+                        "{}listener failed err={:?}",
+                        slog::ERROR,
+                        format!("acme http-01: {e}")
+                    ));
                 }
             });
         }
@@ -536,32 +579,37 @@ fn main() -> ExitCode {
         stops.push(stop.clone());
         let tcp = tcp_stop.clone();
         let s = stop.clone();
+        let lg = log.clone();
         classic_thread = Some((
             stop,
             std::thread::spawn(move || {
                 if let Err(e) = gw.serve_until(cln, cudp, s) {
-                    eprintln!("mumble-neo: listener failed; shutting down: mumble classic: {e}");
+                    lg(&format!(
+                        "{}listener failed; shutting down err={:?}",
+                        slog::ERROR,
+                        format!("mumble classic: {e}")
+                    ));
                     tcp.notify_one();
                 }
             }),
         ));
-        eprintln!(
-            "mumble-neo: classic Mumble clients accepted: their audio, and the audio of every channel they are in, is decrypted by this server (not end-to-end encrypted); -mumble-classic=false turns them off listen={} port={port}",
+        log(&format!(
+            "{}classic Mumble clients accepted: their audio, and the audio of every channel they are in, is decrypted by this server (not end-to-end encrypted); -mumble-classic=false turns them off listen={:?} port={port}",
+            slog::WARN,
             a.classic_listen
-        );
+        ));
     }
-    watch_signals(stops, tls.files.clone(), log);
-    eprintln!(
-        "mumble-neo (rust) {} listening on https://{} (tls {})",
-        meta::version_line(meta::VERSION, meta::COMMIT),
+    watch_signals(stops, tls.files.clone(), log.clone());
+    // Go's logListening.
+    log(&format!(
+        "mumble-neo listening (HTTPS on tcp, HTTP/3 + WebTransport on udp) listen={:?} port={} tls={} urls={:?}",
         a.listen,
-        tls.mode
-    );
-    for f in &a.ignored {
-        eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
-    }
+        udp.port(),
+        tls.mode,
+        format!("[{}]", listening_urls(&a.listen, udp.port()).join(" "))
+    ));
     let result = server::serve_until_with(listener, handler, Some(relay), tcp_stop, tcp_tls);
-    eprintln!("mumble-neo: shutting down");
+    log("shutting down");
     // The classic clients go first (their neo sessions end with them), as
     // in Go.
     if let Some((stop, t)) = classic_thread {
@@ -571,7 +619,11 @@ fn main() -> ExitCode {
     sessions.shutdown();
     quic.shutdown();
     if let Err(e) = store.close() {
-        eprintln!("mumble-neo: close store: {e}");
+        log(&format!(
+            "{}backend close err={:?}",
+            slog::WARN,
+            e.to_string()
+        ));
     }
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -580,4 +632,43 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The URLs the server can be opened at (Go: `logListening`): the `-listen`
+/// host, or with an unspecified one the loopback address and the address
+/// the default route leaves from (Go lists every IPv4 interface address;
+/// the standard library cannot enumerate them).
+fn listening_urls(listen: &str, port: u16) -> Vec<String> {
+    let (host, _) = cli::split_host_port_go(listen).unwrap_or_default();
+    let unspecified = host.is_empty()
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_unspecified());
+    let hosts: Vec<String> = if unspecified {
+        let mut h = vec!["127.0.0.1".to_string()];
+        // A UDP "connect" picks the route and sends nothing.
+        let routed = std::net::UdpSocket::bind("0.0.0.0:0").ok().and_then(|s| {
+            s.connect("192.0.2.1:9").ok()?;
+            s.local_addr().ok()
+        });
+        if let Some(addr) = routed
+            && !addr.ip().is_unspecified()
+            && !h.contains(&addr.ip().to_string())
+        {
+            h.push(addr.ip().to_string());
+        }
+        h
+    } else {
+        vec![host]
+    };
+    hosts
+        .iter()
+        .map(|h| {
+            if h.contains(':') {
+                format!("https://[{h}]:{port}")
+            } else {
+                format!("https://{h}:{port}")
+            }
+        })
+        .collect()
 }

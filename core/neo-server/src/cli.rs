@@ -1,11 +1,21 @@
-//! Command line, shaped like Go's `flag` package and the Go server's
-//! `MUMBLE_NEO_<NAME>` environment fallback (server/cmd/mumble-neo/env.go).
+//! The command line, as the Go server's (`server/cmd/mumble-neo`,
+//! `server/internal/config`): every flag of Go's `-h` ([`FLAGS`], checked
+//! against Go's own output by `tests/cli_usage.rs`), parsed by the rules of
+//! Go's `flag` package, each also settable as `MUMBLE_NEO_<NAME>` with
+//! `env.go`'s precedence, then checked as `config.Validate` checks them.
 //!
-//! The flags this server acts on are the fields of [`Args`] (the TLS ones,
-//! `-tls-cert` to `-http-listen`, checked as Go's `config.Validate` checks
-//! them). The other flags the harnesses pass to the Go server are accepted
-//! and ignored (`IGNORED`), so one harness command line serves both
-//! implementations; any other flag is an error, exit 2, like Go's.
+//! The steps and their failures are Go's:
+//! - [`parse_full`]: the command line (an error is the flag package's, which
+//!   prints it and the usage and exits 2; `-h` prints the usage and exits
+//!   0), then the environment for every flag the command line did not set
+//!   (an invalid value is `invalid value "x" for MUMBLE_NEO_X (flag -x): ...`,
+//!   exit 1), and the `MUMBLE_NEO_*` variables that match no flag, which are
+//!   warned about.
+//! - `-version` and `-healthcheck` run before anything is checked.
+//! - [`validate`]: every problem of `config.Validate`, one per line, exit 1.
+
+use crate::config;
+use crate::relay::go_quote;
 
 pub const DEFAULT_LISTEN: &str = ":8443";
 pub const DEFAULT_DATA_DIR: &str = "data";
@@ -13,20 +23,172 @@ pub const DEFAULT_DATA_DIR: &str = "data";
 /// The classic Mumble gateway's default address (murmur's port, TCP and UDP).
 pub const DEFAULT_CLASSIC_LISTEN: &str = ":64738";
 
-/// Flags the Go server has that this server accepts and does not act on yet.
-/// Boolean ones would take no separate value (`-flag=false`); there are
-/// none left.
-const IGNORED_BOOL: &[&str] = &[];
-const IGNORED_VALUE: &[&str] = &[
-    "log-level",
-    "max-attachment-bytes",
-    "name",
-    "classic-listen",
+/// How a flag's value is read (Go: the `flag.Value` behind it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// `fs.StringVar`: any text.
+    Str,
+    /// `fs.BoolVar`: `strconv.ParseBool`; on the command line `-x` alone is
+    /// true and a value needs `-x=false`.
+    Bool,
+    /// `config.uint32Value`: decimal, 32 bits.
+    U32,
+    /// `fs.Uint64Var`: `strconv.ParseUint(s, 0, 64)`.
+    U64,
+    /// `fs.DurationVar`: `time.ParseDuration`.
+    Duration,
+    /// `config.listValue`: comma separated, blanks dropped.
+    List,
+}
+
+impl Kind {
+    /// The type name `flag.PrintDefaults` writes after the flag.
+    fn type_name(self) -> &'static str {
+        match self {
+            Kind::Str => "string",
+            Kind::Bool => "",
+            Kind::U32 | Kind::List => "value",
+            Kind::U64 => "uint",
+            Kind::Duration => "duration",
+        }
+    }
+
+    /// The text of the type's zero value (`flag.isZeroValue`).
+    fn zero(self) -> &'static str {
+        match self {
+            Kind::Str | Kind::List => "",
+            Kind::Bool => "false",
+            Kind::U32 | Kind::U64 => "0",
+            Kind::Duration => "0s",
+        }
+    }
+}
+
+/// One flag: its name, kind, default (as Go's `DefValue` prints it) and
+/// usage text, word for word Go's.
+pub struct Flag {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub default: &'static str,
+    pub usage: &'static str,
+}
+
+const fn f(name: &'static str, kind: Kind, default: &'static str, usage: &'static str) -> Flag {
+    Flag {
+        name,
+        kind,
+        default,
+        usage,
+    }
+}
+
+use Kind::{Bool, Duration as Dur, List, Str, U32, U64};
+
+/// Every flag of the Go server, in `config.RegisterFlags` order, then
+/// `main.go`'s `-acme-http-listen` and `meta.go`'s `-version` and
+/// `-healthcheck`.
+#[rustfmt::skip]
+pub const FLAGS: &[Flag] = &[
+    f("listen", Str, DEFAULT_LISTEN, "host:port for HTTPS (TCP) and HTTP/3 + WebTransport (UDP)"),
+    f("http-listen", Str, "", "also serve plain HTTP (no TLS) on this loopback host:port, for a TLS-terminating reverse proxy on the same machine"),
+    f("public-url", Str, "", "base URL advertised to clients (default: derived from the request Host)"),
+    f("allowed-origins", List, "", "comma-separated Origins allowed to connect (default: same host only)"),
+    f("allow-any-origin", Bool, "false", "accept any Origin (development only)"),
+    f("trusted-proxies", List, "", "comma-separated reverse proxy addresses or CIDRs whose X-Forwarded-For is believed for relay clients (default: none)"),
+    f("data-dir", Str, DEFAULT_DATA_DIR, "directory for neo.db, development certificates and the ACME cache"),
+    f("tls-cert", Str, "", "PEM certificate chain (reloaded on SIGHUP or change)"),
+    f("tls-key", Str, "", "PEM private key for -tls-cert"),
+    f("acme-domains", List, "", "comma-separated domain names to get certificates for via ACME"),
+    f("acme-email", Str, "", "ACME account contact e-mail"),
+    f("acme-directory", Str, "", "ACME directory URL (default: Let's Encrypt production)"),
+    f("server-name", Str, "mumble-neo", "server display name"),
+    f("welcome-text", Str, "", "welcome text shown after joining"),
+    f("welcome-text-file", Str, "", "read the welcome text from this file"),
+    f("server-password", Str, "", "password required from unregistered users"),
+    f("registered-only", Bool, "false", "only admit registered users"),
+    f("admin-token", Str, "", "admin bootstrap token (default: generated and logged on first start)"),
+    f("admin-fingerprints", List, "", "comma-separated identity fingerprints with superuser rights"),
+    f("max-users", U32, "100", "maximum concurrent users"),
+    f("max-bandwidth", U32, "82000", "maximum voice bandwidth per user, bits per second"),
+    f("uplink-bandwidth", U64, "0", "the server's outgoing link capacity, bits per second; the admin status window warns near it (0 = unknown)"),
+    f("text-message-length", U32, "5000", "maximum text message length, bytes"),
+    f("max-avatar-bytes", U32, "131072", "maximum avatar size, bytes"),
+    f("max-attachment-bytes", U32, "4194304", "maximum attachment size, bytes"),
+    f("blob-upload-bytes-per-minute", U32, "8388608", "blob upload bytes per minute per session (0 = unlimited)"),
+    f("blob-uploads-in-flight-bytes", U64, "67108864", "declared bytes of all blob uploads in progress (0 = unlimited)"),
+    f("blob-store-max-bytes", U64, "1073741824", "total bytes of stored blobs (0 = unlimited)"),
+    f("blob-gc-age", Dur, "6h0m0s", "delete unreferenced blobs not stored or fetched for this long"),
+    f("guest-avatar-retention", Dur, "720h0m0s", "forget a guest's remembered avatar after this long without the guest connecting"),
+    f("guest-avatar-max", U32, "1000", "most guest avatars remembered; the least recently used are forgotten first (0 = no limit)"),
+    f("account-retention", Dur, "8760h0m0s", "delete a registered account after this long without it connecting; online, admin and other ACL-named accounts are kept (0 = never)"),
+    f("max-registered-users", U32, "1000", "most registered accounts; registering more is refused (0 = no limit)"),
+    f("max-comment-length", U32, "5000", "maximum comment / channel description length, bytes"),
+    f("inline-text-threshold", U32, "128", "comments/descriptions longer than this are sent by hash"),
+    f("message-limit", U32, "1", "text messages per second per user"),
+    f("message-burst", U32, "5", "text message burst per user"),
+    f("plugin-message-limit", U32, "4", "plugin messages per second per user"),
+    f("plugin-message-burst", U32, "15", "plugin message burst per user"),
+    f("channel-nesting-limit", U32, "10", "maximum channel depth"),
+    f("channel-count-limit", U32, "1000", "maximum number of channels"),
+    f("max-listeners-per-channel", U32, "0", "maximum listeners per channel (0 = unlimited)"),
+    f("max-listeners-per-user", U32, "0", "maximum channels one user may listen to (0 = unlimited)"),
+    f("username-regex", Str, r"[ \-=\w\[\]\{\}\(\)\@\|\.]+", "regular expression a username must match entirely"),
+    f("channel-name-regex", Str, r"[ \-=\w\#\[\]\{\}\(\)\@\|]+", "regular expression a channel name must match entirely"),
+    f("default-channel", U32, "0", "channel id new users join"),
+    f("remember-channel", Bool, "true", "registered users rejoin their last channel"),
+    f("screen-share", Bool, "true", "relay screen shares (VP9 video + Opus audio)"),
+    f("max-video-bandwidth", U32, "4000000", "maximum screen share video bandwidth per share, bits per second"),
+    f("max-video-frame-bytes", U32, "1048576", "largest encoded screen share video frame, bytes"),
+    f("max-video-width", U32, "1920", "largest screen share width, pixels (even)"),
+    f("max-video-height", U32, "1080", "largest screen share height, pixels (even)"),
+    f("max-video-fps", U32, "30", "highest screen share frame rate"),
+    f("max-screen-shares-per-channel", U32, "2", "maximum concurrent screen shares in one channel"),
+    f("max-share-audio-bandwidth", U32, "138000", "maximum screen share audio bandwidth per share, bits per second"),
+    f("video-transcode", Str, "auto", "add a server-transcoded low layer to screen shares: auto (when the ffmpeg binary resolves), on or off"),
+    f("ffmpeg", Str, "ffmpeg", "ffmpeg binary for -video-transcode (a name looked up in PATH, or a path)"),
+    f("video-transcode-max", U32, "4", "most screen share transcoders running at once"),
+    f("camera", Bool, "true", "relay camera video (VP9)"),
+    f("max-camera-bandwidth", U32, "2000000", "maximum video bandwidth per camera (all its layers), bits per second"),
+    f("max-camera-frame-bytes", U32, "262144", "largest encoded camera video frame, bytes"),
+    f("max-camera-width", U32, "1280", "largest camera long side, pixels (even; either orientation)"),
+    f("max-camera-height", U32, "720", "largest camera short side, pixels (even; either orientation)"),
+    f("max-camera-fps", U32, "30", "highest camera frame rate"),
+    f("max-cameras-per-channel", U32, "16", "maximum concurrent cameras in one channel"),
+    f("camera-transcode", Bool, "true", "add a server-transcoded low layer to cameras larger than 320x180 (needs -video-transcode on or auto with ffmpeg)"),
+    f("camera-transcode-max", U32, "4", "most camera transcoders running at once"),
+    f("mumble-classic", Bool, "true", "accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted)"),
+    f("mumble-classic-listen", Str, DEFAULT_CLASSIC_LISTEN, "host:port for classic Mumble clients, TCP (TLS control) and UDP (voice)"),
+    f("mumble-classic-tls-cert", Str, "", "PEM certificate chain for the classic port only (default: the HTTPS certificate); reloaded on change"),
+    f("mumble-classic-tls-key", Str, "", "PEM private key for -mumble-classic-tls-cert"),
+    f("allow-recording", Bool, "false", "allow clients to record"),
+    f("suggest-positional", Bool, "false", "suggest clients enable positional audio"),
+    f("suggest-push-to-talk", Bool, "false", "suggest clients use push-to-talk"),
+    f("log-level", Str, "info", "debug, info, warn or error"),
+    f("log-format", Str, "text", "text or json"),
+    f("web-dir", Str, "", "serve the web client from this directory instead of the embedded build (development)"),
+    f("acme-http-listen", Str, "", "with -acme-domains, also answer ACME HTTP-01 challenges on this address (e.g. :80)"),
+    f("version", Bool, "false", "print the version and exit"),
+    f("healthcheck", Bool, "false", "probe /healthz on the -listen address and exit 0 if healthy (for container health checks)"),
 ];
 
-/// Go's `config.MaxServerNameBytes` and `MaxUsersLimit`.
-const MAX_SERVER_NAME_BYTES: usize = 128;
-const MAX_USERS_LIMIT: u32 = 100_000;
+/// Go's `envExempt`: actions, never set from the environment (a stray
+/// `MUMBLE_NEO_HEALTHCHECK` would turn the server into a probe).
+pub const ENV_EXEMPT: &[&str] = &["healthcheck", "version"];
+
+/// Go's `envPrefix`.
+pub const ENV_PREFIX: &str = "MUMBLE_NEO_";
+
+pub fn flag(name: &str) -> Option<&'static Flag> {
+    FLAGS.iter().find(|f| f.name == name)
+}
+
+/// Go's `envName`: `-allow-any-origin` is `MUMBLE_NEO_ALLOW_ANY_ORIGIN`.
+pub fn env_name(flag: &str) -> String {
+    format!(
+        "{ENV_PREFIX}{}",
+        flag.to_uppercase().replace(['-', '.'], "_")
+    )
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
@@ -79,316 +241,620 @@ pub struct Args {
     /// port only (default: the HTTPS one), reloaded on change.
     pub classic_tls_cert: String,
     pub classic_tls_key: String,
+    /// `-log-level` (debug, info, warn, error) and `-log-format` (text,
+    /// json): the server log (`slog`).
+    pub log_level: String,
+    pub log_format: String,
+    /// `-video-transcode` (auto, on, off) and `-ffmpeg`: the transcoded
+    /// layer (`transcode`).
+    pub video_transcode: String,
+    pub ffmpeg: String,
     /// The other configuration flags the session layer reads
     /// (`config::FLAGS`: `-registered-only`, `-admin-token`, `-welcome-text`,
-    /// the limits, ...), as (name, value) in the order given; a flag not on
-    /// the command line is read from its `MUMBLE_NEO_<NAME>` variable.
+    /// the limits, ...) that the command line or the environment set, as
+    /// (name, value) in `config::FLAGS` order.
     pub session: Vec<(String, String)>,
-    /// Flags accepted but not acted on, in the order given (for a log line).
-    pub ignored: Vec<String>,
+    /// `MUMBLE_NEO_*` variables that match no flag (Go warns about each).
+    pub unknown_env: Vec<String>,
+    /// Every flag's value in effect (default, environment or command line).
+    pub values: std::collections::BTreeMap<&'static str, String>,
 }
 
-fn env_name(flag: &str) -> String {
-    format!(
-        "MUMBLE_NEO_{}",
-        flag.to_uppercase().replace(['-', '.'], "_")
-    )
+impl Args {
+    fn value(&self, name: &str) -> &str {
+        self.values.get(name).map_or("", String::as_str)
+    }
 }
 
-/// Parse `args` (without the program name). `env` looks a variable up; the
-/// command line wins over it, an empty variable counts as unset.
-pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Args, String> {
-    let mut out = Args {
-        help: false,
-        version: false,
-        healthcheck: false,
-        listen: String::new(),
-        data_dir: String::new(),
-        server_name: String::new(),
-        max_users: 0,
-        server_password: String::new(),
-        public_url: String::new(),
-        web_dir: String::new(),
-        allowed_origins: Vec::new(),
-        allow_any_origin: false,
-        trusted_proxies: Vec::new(),
-        tls_cert: String::new(),
-        tls_key: String::new(),
-        acme_domains: Vec::new(),
-        acme_email: String::new(),
-        acme_directory: String::new(),
-        acme_http_listen: String::new(),
-        http_listen: String::new(),
-        classic: true,
-        classic_listen: String::new(),
-        classic_tls_cert: String::new(),
-        classic_tls_key: String::new(),
-        session: Vec::new(),
-        ignored: Vec::new(),
+/// Why parsing stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The flag package's error: printed with the usage, exit 2.
+    Flag(String),
+    /// A bad `MUMBLE_NEO_*` value: `mumble-neo: <it>`, exit 1.
+    Env(String),
+}
+
+/// Go's `strconv.ParseBool` with the flag package's error.
+fn parse_bool(v: &str) -> Result<bool, String> {
+    match v {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => Ok(true),
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok(false),
+        _ => Err("parse error".into()),
+    }
+}
+
+/// Go's `time.ParseDuration`, in nanoseconds (negative ones too, which
+/// `validate` refuses where Go's `Validate` does).
+pub fn parse_duration_ns(v: &str) -> Result<i64, String> {
+    let bad = || "parse error".to_string();
+    let (neg, rest) = match v.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, v),
     };
-    let (mut classic, mut classic_listen) = (None, None);
-    let (mut classic_tls_cert, mut classic_tls_key) = (None, None);
-    let (mut tls_cert, mut tls_key, mut acme_domains, mut acme_email) = (None, None, None, None);
-    let (mut acme_directory, mut acme_http_listen, mut http_listen) = (None, None, None);
-    let (mut allowed_origins, mut allow_any_origin) = (None, None);
-    let mut trusted_proxies = None;
-    let (mut listen, mut data_dir) = (None, None);
-    let (mut server_name, mut max_users, mut server_password, mut public_url, mut web_dir) =
-        (None, None, None, None, None);
+    if rest.starts_with(['-', '+']) {
+        return Err(bad());
+    }
+    let d = config::parse_duration(rest).map_err(|_| bad())?;
+    let ns = i64::try_from(d.as_nanos()).map_err(|_| bad())?;
+    Ok(if neg { -ns } else { ns })
+}
+
+/// The flag's `Value.Set`: the value checked by its kind and kept in a form
+/// `config::Config::set_flag` reads.
+fn set(fl: &Flag, v: &str) -> Result<String, String> {
+    match fl.kind {
+        Kind::Str | Kind::List => Ok(v.to_string()),
+        Kind::Bool => parse_bool(v).map(|b| b.to_string()),
+        Kind::U32 => config::parse_u32(v).map(|n| n.to_string()),
+        Kind::U64 => config::parse_u64(v).map(|n| n.to_string()),
+        Kind::Duration => parse_duration_ns(v).map(|_| v.to_string()),
+    }
+}
+
+fn list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// [`parse_full`] for tests: no environment listing, both errors as text.
+pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Args, String> {
+    parse_full(args, env, &[]).map_err(|e| match e {
+        Error::Flag(s) | Error::Env(s) => s,
+    })
+}
+
+/// Parses `args` (without the program name) as Go's `flag.Parse` does, then
+/// fills each flag the command line did not set from its `MUMBLE_NEO_<NAME>`
+/// variable (`env` looks one up; an empty one counts as unset), as Go's
+/// `parseFlags`. `environ` names the variables set, for the unknown ones.
+pub fn parse_full(
+    args: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+    environ: &[String],
+) -> Result<Args, Error> {
+    let mut values: std::collections::BTreeMap<&'static str, String> = FLAGS
+        .iter()
+        .map(|fl| (fl.name, fl.default.to_string()))
+        .collect();
+    let mut explicit = std::collections::BTreeSet::new();
+    let mut help = false;
     let mut i = 0;
+    // Go's FlagSet.parseOne, until the first non-flag argument or "--".
     while i < args.len() {
-        let arg = &args[i];
+        let s = &args[i];
+        if s.len() < 2 || !s.starts_with('-') {
+            break;
+        }
+        let minuses = if s.as_bytes()[1] == b'-' {
+            if s.len() == 2 {
+                break;
+            }
+            2
+        } else {
+            1
+        };
+        let body = &s[minuses..];
+        if body.is_empty() || body.starts_with(['-', '=']) {
+            return Err(Error::Flag(format!("bad flag syntax: {s}")));
+        }
         i += 1;
-        let body = arg
-            .strip_prefix("--")
-            .or_else(|| arg.strip_prefix('-'))
-            .filter(|b| !b.is_empty() && !b.starts_with('-') && !b.starts_with('='))
-            .ok_or_else(|| format!("bad flag syntax: {arg}"))?;
-        let (name, inline) = match body.split_once('=') {
-            Some((n, v)) => (n, Some(v.to_string())),
+        let (name, inline) = match body[1..].find('=') {
+            Some(at) => (&body[..at + 1], Some(&body[at + 2..])),
             None => (body, None),
         };
-        let mut value = |what: &str| -> Result<String, String> {
-            if let Some(v) = inline.clone() {
-                return Ok(v);
+        let Some(fl) = flag(name) else {
+            if name == "h" || name == "help" {
+                help = true;
+                break;
             }
-            let v = args
-                .get(i)
-                .cloned()
-                .ok_or_else(|| format!("flag needs an argument: -{what}"))?;
-            i += 1;
-            Ok(v)
+            return Err(Error::Flag(format!(
+                "flag provided but not defined: -{name}"
+            )));
         };
-        match name {
-            // Go's flag package stops at -h and prints the usage.
-            "h" | "help" => {
-                out.help = true;
-                return Ok(out);
-            }
-            "mumble-classic" => classic = Some(bool_value(name, inline.as_deref())?),
-            "mumble-classic-listen" => classic_listen = Some(value(name)?),
-            "mumble-classic-tls-cert" => classic_tls_cert = Some(value(name)?),
-            "mumble-classic-tls-key" => classic_tls_key = Some(value(name)?),
-            "version" => out.version = bool_value(name, inline.as_deref())?,
-            "healthcheck" => out.healthcheck = bool_value(name, inline.as_deref())?,
-            "listen" => listen = Some(value(name)?),
-            "data-dir" => data_dir = Some(value(name)?),
-            "server-name" => server_name = Some(value(name)?),
-            "max-users" => max_users = Some(value(name)?),
-            "server-password" => server_password = Some(value(name)?),
-            "public-url" => public_url = Some(value(name)?),
-            "web-dir" => web_dir = Some(value(name)?),
-            "allowed-origins" => allowed_origins = Some(value(name)?),
-            "trusted-proxies" => trusted_proxies = Some(value(name)?),
-            "tls-cert" => tls_cert = Some(value(name)?),
-            "tls-key" => tls_key = Some(value(name)?),
-            "acme-domains" => acme_domains = Some(value(name)?),
-            "acme-email" => acme_email = Some(value(name)?),
-            "acme-directory" => acme_directory = Some(value(name)?),
-            "acme-http-listen" => acme_http_listen = Some(value(name)?),
-            "http-listen" => http_listen = Some(value(name)?),
-            "allow-any-origin" => allow_any_origin = Some(bool_value(name, inline.as_deref())?),
-            n if crate::config::flag_kind(n).is_some() => {
-                let v = if crate::config::flag_kind(n) == Some(true) {
-                    match inline.as_deref() {
-                        None => "true".to_string(),
-                        Some(v) => {
-                            bool_value(n, Some(v))?;
-                            v.to_string()
-                        }
-                    }
-                } else {
-                    value(n)?
-                };
-                out.session.retain(|(k, _)| k != n);
-                out.session.push((n.to_string(), v));
-            }
-            n if IGNORED_BOOL.contains(&n) => {
-                bool_value(n, inline.as_deref())?;
-                out.ignored.push(arg.clone());
-            }
-            n if IGNORED_VALUE.contains(&n) => {
-                let v = value(n)?;
-                out.ignored.push(format!("-{n}={v}"));
-            }
-            _ => return Err(format!("flag provided but not defined: -{name}")),
-        }
-    }
-    let from_env = |flag: &str| env(&env_name(flag)).filter(|v| !v.is_empty());
-    for (name, _) in crate::config::FLAGS {
-        if !out.session.iter().any(|(k, _)| k == name)
-            && let Some(v) = from_env(name)
-        {
-            out.session.push((name.to_string(), v));
-        }
-    }
-    out.listen = listen
-        .or_else(|| from_env("listen"))
-        .unwrap_or_else(|| DEFAULT_LISTEN.into());
-    out.data_dir = data_dir
-        .or_else(|| from_env("data-dir"))
-        .unwrap_or_else(|| DEFAULT_DATA_DIR.into());
-    let string = |v: Option<String>, flag: &str| v.or_else(|| from_env(flag)).unwrap_or_default();
-    out.server_password = string(server_password, "server-password");
-    out.public_url = string(public_url, "public-url");
-    out.web_dir = string(web_dir, "web-dir");
-    out.allowed_origins = string(allowed_origins, "allowed-origins")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    out.trusted_proxies = string(trusted_proxies, "trusted-proxies")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    crate::relay::parse_trusted_proxies(&out.trusted_proxies)
-        .map_err(|e| format!("-trusted-proxies: {e}"))?;
-    out.tls_cert = string(tls_cert, "tls-cert");
-    out.tls_key = string(tls_key, "tls-key");
-    out.acme_domains = string(acme_domains, "acme-domains")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    out.acme_email = string(acme_email, "acme-email");
-    out.acme_directory = string(acme_directory, "acme-directory");
-    out.acme_http_listen = string(acme_http_listen, "acme-http-listen");
-    out.http_listen = string(http_listen, "http-listen");
-    // Go `config.Validate`.
-    if out.tls_cert.is_empty() != out.tls_key.is_empty() {
-        return Err("-tls-cert and -tls-key must be given together".into());
-    }
-    if !out.acme_domains.is_empty() && !out.tls_cert.is_empty() {
-        return Err("-acme-domains and -tls-cert are mutually exclusive".into());
-    }
-    if !out.http_listen.is_empty() {
-        let loopback = split_host_port(&out.http_listen)
-            .and_then(|(h, _)| h.parse::<std::net::IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        if !loopback {
-            return Err(format!(
-                "-http-listen {:?}: want a loopback address and port (e.g. 127.0.0.1:8080): plain HTTP must never leave the machine",
-                out.http_listen
-            ));
-        }
-    }
-    out.classic = match classic {
-        Some(b) => b,
-        None => match from_env("mumble-classic") {
-            Some(v) => bool_value("mumble-classic", Some(&v))?,
-            None => true,
-        },
-    };
-    out.classic_listen = classic_listen
-        .or_else(|| from_env("mumble-classic-listen"))
-        .unwrap_or_else(|| DEFAULT_CLASSIC_LISTEN.into());
-    out.classic_tls_cert = string(classic_tls_cert, "mumble-classic-tls-cert");
-    out.classic_tls_key = string(classic_tls_key, "mumble-classic-tls-key");
-    if out.classic {
-        if split_host_port(&out.classic_listen).is_none() {
-            return Err(format!(
-                "-mumble-classic-listen {:?}: address {}: missing port in address",
-                out.classic_listen, out.classic_listen
-            ));
-        }
-        if out.classic_tls_cert.is_empty() != out.classic_tls_key.is_empty() {
-            return Err("-mumble-classic-tls-cert and -mumble-classic-tls-key go together".into());
-        }
-    }
-    out.allow_any_origin = match allow_any_origin {
-        Some(b) => b,
-        None => match from_env("allow-any-origin") {
-            Some(v) => bool_value("allow-any-origin", Some(&v))?,
-            None => false,
-        },
-    };
-    out.server_name = server_name
-        .or_else(|| from_env("server-name"))
-        .unwrap_or_else(|| "mumble-neo".into());
-    if out.server_name.trim().is_empty() || out.server_name.len() > MAX_SERVER_NAME_BYTES {
-        return Err(format!(
-            "-server-name: must not be empty and at most {MAX_SERVER_NAME_BYTES} bytes"
-        ));
-    }
-    out.max_users = match max_users.or_else(|| from_env("max-users")) {
-        None => 100,
-        Some(v) => v
-            .parse::<u32>()
-            .map_err(|_| format!("invalid value {v:?} for flag -max-users: parse error"))?,
-    };
-    if !(1..=MAX_USERS_LIMIT).contains(&out.max_users) {
-        return Err(format!(
-            "-max-users: must be between 1 and {MAX_USERS_LIMIT}"
-        ));
-    }
-    Ok(out)
-}
-
-fn bool_value(name: &str, inline: Option<&str>) -> Result<bool, String> {
-    match inline {
-        None => Ok(true),
-        Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
-        Some("0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),
-        Some(v) => Err(format!("invalid boolean value {v:?} for -{name}")),
-    }
-}
-
-/// The usage text `-h` prints, in Go's `flag.PrintDefaults` layout: the
-/// flags this server acts on, then the session layer's configuration flags.
-pub fn usage() -> String {
-    #[rustfmt::skip]
-    let flags: &[(&str, &str, &str)] = &[
-        ("acme-directory", "string", "ACME directory URL (default: Let's Encrypt)"),
-        ("acme-domains", "string", "comma-separated domains to get certificates for from an ACME CA"),
-        ("acme-email", "string", "contact e-mail for the ACME account"),
-        ("acme-http-listen", "string", "also answer ACME HTTP-01 challenges on this host:port (e.g. :80)"),
-        ("allow-any-origin", "", "skip the WebTransport Origin check (development only)"),
-        ("allowed-origins", "string", "comma-separated Origins allowed besides the page's own host"),
-        ("data-dir", "string", "data directory (default \"data\")"),
-        ("healthcheck", "", "probe the running server's /healthz and exit"),
-        ("http-listen", "string", "plain HTTP on a loopback host:port, for a reverse proxy that terminates TLS"),
-        ("listen", "string", "host:port for HTTPS (TCP) and HTTP/3 (UDP) (default \":8443\")"),
-        ("max-users", "uint", "maximum concurrent users (default 100)"),
-        ("mumble-classic", "", "accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted) (default true)"),
-        ("mumble-classic-listen", "string", "host:port for classic Mumble clients, TCP (TLS control) and UDP (voice) (default \":64738\")"),
-        ("mumble-classic-tls-cert", "string", "PEM certificate chain for the classic port only (default: the HTTPS certificate); reloaded on change"),
-        ("mumble-classic-tls-key", "string", "PEM private key for -mumble-classic-tls-cert"),
-        ("public-url", "string", "public base URL advertised to clients (default: from the Host header)"),
-        ("server-name", "string", "server display name (default \"mumble-neo\")"),
-        ("server-password", "string", "password unregistered users must supply"),
-        ("tls-cert", "string", "PEM certificate chain for both listeners; reloaded on change and SIGHUP"),
-        ("tls-key", "string", "PEM private key for -tls-cert"),
-        ("trusted-proxies", "string", "comma-separated reverse proxy addresses or CIDRs whose X-Forwarded-For is believed"),
-        ("version", "", "print the version and exit"),
-        ("web-dir", "string", "serve the web client from this directory instead of the embedded one"),
-    ];
-    let mut all: Vec<(String, &str, String)> = flags
-        .iter()
-        .map(|(n, t, h)| (n.to_string(), *t, h.to_string()))
-        .collect();
-    for (n, is_bool) in crate::config::FLAGS {
-        if !all.iter().any(|(m, _, _)| m == n) {
-            all.push((
-                n.to_string(),
-                if *is_bool { "" } else { "string" },
-                "see docs/configuration.md".into(),
-            ));
-        }
-    }
-    all.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut s = String::from("Usage of mumble-neo:\n");
-    for (n, t, h) in all {
-        if t.is_empty() {
-            s.push_str(&format!("  -{n}\n    \t{h}\n"));
+        let v = if fl.kind == Kind::Bool {
+            let v = inline.unwrap_or("true");
+            parse_bool(v).map_err(|e| {
+                Error::Flag(format!(
+                    "invalid boolean value {} for -{name}: {e}",
+                    go_quote(v)
+                ))
+            })?;
+            v.to_string()
         } else {
-            s.push_str(&format!("  -{n} {t}\n    \t{h}\n"));
+            match inline {
+                Some(v) => v.to_string(),
+                None => match args.get(i) {
+                    Some(v) => {
+                        i += 1;
+                        v.clone()
+                    }
+                    None => {
+                        return Err(Error::Flag(format!("flag needs an argument: -{name}")));
+                    }
+                },
+            }
+        };
+        let kept = set(fl, &v).map_err(|e| {
+            Error::Flag(format!(
+                "invalid value {} for flag -{name}: {e}",
+                go_quote(&v)
+            ))
+        })?;
+        values.insert(fl.name, kept);
+        explicit.insert(fl.name);
+    }
+    if help {
+        let mut a = build(values, Vec::new(), Vec::new());
+        a.help = true;
+        return Ok(a);
+    }
+
+    // env.go: in flag name order, the first bad value stops it.
+    let mut sorted: Vec<&Flag> = FLAGS.iter().collect();
+    sorted.sort_by_key(|f| f.name);
+    let mut from_env = std::collections::BTreeSet::new();
+    for fl in &sorted {
+        if ENV_EXEMPT.contains(&fl.name) || explicit.contains(fl.name) {
+            continue;
+        }
+        let name = env_name(fl.name);
+        let Some(v) = env(&name).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let kept = set(fl, &v).map_err(|e| {
+            Error::Env(format!(
+                "invalid value {} for {name} (flag -{}): {e}",
+                go_quote(&v),
+                fl.name
+            ))
+        })?;
+        values.insert(fl.name, kept);
+        from_env.insert(fl.name);
+    }
+    let known: Vec<String> = FLAGS
+        .iter()
+        .filter(|f| !ENV_EXEMPT.contains(&f.name))
+        .map(|f| env_name(f.name))
+        .collect();
+    let mut unknown: Vec<String> = environ
+        .iter()
+        .map(|kv| {
+            kv.split_once('=')
+                .map_or(kv.as_str(), |(k, _)| k)
+                .to_string()
+        })
+        .filter(|k| k.starts_with(ENV_PREFIX) && !known.contains(k))
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+
+    let session: Vec<(String, String)> = config::FLAGS
+        .iter()
+        .filter(|(n, _)| explicit.contains(n) || from_env.contains(n))
+        .map(|(n, _)| (n.to_string(), values[n].clone()))
+        .collect();
+    Ok(build(values, session, unknown))
+}
+
+fn build(
+    values: std::collections::BTreeMap<&'static str, String>,
+    session: Vec<(String, String)>,
+    unknown_env: Vec<String>,
+) -> Args {
+    let s = |n: &str| values.get(n).cloned().unwrap_or_default();
+    let b = |n: &str| values.get(n).is_some_and(|v| v == "true");
+    Args {
+        help: false,
+        version: b("version"),
+        healthcheck: b("healthcheck"),
+        listen: s("listen"),
+        data_dir: s("data-dir"),
+        server_name: s("server-name"),
+        max_users: s("max-users").parse().unwrap_or(0),
+        server_password: s("server-password"),
+        public_url: s("public-url"),
+        web_dir: s("web-dir"),
+        allowed_origins: list(&s("allowed-origins")),
+        allow_any_origin: b("allow-any-origin"),
+        trusted_proxies: list(&s("trusted-proxies")),
+        tls_cert: s("tls-cert"),
+        tls_key: s("tls-key"),
+        acme_domains: list(&s("acme-domains")),
+        acme_email: s("acme-email"),
+        acme_directory: s("acme-directory"),
+        acme_http_listen: s("acme-http-listen"),
+        http_listen: s("http-listen"),
+        classic: b("mumble-classic"),
+        classic_listen: s("mumble-classic-listen"),
+        classic_tls_cert: s("mumble-classic-tls-cert"),
+        classic_tls_key: s("mumble-classic-tls-key"),
+        log_level: s("log-level"),
+        log_format: s("log-format"),
+        video_transcode: s("video-transcode"),
+        ffmpeg: s("ffmpeg"),
+        session,
+        unknown_env,
+        values,
+    }
+}
+
+/// The session layer's configuration: Go's defaults, then `-server-name`,
+/// `-max-users`, `-server-password` and the rest of `config::FLAGS` as the
+/// command line and the environment set them. Not checked: [`validate`].
+pub fn session_config(a: &Args) -> Result<config::Config, String> {
+    let mut cfg = config::Config {
+        server_name: a.server_name.clone(),
+        max_users: a.max_users,
+        server_password: a.server_password.clone(),
+        ..config::Config::default()
+    };
+    for (name, value) in &a.session {
+        // Go keeps a negative duration and refuses it in Validate; the
+        // configuration here holds only non-negative ones, so it is zero
+        // until `validate` reports it.
+        let negative = flag(name).is_some_and(|f| f.kind == Kind::Duration)
+            && parse_duration_ns(value).is_ok_and(|ns| ns < 0);
+        cfg.set_flag(name, if negative { "0" } else { value })?;
+    }
+    Ok(cfg)
+}
+
+/// The text after the flags in `-h` (Go: `addEnvUsage`).
+pub const ENV_USAGE: &str = "\nEvery flag can also be set from the environment as MUMBLE_NEO_<NAME>, upper case\n\
+with dashes as underscores (-allow-any-origin is MUMBLE_NEO_ALLOW_ANY_ORIGIN). A flag given on\n\
+the command line takes precedence over the environment.\n";
+
+/// The usage text `-h` prints: Go's `Usage of <argv0>:`, its
+/// `flag.PrintDefaults` (flags by name, the type, the usage, a default that
+/// is not the zero value), then the note about the environment.
+pub fn usage(argv0: &str) -> String {
+    let mut s = format!("Usage of {argv0}:\n");
+    let mut sorted: Vec<&Flag> = FLAGS.iter().collect();
+    sorted.sort_by_key(|f| f.name);
+    for fl in sorted {
+        let mut line = format!("  -{}", fl.name);
+        let t = fl.kind.type_name();
+        if !t.is_empty() {
+            line.push(' ');
+            line.push_str(t);
+        }
+        line.push_str(if line.len() <= 4 { "\t" } else { "\n    \t" });
+        line.push_str(&fl.usage.replace('\n', "\n    \t"));
+        if fl.default != fl.kind.zero() {
+            if fl.kind == Kind::Str {
+                line.push_str(&format!(" (default {})", go_quote(fl.default)));
+            } else {
+                line.push_str(&format!(" (default {})", fl.default));
+            }
+        }
+        s.push_str(&line);
+        s.push('\n');
+    }
+    s.push_str(ENV_USAGE);
+    s
+}
+
+/// Go's `net.SplitHostPort`, with its errors (`address X: missing port in
+/// address`, ...). An empty port is allowed, as in Go.
+pub fn split_host_port_go(hostport: &str) -> Result<(String, String), String> {
+    let err = |why: &str| Err(format!("address {hostport}: {why}"));
+    let Some(i) = hostport.rfind(':') else {
+        return err("missing port in address");
+    };
+    let (host, j, k);
+    if hostport.starts_with('[') {
+        let Some(end) = hostport.find(']') else {
+            return err("missing ']' in address");
+        };
+        if end + 1 == hostport.len() {
+            return err("missing port in address");
+        } else if end + 1 != i {
+            if hostport.as_bytes()[end + 1] == b':' {
+                return err("too many colons in address");
+            }
+            return err("missing port in address");
+        }
+        host = &hostport[1..end];
+        (j, k) = (1, end + 1);
+    } else {
+        host = &hostport[..i];
+        if host.contains(':') {
+            return err("too many colons in address");
+        }
+        (j, k) = (0, 0);
+    }
+    if hostport[j..].contains('[') {
+        return err("unexpected '[' in address");
+    }
+    if hostport[k..].contains(']') {
+        return err("unexpected ']' in address");
+    }
+    Ok((host.to_string(), hostport[i + 1..].to_string()))
+}
+
+fn split_host_port(s: &str) -> Option<(String, String)> {
+    split_host_port_go(s).ok()
+}
+
+/// What Go's `url.Parse` makes of `raw`: (scheme, host, path), or an error.
+/// Only what `Validate` looks at.
+fn parse_url(raw: &str) -> Result<(String, String, String), ()> {
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(());
+    }
+    let raw = raw.split_once('#').map_or(raw, |(u, _)| u);
+    // getScheme.
+    let mut scheme = String::new();
+    let mut rest = raw;
+    for (i, c) in raw.char_indices() {
+        if c.is_ascii_alphabetic() {
+            continue;
+        }
+        if c.is_ascii_digit() || c == '+' || c == '-' || c == '.' {
+            if i == 0 {
+                break;
+            }
+            continue;
+        }
+        if c == ':' {
+            if i == 0 {
+                return Err(());
+            }
+            scheme = raw[..i].to_ascii_lowercase();
+            rest = &raw[i + 1..];
+        }
+        break;
+    }
+    let rest = if rest.ends_with('?') && rest.matches('?').count() == 1 {
+        &rest[..rest.len() - 1]
+    } else {
+        rest.split_once('?').map_or(rest, |(p, _)| p)
+    };
+    if !rest.starts_with('/') {
+        if !scheme.is_empty() {
+            return Ok((scheme, String::new(), String::new()));
+        }
+        let first = rest.split('/').next().unwrap_or("");
+        if first.contains(':') {
+            return Err(());
+        }
+        return Ok((scheme, String::new(), rest.to_string()));
+    }
+    let Some(after) = rest.strip_prefix("//") else {
+        return Ok((scheme, String::new(), rest.to_string()));
+    };
+    if scheme.is_empty() && rest.starts_with("///") {
+        return Ok((scheme, String::new(), rest.to_string()));
+    }
+    let (authority, path) = match after.find('/') {
+        Some(i) => (&after[..i], &after[i..]),
+        None => (after, ""),
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let valid_port = |p: &str| {
+        p.is_empty() || (p.starts_with(':') && p[1..].bytes().all(|b| b.is_ascii_digit()))
+    };
+    if host.starts_with('[') {
+        let Some(end) = host.rfind(']') else {
+            return Err(());
+        };
+        if !valid_port(&host[end + 1..]) {
+            return Err(());
+        }
+    } else if let Some(i) = host.rfind(':')
+        && !valid_port(&host[i..])
+    {
+        return Err(());
+    }
+    let ok_host = |c: char| {
+        !c.is_ascii() || c.is_ascii_alphanumeric() || "!$&'()*+,;=:[]<>\"-_.~%".contains(c)
+    };
+    if !host.chars().all(ok_host) {
+        return Err(());
+    }
+    Ok((scheme, host.to_string(), path.to_string()))
+}
+
+/// Go's `isAddrOrPrefix`: `netip.ParsePrefix` or `netip.ParseAddr`.
+fn is_addr_or_prefix(s: &str) -> bool {
+    let addr = |a: &str| -> Option<std::net::IpAddr> {
+        if let Some((ip, zone)) = a.split_once('%') {
+            // A zone only on an IPv6 address (netip.ParseAddr).
+            return match ip.parse::<std::net::Ipv6Addr>() {
+                Ok(v6) if !zone.is_empty() => Some(std::net::IpAddr::V6(v6)),
+                _ => None,
+            };
+        }
+        a.parse().ok()
+    };
+    match s.split_once('/') {
+        Some((a, bits)) => {
+            if a.contains('%') {
+                return false;
+            }
+            let Some(ip) = addr(a) else { return false };
+            let digits_ok = !bits.is_empty()
+                && bits.bytes().all(|b| b.is_ascii_digit())
+                && (bits == "0" || !bits.starts_with('0'));
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            digits_ok && bits.parse::<u32>().is_ok_and(|n| n <= max)
+        }
+        None => addr(s).is_some(),
+    }
+}
+
+/// `config.Validate`: every problem of the configuration, in Go's order,
+/// one per line (Go's `errors.Join`). `cfg` is [`session_config`] of `a`.
+pub fn validate(a: &Args, cfg: &config::Config) -> Result<(), String> {
+    let mut errs: Vec<String> = Vec::new();
+    let mut bad = |s: String| errs.push(s);
+
+    if let Err(e) = split_host_port_go(&a.listen) {
+        bad(format!("-listen {}: {e}", go_quote(&a.listen)));
+    }
+    if !a.public_url.is_empty() {
+        let ok = matches!(parse_url(&a.public_url), Ok((s, h, _)) if s == "https" && !h.is_empty());
+        if !ok {
+            bad(format!(
+                "-public-url {}: must be an https:// URL",
+                go_quote(&a.public_url)
+            ));
         }
     }
-    s
+    for o in &a.allowed_origins {
+        let ok = matches!(parse_url(o), Ok((s, h, p)) if !s.is_empty() && !h.is_empty() && (p.is_empty() || p == "/"));
+        if !ok {
+            bad(format!(
+                "-allowed-origins: {} is not an origin (scheme://host[:port])",
+                go_quote(o)
+            ));
+        }
+    }
+    for p in &a.trusted_proxies {
+        if !is_addr_or_prefix(p) {
+            bad(format!(
+                "-trusted-proxies: {} is not an IP address or CIDR",
+                go_quote(p)
+            ));
+        }
+    }
+    if a.data_dir.is_empty() {
+        bad("-data-dir must not be empty".into());
+    }
+    if a.tls_cert.is_empty() != a.tls_key.is_empty() {
+        bad("-tls-cert and -tls-key must be given together".into());
+    }
+    if !a.acme_domains.is_empty() && !a.tls_cert.is_empty() {
+        bad("-acme-domains and -tls-cert are mutually exclusive".into());
+    }
+    for fp in &cfg.admin_fingerprints {
+        if !config::is_fingerprint(fp) {
+            bad(format!(
+                "-admin-fingerprints: {} is not a 64-character lowercase hex SHA-256",
+                go_quote(fp)
+            ));
+        }
+    }
+    if cfg.max_comment_length == 0 || cfg.max_comment_length > config::MAX_TEXT_LENGTH {
+        bad(format!(
+            "-max-comment-length must be between 1 and {}",
+            config::MAX_TEXT_LENGTH
+        ));
+    }
+    for (flag, why) in cfg.setting_problems() {
+        bad(format!("-{flag} {why}"));
+    }
+    if cfg.blob_uploads_in_flight_bytes != 0
+        && cfg.blob_uploads_in_flight_bytes < u64::from(cfg.max_blob_bytes())
+    {
+        bad(format!(
+            "-blob-uploads-in-flight-bytes must be 0 or at least the largest blob limit ({})",
+            cfg.max_blob_bytes()
+        ));
+    }
+    let dur = |n: &str| parse_duration_ns(a.value(n)).unwrap_or(0);
+    const MINUTE: i64 = 60_000_000_000;
+    const HOUR: i64 = 60 * MINUTE;
+    if dur("blob-gc-age") < MINUTE {
+        bad("-blob-gc-age must be at least 1m".into());
+    }
+    if dur("guest-avatar-retention") < HOUR {
+        bad("-guest-avatar-retention must be at least 1h".into());
+    }
+    let retention = dur("account-retention");
+    if retention != 0 && retention < HOUR {
+        bad("-account-retention must be 0 (never) or at least 1h".into());
+    }
+    if cfg.plugin_message_burst == 0 {
+        bad("-plugin-message-burst must be at least 1".into());
+    }
+    if cfg.channel_count_limit == 0 {
+        bad("-channel-count-limit must be at least 1".into());
+    }
+    if !a.http_listen.is_empty() {
+        let loopback = split_host_port(&a.http_listen)
+            .and_then(|(h, _)| h.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| ip.to_canonical().is_loopback());
+        if !loopback {
+            bad(format!(
+                "-http-listen {}: want a loopback address and port (e.g. 127.0.0.1:8080): plain HTTP must never leave the machine",
+                go_quote(&a.http_listen)
+            ));
+        }
+    }
+    if a.classic {
+        if let Err(e) = split_host_port_go(&a.classic_listen) {
+            bad(format!(
+                "-mumble-classic-listen {}: {e}",
+                go_quote(&a.classic_listen)
+            ));
+        }
+        if a.classic_tls_cert.is_empty() != a.classic_tls_key.is_empty() {
+            bad("-mumble-classic-tls-cert and -mumble-classic-tls-key go together".into());
+        }
+    }
+    if let Err(e) = config::compile_full(&cfg.username_regex) {
+        bad(format!("-username-regex: {e}"));
+    }
+    if let Err(e) = config::compile_full(&cfg.channel_name_regex) {
+        bad(format!("-channel-name-regex: {e}"));
+    }
+    if !matches!(a.log_level.as_str(), "debug" | "info" | "warn" | "error") {
+        bad(format!(
+            "-log-level {}: want debug, info, warn or error",
+            go_quote(&a.log_level)
+        ));
+    }
+    if !matches!(a.video_transcode.as_str(), "auto" | "on" | "off") {
+        bad(format!(
+            "-video-transcode {}: want auto, on or off",
+            go_quote(&a.video_transcode)
+        ));
+    }
+    if a.video_transcode != "off" && (a.ffmpeg.is_empty() || cfg.video_transcode_max == 0) {
+        bad(format!(
+            "-video-transcode {} needs -ffmpeg and a -video-transcode-max of at least 1",
+            a.video_transcode
+        ));
+    }
+    if cfg.camera_transcode && cfg.camera_transcode_max == 0 {
+        bad("-camera-transcode needs a -camera-transcode-max of at least 1".into());
+    }
+    if !matches!(a.log_format.as_str(), "text" | "json") {
+        bad(format!(
+            "-log-format {}: want text or json",
+            go_quote(&a.log_format)
+        ));
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("\n"))
+    }
 }
 
 /// `host:port` of the `/healthz` probe for a `-listen` value, as the Go server
@@ -413,345 +879,5 @@ pub fn health_target(listen: &str) -> (String, String) {
     )
 }
 
-fn split_host_port(s: &str) -> Option<(String, String)> {
-    if let Some(rest) = s.strip_prefix('[') {
-        let (host, tail) = rest.split_once(']')?;
-        let port = tail.strip_prefix(':')?;
-        return Some((host.to_string(), port.to_string()));
-    }
-    let (host, port) = s.rsplit_once(':')?;
-    if host.contains(':') || port.is_empty() {
-        return None;
-    }
-    Some((host.to_string(), port.to_string()))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn v(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
-    }
-    fn no_env(_: &str) -> Option<String> {
-        None
-    }
-
-    #[test]
-    fn defaults() {
-        let a = parse(&[], &no_env).unwrap();
-        assert_eq!((a.listen.as_str(), a.data_dir.as_str()), (":8443", "data"));
-        assert!(!a.version && !a.healthcheck);
-    }
-
-    /// The TLS flags, their `MUMBLE_NEO_*` fallbacks and Go's checks.
-    #[test]
-    fn tls_flags_like_go() {
-        let env = |k: &str| (k == "MUMBLE_NEO_ACME_EMAIL").then(|| "ops@example.com".to_string());
-        let a = parse(
-            &v(&[
-                "-acme-domains",
-                " voice.example.com, b.example.com ,",
-                "-acme-directory",
-                "https://acme.example/dir",
-                "-acme-http-listen",
-                ":80",
-                "-http-listen",
-                "[::1]:8080",
-            ]),
-            &env,
-        )
-        .unwrap();
-        assert_eq!(a.acme_domains, ["voice.example.com", "b.example.com"]);
-        assert_eq!(a.acme_email, "ops@example.com");
-        assert_eq!(a.acme_directory, "https://acme.example/dir");
-        assert_eq!(
-            (a.acme_http_listen.as_str(), a.http_listen.as_str()),
-            (":80", "[::1]:8080")
-        );
-        assert!(a.ignored.is_empty());
-
-        let a = parse(&v(&["-tls-cert", "c.pem", "-tls-key=k.pem"]), &no_env).unwrap();
-        assert_eq!(
-            (a.tls_cert.as_str(), a.tls_key.as_str()),
-            ("c.pem", "k.pem")
-        );
-
-        for (args, want) in [
-            (
-                &["-tls-key", "k.pem"][..],
-                "-tls-cert and -tls-key must be given together",
-            ),
-            (
-                &[
-                    "-acme-domains",
-                    "a.example",
-                    "-tls-cert",
-                    "c",
-                    "-tls-key",
-                    "k",
-                ],
-                "-acme-domains and -tls-cert are mutually exclusive",
-            ),
-            (
-                &["-http-listen", "192.168.1.10:80"],
-                "want a loopback address",
-            ),
-            (&["-http-listen", ":8080"], "want a loopback address"),
-            (
-                &["-http-listen", "localhost:8080"],
-                "want a loopback address",
-            ),
-        ] {
-            let e = parse(&v(args), &no_env).unwrap_err();
-            assert!(e.contains(want), "{args:?}: {e}");
-        }
-    }
-
-    #[test]
-    fn version_both_dash_styles() {
-        assert!(parse(&v(&["-version"]), &no_env).unwrap().version);
-        assert!(parse(&v(&["--version"]), &no_env).unwrap().version);
-        assert!(!parse(&v(&["-version=false"]), &no_env).unwrap().version);
-    }
-
-    #[test]
-    fn flags_and_env() {
-        let env = |k: &str| (k == "MUMBLE_NEO_DATA_DIR").then(|| "/d".to_string());
-        let a = parse(
-            &v(&[
-                "-listen",
-                "127.0.0.1:9",
-                "-mumble-classic=false",
-                "-log-level",
-                "info",
-            ]),
-            &env,
-        )
-        .unwrap();
-        assert_eq!(a.listen, "127.0.0.1:9");
-        assert_eq!(a.data_dir, "/d");
-        assert!(!a.classic);
-        assert_eq!(a.ignored, vec!["-log-level=info"]);
-    }
-
-    /// The classic gateway's flags, their defaults (on, :64738), their
-    /// `MUMBLE_NEO_*` fallbacks and Go's checks (made only when it is on).
-    #[test]
-    fn classic_flags_like_go() {
-        let a = parse(&[], &no_env).unwrap();
-        assert!(a.classic);
-        assert_eq!(a.classic_listen, ":64738");
-        assert!(a.classic_tls_cert.is_empty() && a.classic_tls_key.is_empty());
-        let a = parse(
-            &v(&[
-                "-mumble-classic-listen",
-                "127.0.0.1:0",
-                "-mumble-classic-tls-cert=c.pem",
-                "-mumble-classic-tls-key",
-                "k.pem",
-            ]),
-            &no_env,
-        )
-        .unwrap();
-        assert_eq!(
-            (
-                a.classic_listen.as_str(),
-                a.classic_tls_cert.as_str(),
-                a.classic_tls_key.as_str()
-            ),
-            ("127.0.0.1:0", "c.pem", "k.pem")
-        );
-        let env = |k: &str| match k {
-            "MUMBLE_NEO_MUMBLE_CLASSIC" => Some("false".to_string()),
-            "MUMBLE_NEO_MUMBLE_CLASSIC_LISTEN" => Some("[::1]:7".to_string()),
-            _ => None,
-        };
-        let a = parse(&[], &env).unwrap();
-        assert!(!a.classic);
-        assert_eq!(a.classic_listen, "[::1]:7");
-        assert!(parse(&v(&["-mumble-classic"]), &env).unwrap().classic);
-        for (args, want) in [
-            (
-                &["-mumble-classic-listen", "nope"][..],
-                "-mumble-classic-listen \"nope\"",
-            ),
-            (
-                &["-mumble-classic-tls-cert", "c.pem"],
-                "-mumble-classic-tls-cert and -mumble-classic-tls-key go together",
-            ),
-        ] {
-            let e = parse(&v(args), &no_env).unwrap_err();
-            assert!(e.contains(want), "{args:?}: {e}");
-        }
-        // Off, nothing about it is checked.
-        assert!(
-            parse(
-                &v(&["-mumble-classic=false", "-mumble-classic-listen=nope"]),
-                &no_env
-            )
-            .is_ok()
-        );
-    }
-
-    /// `-h` stops parsing and asks for the usage, which lists the flags
-    /// (the integration harness looks for `-mumble-classic-listen` in it).
-    #[test]
-    fn help_lists_the_flags() {
-        assert!(parse(&v(&["-h"]), &no_env).unwrap().help);
-        assert!(
-            parse(&v(&["-listen", ":1", "--help", "-nope"]), &no_env)
-                .unwrap()
-                .help
-        );
-        let u = usage();
-        assert!(u.starts_with("Usage of mumble-neo:\n"));
-        for f in [
-            "-mumble-classic-listen string",
-            "-mumble-classic\n",
-            "-listen string",
-            "-registered-only\n",
-        ] {
-            assert!(u.contains(f), "{f:?} missing from:\n{u}");
-        }
-    }
-
-    #[test]
-    fn media_limit_flags_come_from_the_command_line_or_env() {
-        let env =
-            |k: &str| (k == "MUMBLE_NEO_MAX_SHARE_AUDIO_BANDWIDTH").then(|| "32000".to_string());
-        let a = parse(
-            &v(&[
-                "-max-camera-bandwidth",
-                "150000",
-                "--max-video-frame-bytes=20000",
-            ]),
-            &env,
-        )
-        .unwrap();
-        let get = |n: &str| {
-            a.session
-                .iter()
-                .find(|(k, _)| k == n)
-                .map(|(_, v)| v.as_str())
-        };
-        assert_eq!(get("max-camera-bandwidth"), Some("150000"));
-        assert_eq!(get("max-video-frame-bytes"), Some("20000"));
-        assert_eq!(get("max-share-audio-bandwidth"), Some("32000"));
-        assert!(a.ignored.is_empty());
-    }
-
-    #[test]
-    fn command_line_beats_env() {
-        let env = |k: &str| (k == "MUMBLE_NEO_LISTEN").then(|| ":1".to_string());
-        assert_eq!(parse(&v(&["-listen=:2"]), &env).unwrap().listen, ":2");
-        assert_eq!(parse(&[], &env).unwrap().listen, ":1");
-    }
-
-    #[test]
-    fn web_flags_and_their_defaults() {
-        let a = parse(&[], &no_env).unwrap();
-        assert_eq!(
-            (a.server_name.as_str(), a.max_users, a.web_dir.as_str()),
-            ("mumble-neo", 100, "")
-        );
-        assert!(a.server_password.is_empty() && a.public_url.is_empty());
-        let env = |k: &str| (k == "MUMBLE_NEO_MAX_USERS").then(|| "9".to_string());
-        let a = parse(
-            &v(&[
-                "-server-name=Den",
-                "-server-password",
-                "x",
-                "-public-url=https://v.example.com",
-                "-web-dir",
-                "/w",
-            ]),
-            &env,
-        )
-        .unwrap();
-        assert_eq!(a.server_name, "Den");
-        assert_eq!(a.max_users, 9);
-        assert_eq!(
-            (
-                a.server_password.as_str(),
-                a.public_url.as_str(),
-                a.web_dir.as_str()
-            ),
-            ("x", "https://v.example.com", "/w")
-        );
-        assert!(a.ignored.is_empty());
-    }
-
-    #[test]
-    fn origin_flags_and_env() {
-        let a = parse(&[], &no_env).unwrap();
-        assert!(a.allowed_origins.is_empty() && !a.allow_any_origin);
-        let a = parse(
-            &v(&[
-                "-allowed-origins",
-                "https://a.example, https://b.example,",
-                "-allow-any-origin",
-            ]),
-            &no_env,
-        )
-        .unwrap();
-        assert_eq!(
-            a.allowed_origins,
-            vec!["https://a.example", "https://b.example"]
-        );
-        assert!(a.allow_any_origin && a.ignored.is_empty());
-        let env = |k: &str| match k {
-            "MUMBLE_NEO_ALLOWED_ORIGINS" => Some("https://c.example".to_string()),
-            "MUMBLE_NEO_ALLOW_ANY_ORIGIN" => Some("true".to_string()),
-            _ => None,
-        };
-        let a = parse(&[], &env).unwrap();
-        assert_eq!(a.allowed_origins, vec!["https://c.example"]);
-        assert!(a.allow_any_origin);
-        assert!(
-            !parse(&v(&["-allow-any-origin=false"]), &env)
-                .unwrap()
-                .allow_any_origin
-        );
-    }
-
-    #[test]
-    fn trusted_proxies_flag_env_and_errors() {
-        assert!(parse(&[], &no_env).unwrap().trusted_proxies.is_empty());
-        let a = parse(&v(&["-trusted-proxies", "10.0.0.0/8, 192.0.2.1,"]), &no_env).unwrap();
-        assert_eq!(a.trusted_proxies, vec!["10.0.0.0/8", "192.0.2.1"]);
-        let env = |k: &str| (k == "MUMBLE_NEO_TRUSTED_PROXIES").then(|| "::1".to_string());
-        assert_eq!(parse(&[], &env).unwrap().trusted_proxies, vec!["::1"]);
-        let e = parse(&v(&["-trusted-proxies=nope"]), &no_env).unwrap_err();
-        assert_eq!(e, "-trusted-proxies: not an IP address or CIDR: nope");
-    }
-
-    #[test]
-    fn bad_web_values_are_errors() {
-        for bad in [
-            &["-max-users=0"][..],
-            &["-max-users=100001"],
-            &["-max-users=many"],
-            &["-server-name= "],
-        ] {
-            assert!(parse(&v(bad), &no_env).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn unknown_flag_is_an_error() {
-        let e = parse(&v(&["-nope"]), &no_env).unwrap_err();
-        assert_eq!(e, "flag provided but not defined: -nope");
-        assert!(parse(&v(&["-listen"]), &no_env).is_err());
-    }
-
-    #[test]
-    fn health_target_like_go() {
-        let t = |s| health_target(s);
-        assert_eq!(t("0.0.0.0:8443"), ("127.0.0.1".into(), "8443".into()));
-        assert_eq!(t(":9000"), ("127.0.0.1".into(), "9000".into()));
-        assert_eq!(t("[::]:8443"), ("127.0.0.1".into(), "8443".into()));
-        assert_eq!(t("10.0.0.5:8443"), ("10.0.0.5".into(), "8443".into()));
-        assert_eq!(t("garbage"), ("127.0.0.1".into(), "8443".into()));
-    }
-}
+mod tests;

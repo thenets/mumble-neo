@@ -230,12 +230,17 @@ impl Gateway {
             };
             let remote = canonical(peer);
             if !self.limiter.allow(remote.ip(), Instant::now()) {
+                (self.opts.log)(&format!(
+                    "{}connection rate limited component=mumble-classic remote={remote}",
+                    crate::slog::DEBUG
+                ));
                 continue;
             }
             if self.unauth.fetch_add(1, Ordering::SeqCst) + 1 > self.opts.max_unauthenticated {
                 self.unauth.fetch_sub(1, Ordering::SeqCst);
                 (self.opts.log)(&format!(
-                    "mumble-classic: too many classic connections in the handshake; refusing remote={remote}"
+                    "{}too many classic connections in the handshake; refusing component=mumble-classic remote={remote}",
+                    crate::slog::WARN
                 ));
                 continue;
             }
@@ -309,11 +314,24 @@ impl Gateway {
                 return;
             }
         };
-        let Ok(Ok(tls)) = tls else {
-            self.unauth.fetch_sub(1, Ordering::SeqCst);
-            c.close("");
-            self.untrack(&c);
-            return;
+        let tls = match tls {
+            Ok(Ok(tls)) => tls,
+            failed => {
+                // Go's handshake() includes the TLS one: a failure is
+                // logged at debug level.
+                let err = match failed {
+                    Ok(Err(e)) => format!("tls: {e}"),
+                    _ => "tls: handshake timeout".to_string(),
+                };
+                (self.opts.log)(&format!(
+                    "{}classic handshake failed component=mumble-classic remote={remote} err={err:?}",
+                    crate::slog::DEBUG
+                ));
+                self.unauth.fetch_sub(1, Ordering::SeqCst);
+                c.close("");
+                self.untrack(&c);
+                return;
+            }
         };
         let cert = tls
             .get_ref()

@@ -11,8 +11,9 @@ server stays the reference.
 - `-version` prints `mumble-neo <version> (<commit>)`; the values are the
   build-time `MUMBLE_NEO_VERSION` and `MUMBLE_NEO_COMMIT` (defaults `dev`,
   `unknown`, like Go's).
-- `-listen` (default `:8443`) and `-data-dir`, also from `MUMBLE_NEO_<NAME>`;
-  the command line wins. `-data-dir` is read and not used yet.
+- Go's whole command line: all 80 flags of `cmd/mumble-neo` and
+  `internal/config`, with Go's defaults, parsing, messages and exit codes,
+  each also from `MUMBLE_NEO_<NAME>` (see "Flags and environment" below).
 - HTTPS with the certificate of the TLS mode (development pair, `-tls-cert`
   files or ACME; see "TLS, HTTP/2 and HTTP/3" below), HTTP/1.1 with
   keep-alive and HTTP/2. HTTP/3 and WebTransport are on UDP (next section).
@@ -31,12 +32,80 @@ server stays the reference.
 - Classic Mumble clients on `-mumble-classic-listen` (default `:64738`, TLS
   on TCP and voice on UDP), on by default as in Go; see "The classic Mumble
   gateway" below.
-- `-h` / `-help` prints the usage (the flags this server acts on, Go's
-  `PrintDefaults` layout) to stderr and exits 0, so `run.sh`'s check
-  `"$neo_bin" -h 2>&1 | grep -q -- -mumble-classic-listen` passes.
-- The Go flags the harnesses pass that this server does not act on
-  (`-log-level`, the obsolete `-classic-listen`, ...) are accepted and
-  ignored with a line on stderr; any other flag exits 2.
+- `-h` / `-help` prints Go's usage byte for byte (after the `Usage of`
+  line) to stderr and exits 0.
+
+## Flags and environment (`cli.rs`, `config.rs`, `slog.rs`, `transcode.rs`)
+
+- **The flag set.** `cli::FLAGS` lists Go's 80 flags with Go's usage text,
+  type and default. `tests/fixtures/go-usage.txt` is Go's `-h` output;
+  `cli_usage.rs` `usage_matches_the_go_fixture` and
+  `every_go_flag_has_the_same_default_and_env_name` compare the Rust binary
+  with it, and Go's `cmd/mumble-neo/usage_fixture_test.go`
+  (`TestUsageMatchesRustFixture`) fails when Go's `-h` stops matching it.
+- **Parsing.** Go's `flag` rules: parsing stops at the first non-flag, `--`
+  or `-`; booleans take a value only as `-x=v`; `uint32` flags are decimal
+  only, `uint64` ones take Go's base prefixes and `_`; the error texts
+  (`flag provided but not defined`, `invalid value ... for flag -x: parse
+  error`, `bad flag syntax`) are Go's, followed by the usage, exit 2. Go has
+  no `-name` or `-classic-listen` server flag (they are refused, as in Go;
+  `-name` belongs to `admin`). Tests: `cli::tests`
+  `the_command_line_parses_as_gos_flag_package`,
+  `cli_usage.rs` `a_flag_error_prints_the_usage_and_exits_2`.
+- **Environment.** Go's `env.go`: every flag but `-version` and
+  `-healthcheck` reads `MUMBLE_NEO_<NAME>` (upper case, `-` as `_`) when it
+  is not on the command line; an empty variable is unset; a bad value is
+  `mumble-neo: invalid value "x" for MUMBLE_NEO_X (flag -x): ...`, exit 1; a
+  `MUMBLE_NEO_*` variable matching no flag is a warning. Ported Go tests:
+  `env_name_like_go` (`TestEnvName`), `env_fills_unset_flags`,
+  `command_line_beats_env`, `empty_env_keeps_default`,
+  `invalid_env_names_the_variable`, `action_flags_ignore_env`,
+  `unknown_env_is_reported`, `every_flag_gets_env_for_free`
+  (`TestLaterFlagsGetEnvForFree`), `usage_mentions_env`,
+  `health_target_like_go` (`TestHealthURL`), `every_config_flag_has_env`;
+  on the binary, `cli_usage.rs` `the_environment_is_read_like_go`.
+- **Validation.** Go's `Config.Validate` in Go's order, every problem on its
+  own line, `mumble-neo: ...`, exit 1 (TLS mode, addresses, URLs, origins,
+  fingerprints, trusted proxies, limits, retention floors, camera and
+  transcoding rules); negative durations are parsed and refused here, as in
+  Go. Tests: `validate_rejects_like_go`, `defaults_validate_and_flags_apply`,
+  `addresses_and_urls_read_like_go`, `limit_flags_reach_the_session_config`,
+  `cli_usage.rs` `validation_reports_every_problem_with_exit_1`.
+- **Logging.** `-log-level debug|info|warn|error` and `-log-format
+  text|json` select Go's `slog` handlers: the same `time=... level=... msg=...
+  key=value` text (quoting by Go's rules) or JSON records, on stderr. The
+  server's lines carry Go's messages and attributes, and Go's debug lines
+  (classic handshakes and rate limits, messages not bridged, transport
+  sessions) are emitted at debug. Tests: `slog::tests`, `cli_usage.rs`
+  `the_log_level_and_format_are_gos`,
+  `debug_shows_the_classic_gateways_debug_lines`. Differences: times are UTC
+  (Go uses local time; the image runs in UTC), and the `urls` attribute of
+  the listening line lists loopback and the default-route address, not every
+  interface.
+- **`-max-attachment-bytes`** limits uploads as Go's `blob_server.go` does
+  (the blob tests in `session.rs`) and is checked by Validate
+  (`limit_flags_reach_the_session_config`).
+- **Transcoding.** `-video-transcode off|auto|on`, `-ffmpeg`,
+  `-video-transcode-max`, `-camera-transcode`, `-camera-transcode-max` are
+  parsed and validated like Go's, and `-ffmpeg` is looked up and probed like
+  Go's `transcode.Available` (an encoder `libvpx-vp9` and a `vp9` decoder):
+  `auto` without a usable ffmpeg logs Go's line, `on` without one stops the
+  start (`mumble-neo: start backend: -video-transcode on: ...`). The
+  transcoded layer itself (Go's `video/transcode.go` and its forwarder
+  wiring) is **not ported**: with a usable ffmpeg the server warns that
+  shares get no transcoded layer and advertises none. Tests:
+  `transcode::tests` (`look_path_like_go`, `available_like_go`,
+  `resolve_like_go`, and `a_real_ffmpeg_is_probed_like_go`, which skips
+  without ffmpeg).
+- **`-uplink-bandwidth`** is read and reported as `ServerStatus.network
+  .uplink_bits` (`session.rs`
+  `the_status_reports_the_uplink_bandwidth_flag`); Go's `monitor` figures
+  (load and traffic) are not ported, so the rest of `network` stays zero.
+- **Production defaults.** The defaults are Go's (the fixture test checks
+  every one), and the image's `MUMBLE_NEO_LISTEN=0.0.0.0:8443` and
+  `MUMBLE_NEO_DATA_DIR=/data`, its `-healthcheck` probe (which reads the same
+  environment) and its ports (8443 and 64738, TCP and UDP, classic on) apply
+  to this binary unchanged. The `Dockerfile` still builds the Go server.
 
 ## HTTP/3 and WebTransport (`quic.rs`, `certs.rs`, `origin.rs`)
 
@@ -517,10 +586,9 @@ covers it. Unit tests are named `module::tests::name`; the others are in
   `accounts_unused_for_the_retention_are_deleted_and_the_kept_ones_stay`,
   `an_account_retention_of_zero_never_deletes`; the flags and their floors:
   `config::tests::durations_parse_like_go_and_the_retention_flags_are_checked`,
-  `relay_bin.rs` `the_retention_flags_are_read_and_checked_like_go`. One
-  difference: a negative duration is refused when parsed (exit 2 with
-  "invalid value ... must not be negative"), where Go parses it and
-  `Validate` refuses it with the floor's message.
+  `relay_bin.rs` `the_retention_flags_are_read_and_checked_like_go`. A
+  negative duration is parsed and refused by the validation with the floor's
+  message, exit 1, as in Go (`cli::tests` `validate_rejects_like_go`).
 
 ## Offline administration (`admin.rs`)
 
@@ -536,10 +604,11 @@ registers the key (`-name` for a new account) and adds it to the root's
 `settings` lists what `ServerConfigSet` stored and `-reset NAME,...|all`
 forgets entries by flag or field name. They work on the same database as
 Go's, so a running server (either one) must be restarted to see a change.
-One difference: a path in an error is printed as given (`./data/neo.db`),
-where Go cleans it (`data/neo.db`). Tests: the unit tests in `admin.rs`
-(Go's `admin_test.go` cases with the exact output) and `tests/admin_bin.rs`
-(the built binary: stdout, stderr and exit codes).
+Paths are joined and cleaned as Go's `filepath.Join` does (`./data/` gives
+`data/neo.db`; `gopath.rs`). Tests: the unit tests in `admin.rs` (Go's
+`admin_test.go` cases with the exact output), `gopath::tests`, and
+`tests/admin_bin.rs` (the built binary: stdout, stderr and exit codes;
+`admin_paths_are_cleaned_like_go` matches the Go binary's output).
 
 ## Voice and video parity (`voice.rs`, `video.rs`)
 
@@ -584,7 +653,8 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   `MUMBLE_NEO_*` variables) are read and checked with Go's messages,
   advertised in `ServerConfig`, and enforced on live streams (0x14 over the
   bandwidth, 0x10 for a frame over the size, share audio dropped over its
-  rate). The transcoding flags are not ported.
+  rate). The transcoding flags are read, checked and probed like Go's;
+  the transcoded layer is not ported (see "Flags and environment").
 
 Tests: `voice::tests`, `video::tests` (a viewer connection that blocks; the
 layer ladder, switches, overflow, superseding keyframes, paused layers and
@@ -604,7 +674,7 @@ cross test. In the binary:
   `-mumble-classic-tls-cert` / `-mumble-classic-tls-key` (given together;
   the pair is polled every 10 s and reloaded on change), each also from
   `MUMBLE_NEO_<NAME>`. With the gateway on, a listen address without a port
-  and a cert without its key are errors (exit 2), as in Go; with it off they
+  and a cert without its key are errors (exit 1), as in Go; with it off they
   are not checked.
 - Without the classic pair the gateway serves the HTTPS certificate (the
   development pair, `-tls-cert` files or ACME, a client with no SNI getting

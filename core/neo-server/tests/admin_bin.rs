@@ -103,3 +103,44 @@ fn an_admin_error_is_printed_to_stderr_with_exit_1() {
     // Nothing was created by the failed commands.
     assert!(!dir.path().join("missing").exists());
 }
+
+/// A relative `-data-dir` (`./data/`, the way an operator types it): the
+/// message names the directory as given and the file as Go's
+/// `filepath.Join` cleans it, `data/neo.db`, exactly as the Go binary does.
+#[test]
+fn admin_paths_are_cleaned_like_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+            .arg("admin")
+            .args(args)
+            .env_remove("MUMBLE_NEO_DATA_DIR")
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    for (args, want) in [
+        (
+            &["users", "-data-dir", "./data/"][..],
+            "mumble-neo: no database in ./data/: stat data/neo.db: no such file or directory\n",
+        ),
+        (
+            &["settings", "-data-dir", "./a/../data"],
+            "mumble-neo: no database in ./a/../data: stat data/neo.db: no such file or directory\n",
+        ),
+        (
+            &["channel", "x", "-data-dir", ".//data/."],
+            "mumble-neo: no database in .//data/. (start the server once first): stat data/neo.db: no such file or directory\n",
+        ),
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(text(&out.stderr), want, "{args:?}");
+    }
+    // The default directory, relative too.
+    let out = run(&["users"]);
+    assert_eq!(
+        text(&out.stderr),
+        "mumble-neo: no database in data: stat data/neo.db: no such file or directory\n"
+    );
+}

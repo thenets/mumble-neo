@@ -90,7 +90,7 @@ impl State {
                 }
             }
             self.log(&format!(
-                "registration expired: user_id={} name={:?} last_used={}",
+                "registration expired user_id={} name={:?} last_used={}",
                 u.id,
                 u.name,
                 last_use(&u)
@@ -295,7 +295,7 @@ impl State {
         }));
         self.session_perms_changed(t);
         self.log(&format!(
-            "user registered: session={t} name={name:?} user_id={uid} by={}",
+            "user registered session={t} name={name:?} user_id={uid} by={}",
             call.session
         ));
         call.result = Some(pb::Result {
@@ -368,7 +368,7 @@ impl State {
                 .map_err(|e| self.store_status("delete user", e))?;
             self.acl_changed();
             self.log(&format!(
-                "registration removed: user_id={uid} name={:?} by={}",
+                "registration removed user_id={uid} name={:?} by={}",
                 u.name, call.session
             ));
             return Ok(());

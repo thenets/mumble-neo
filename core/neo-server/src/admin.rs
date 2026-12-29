@@ -48,7 +48,7 @@ struct Flags {
 }
 
 /// Go's `strconv.ParseUint(s, 0, 64)` with its error texts.
-fn parse_uint(s0: &str) -> Result<u64, &'static str> {
+pub(crate) fn parse_uint(s0: &str) -> Result<u64, &'static str> {
     const SYNTAX: &str = "parse error";
     if s0.is_empty() {
         return Err(SYNTAX);
@@ -204,25 +204,13 @@ impl Flags {
     }
 }
 
-/// An `std::io::Error` as Go prints its `*PathError`: `op path: reason`,
-/// the reason in lower case without the error number.
-fn path_error(op: &str, path: &Path, e: &std::io::Error) -> String {
-    let mut why = e.to_string();
-    if let Some(i) = why.find(" (os error ") {
-        why.truncate(i);
-    }
-    let mut chars = why.chars();
-    let why = match chars.next() {
-        Some(c) => c.to_lowercase().chain(chars).collect(),
-        None => why,
-    };
-    format!("{op} {}: {why}", path.display())
-}
+use crate::gopath::path_error;
 
 /// Opens `<dir>/neo.db`, which must exist; `hint` follows the directory in
-/// the error.
+/// the error, and the file is named as Go's `filepath.Join` writes it
+/// (`./data` gives `data/neo.db`).
 fn open_existing(dir: &str, hint: &str) -> Result<Store, String> {
-    let db = Path::new(dir).join(store::FILE_NAME);
+    let db = crate::gopath::join_path(Path::new(dir), store::FILE_NAME);
     if let Err(e) = std::fs::metadata(&db) {
         return Err(format!(
             "no database in {dir}{hint}: {}",
@@ -728,6 +716,23 @@ mod tests {
         assert_eq!(
             admin(&["users", "-data-dir", &missing], &no_env).unwrap_err(),
             format!("no database in {missing}: stat {missing}/neo.db: no such file or directory")
+        );
+        // The file is named as Go's filepath.Join cleans it; the directory
+        // as given.
+        let unclean = format!("{d}/./x/../missing//");
+        for cmd in ["users", "settings"] {
+            assert_eq!(
+                admin(&[cmd, "-data-dir", &unclean], &no_env).unwrap_err(),
+                format!(
+                    "no database in {unclean}: stat {missing}/neo.db: no such file or directory"
+                )
+            );
+        }
+        assert_eq!(
+            admin(&["channel", "c", "-data-dir", &unclean], &no_env).unwrap_err(),
+            format!(
+                "no database in {unclean} (start the server once first): stat {missing}/neo.db: no such file or directory"
+            )
         );
         // Go's flag package messages, then the usage.
         for (a, want) in [

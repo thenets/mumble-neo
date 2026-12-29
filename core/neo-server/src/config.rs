@@ -89,6 +89,16 @@ pub struct Config {
     pub max_camera_height: u32,
     pub max_camera_fps: u32,
     pub max_cameras_per_channel: u32,
+    /// `-uplink-bandwidth`: the server's outgoing link capacity in bits/s
+    /// (0 = unknown), reported in the status window's network section.
+    pub uplink_bandwidth: u64,
+    /// `-video-transcode-max`: screen share transcoders running at once.
+    pub video_transcode_max: u32,
+    /// `-camera-transcode`: cameras larger than 320x180 get a transcoded
+    /// layer too (when transcoding is on).
+    pub camera_transcode: bool,
+    /// `-camera-transcode-max`: camera transcoders running at once.
+    pub camera_transcode_max: u32,
 }
 
 impl Default for Config {
@@ -147,6 +157,10 @@ impl Default for Config {
             max_camera_height: 720,
             max_camera_fps: 30,
             max_cameras_per_channel: 16,
+            uplink_bandwidth: 0,
+            video_transcode_max: 4,
+            camera_transcode: true,
+            camera_transcode_max: 4,
         }
     }
 }
@@ -263,6 +277,10 @@ pub const FLAGS: &[(&str, bool)] = &[
     ("max-camera-height", false),
     ("max-camera-fps", false),
     ("max-cameras-per-channel", false),
+    ("uplink-bandwidth", false),
+    ("video-transcode-max", false),
+    ("camera-transcode", true),
+    ("camera-transcode-max", false),
 ];
 
 /// Whether `name` is a flag of [`FLAGS`]; `Some(is_bool)` if so.
@@ -279,35 +297,23 @@ fn parse_bool(v: &str) -> Result<bool, String> {
     }
 }
 
-/// Go's `strconv.ParseUint(s, 0, 32)`: a prefix picks the base, `_` may
-/// separate digits.
-fn parse_u32(v: &str) -> Result<u32, String> {
-    let (digits, radix) = if let Some(r) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
-        (r, 16)
-    } else if let Some(r) = v.strip_prefix("0b").or_else(|| v.strip_prefix("0B")) {
-        (r, 2)
-    } else if let Some(r) = v.strip_prefix("0o").or_else(|| v.strip_prefix("0O")) {
-        (r, 8)
-    } else if v.len() > 1 && v.starts_with('0') {
-        (&v[1..], 8)
-    } else {
-        (v, 10)
-    };
-    let cleaned: String;
-    let digits = if radix != 10 || v.contains('_') {
-        cleaned = digits.replace('_', "");
-        cleaned.as_str()
-    } else {
-        digits
-    };
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("parse error".into());
+/// Go's `config.uint32Value.Set`: `fmt.Sscan` into a uint64, kept only when
+/// the trimmed text is exactly the number's decimal form and it fits 32
+/// bits; so no sign, base prefix, leading zero or `_`.
+pub fn parse_u32(v: &str) -> Result<u32, String> {
+    let bad = || "want an unsigned 32-bit integer".to_string();
+    let t = v.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) || (t.len() > 1 && t.starts_with('0'))
+    {
+        return Err(bad());
     }
-    u32::from_str_radix(digits, radix).map_err(|_| "parse error".into())
+    t.parse::<u32>().map_err(|_| bad())
 }
 
-fn parse_u64(v: &str) -> Result<u64, String> {
-    v.parse::<u64>().map_err(|_| "parse error".into())
+/// Go's `flag.Uint64Var`: `strconv.ParseUint(s, 0, 64)`, with the flag
+/// package's "parse error" / "value out of range".
+pub fn parse_u64(v: &str) -> Result<u64, String> {
+    crate::admin::parse_uint(v).map_err(String::from)
 }
 
 /// Go's `time.ParseDuration` ("1h30m", "1.5h", "300ms", "0"). The flags
@@ -408,6 +414,8 @@ impl Config {
             "suggest-push-to-talk" => self.suggest_push_to_talk = parse_bool(value).map_err(bad)?,
             "screen-share" => self.screen_share = parse_bool(value).map_err(bad)?,
             "camera" => self.camera = parse_bool(value).map_err(bad)?,
+            "camera-transcode" => self.camera_transcode = parse_bool(value).map_err(bad)?,
+            "uplink-bandwidth" => self.uplink_bandwidth = parse_u64(value).map_err(bad)?,
             "blob-uploads-in-flight-bytes" => {
                 self.blob_uploads_in_flight_bytes = parse_u64(value).map_err(bad)?
             }
@@ -451,6 +459,8 @@ impl Config {
                     "max-camera-height" => &mut self.max_camera_height,
                     "max-camera-fps" => &mut self.max_camera_fps,
                     "max-cameras-per-channel" => &mut self.max_cameras_per_channel,
+                    "video-transcode-max" => &mut self.video_transcode_max,
+                    "camera-transcode-max" => &mut self.camera_transcode_max,
                     _ => return Err(format!("flag provided but not defined: -{name}")),
                 };
                 *slot = parse_u32(value).map_err(bad)?;
@@ -502,57 +512,8 @@ impl Config {
     /// The first problem with a runtime setting's value, naming it by its
     /// ServerConfigSet field (Go: `CheckSettings`).
     pub fn check_settings(&self) -> Result<(), String> {
-        let checks: [(&str, Option<String>); 12] = [
-            (
-                "server_name",
-                if self.server_name.trim().is_empty() {
-                    Some("must not be empty".into())
-                } else if self.server_name.len() > MAX_SERVER_NAME_BYTES {
-                    Some(format!("must be at most {MAX_SERVER_NAME_BYTES} bytes"))
-                } else {
-                    None
-                },
-            ),
-            ("max_users", in_range(self.max_users, 1, MAX_USERS_LIMIT)),
-            (
-                "max_bandwidth",
-                in_range(self.max_bandwidth, MIN_BANDWIDTH, MAX_BANDWIDTH_LIMIT),
-            ),
-            ("screen_share_enabled", self.check_screen_share()),
-            (
-                "text_message_length",
-                in_range(self.text_message_length, 1, MAX_TEXT_LENGTH),
-            ),
-            (
-                "max_attachment_bytes",
-                in_range(self.max_attachment_bytes, 0, MAX_ATTACH_BYTES_LIMIT),
-            ),
-            (
-                "max_avatar_bytes",
-                in_range(self.max_avatar_bytes, 0, MAX_AVATAR_BYTES_LIMIT),
-            ),
-            (
-                "message_limit",
-                in_range(self.message_limit, 0, MAX_MESSAGE_LIMIT),
-            ),
-            (
-                "message_burst",
-                in_range(self.message_burst, 1, MAX_MESSAGE_BURST),
-            ),
-            (
-                "channel_nesting_limit",
-                in_range(self.channel_nesting_limit, 1, MAX_CHANNEL_NESTING),
-            ),
-            ("camera_enabled", self.check_camera()),
-            (
-                "max_registered_users",
-                in_range(self.max_registered_users, 0, MAX_REGISTERED_USERS_LIMIT),
-            ),
-        ];
-        for (field, why) in checks {
-            if let Some(why) = why {
-                return Err(format!("{field} {why}"));
-            }
+        if let Some((flag, why)) = self.setting_problems().into_iter().next() {
+            return Err(format!("{} {why}", setting_field(flag).unwrap_or(flag)));
         }
         if self.blob_uploads_in_flight_bytes != 0
             && self.blob_uploads_in_flight_bytes < u64::from(self.max_blob_bytes())
@@ -563,6 +524,62 @@ impl Config {
             ));
         }
         Ok(())
+    }
+
+    /// Every runtime setting whose value is out of its range, as (flag
+    /// name, why), in Go's `Settings` order (Go: the `check` of each).
+    pub fn setting_problems(&self) -> Vec<(&'static str, String)> {
+        let checks: [(&'static str, Option<String>); 12] = [
+            (
+                "server-name",
+                if self.server_name.trim().is_empty() {
+                    Some("must not be empty".into())
+                } else if self.server_name.len() > MAX_SERVER_NAME_BYTES {
+                    Some(format!("must be at most {MAX_SERVER_NAME_BYTES} bytes"))
+                } else {
+                    None
+                },
+            ),
+            ("max-users", in_range(self.max_users, 1, MAX_USERS_LIMIT)),
+            (
+                "max-bandwidth",
+                in_range(self.max_bandwidth, MIN_BANDWIDTH, MAX_BANDWIDTH_LIMIT),
+            ),
+            ("screen-share", self.check_screen_share()),
+            (
+                "text-message-length",
+                in_range(self.text_message_length, 1, MAX_TEXT_LENGTH),
+            ),
+            (
+                "max-attachment-bytes",
+                in_range(self.max_attachment_bytes, 0, MAX_ATTACH_BYTES_LIMIT),
+            ),
+            (
+                "max-avatar-bytes",
+                in_range(self.max_avatar_bytes, 0, MAX_AVATAR_BYTES_LIMIT),
+            ),
+            (
+                "message-limit",
+                in_range(self.message_limit, 0, MAX_MESSAGE_LIMIT),
+            ),
+            (
+                "message-burst",
+                in_range(self.message_burst, 1, MAX_MESSAGE_BURST),
+            ),
+            (
+                "channel-nesting-limit",
+                in_range(self.channel_nesting_limit, 1, MAX_CHANNEL_NESTING),
+            ),
+            ("camera", self.check_camera()),
+            (
+                "max-registered-users",
+                in_range(self.max_registered_users, 0, MAX_REGISTERED_USERS_LIMIT),
+            ),
+        ];
+        checks
+            .into_iter()
+            .filter_map(|(flag, why)| why.map(|w| (flag, w)))
+            .collect()
     }
 
     fn check_screen_share(&self) -> Option<String> {
@@ -701,8 +718,11 @@ impl Config {
         }
         compile_full(&self.username_regex).map_err(|e| format!("-username-regex: {e}"))?;
         compile_full(&self.channel_name_regex).map_err(|e| format!("-channel-name-regex: {e}"))?;
+        // The command line takes only lowercase (`cli::validate`, Go's
+        // `Validate`); the state folds case, as Go's actor does, so a
+        // configuration built in code may use either.
         for fp in &self.admin_fingerprints {
-            if !is_fingerprint(fp) {
+            if !(fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit())) {
                 return Err(format!(
                     "-admin-fingerprints: {fp:?} is not a 64-character hex SHA-256"
                 ));
@@ -721,8 +741,11 @@ impl Config {
     }
 }
 
-fn is_fingerprint(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+/// Go's `isFingerprint`: 64 lower-case hex digits.
+pub fn is_fingerprint(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Compiles `expr` anchored so it must match the whole string (Go's
@@ -781,15 +804,27 @@ mod tests {
     #[test]
     fn flags_parse_as_go_does() {
         let mut c = Config::default();
-        c.set_flag("max-users", "0x10").unwrap();
+        // config.uint32Value: decimal only, spaces around allowed.
+        c.set_flag("max-users", " 16 ").unwrap();
         assert_eq!(c.max_users, 16);
-        c.set_flag("max-users", "010").unwrap();
-        assert_eq!(c.max_users, 8);
-        c.set_flag("max-users", "1_000").unwrap();
-        assert_eq!(c.max_users, 1000);
-        assert!(c.set_flag("max-users", "-1").is_err());
-        assert!(c.set_flag("max-users", "").is_err());
-        assert!(c.set_flag("max-users", "4294967296").is_err());
+        c.set_flag("max-users", "4294967295").unwrap();
+        assert_eq!(c.max_users, u32::MAX);
+        for bad in ["0x10", "010", "1_000", "+5", "5x", "-1", "", "4294967296"] {
+            assert_eq!(
+                c.set_flag("max-users", bad).unwrap_err(),
+                format!(
+                    "invalid value {bad:?} for flag -max-users: want an unsigned 32-bit integer"
+                ),
+            );
+        }
+        // flag.Uint64Var: strconv.ParseUint(s, 0, 64).
+        c.set_flag("uplink-bandwidth", "0x10").unwrap();
+        assert_eq!(c.uplink_bandwidth, 16);
+        assert_eq!(
+            c.set_flag("blob-store-max-bytes", "18446744073709551616")
+                .unwrap_err(),
+            "invalid value \"18446744073709551616\" for flag -blob-store-max-bytes: value out of range"
+        );
         c.set_flag("camera", "F").unwrap();
         assert!(!c.camera);
         assert!(c.set_flag("camera", "yes").is_err());

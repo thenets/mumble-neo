@@ -45,6 +45,12 @@ impl State {
         let out = pb::ServerStatus {
             now_ms: now.div_euclid(1_000_000),
             overview: Some(ov),
+            // -uplink-bandwidth, which the status window compares the
+            // traffic with (Go: monitor fill.go); 0 when not configured.
+            network: Some(pb::ServerStatusNetwork {
+                uplink_bits: self.cfg.uplink_bandwidth,
+                ..Default::default()
+            }),
             shares,
             cameras,
             ..Default::default()

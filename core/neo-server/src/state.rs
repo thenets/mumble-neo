@@ -413,8 +413,14 @@ impl State {
         Ok(st)
     }
 
+    /// Logs a line (`slog`'s line form). Go logs every `state: ...` failure
+    /// at WARN or ERROR; one written here without a level tag is a WARN.
     fn log(&self, line: &str) {
-        (self.opts.log)(line);
+        if line.starts_with("state: ") {
+            (self.opts.log)(&format!("{}{line}", crate::slog::WARN));
+        } else {
+            (self.opts.log)(line);
+        }
     }
 
     fn now(&self) -> i64 {
@@ -556,7 +562,8 @@ impl State {
             .map_err(|e| format!("state: store bootstrap token: {e}"))?;
         if self.cfg.admin_token.is_empty() {
             self.log(&format!(
-                "admin bootstrap token generated: present it once from the web client to become admin: admin_bootstrap_token={tok}"
+                "{}admin bootstrap token generated: present it once from the web client to become admin admin_bootstrap_token={tok}",
+                crate::slog::WARN
             ));
         } else {
             self.log("admin bootstrap token armed from -admin-token");
@@ -1132,7 +1139,7 @@ impl State {
                         Ok(u) => *user = Some(u),
                         Err(_) => return invalid("the account no longer exists"),
                     }
-                    self.log(&format!("key linked: user_id={uid} fingerprint={fp}"));
+                    self.log(&format!("key linked user_id={uid} fingerprint={fp}"));
                 }
             }
             self.link_codes
@@ -1205,7 +1212,8 @@ impl State {
             }
             self.acl_changed();
             self.log(&format!(
-                "admin bootstrap token redeemed: user_id={uid} name={:?} fingerprint={fp}",
+                "{}admin bootstrap token redeemed user_id={uid} name={:?} fingerprint={fp}",
+                crate::slog::WARN,
                 user.as_ref().map(|u| u.name.as_str()).unwrap_or("")
             ));
         }
@@ -1390,7 +1398,7 @@ impl State {
         // The channel the user left may be an empty temporary one.
         self.cleanup_temp(c.channel);
         self.log(&format!(
-            "user left: session={session} name={:?} reason={reason:?}",
+            "user left session={session} name={:?} reason={reason:?}",
             c.name
         ));
     }

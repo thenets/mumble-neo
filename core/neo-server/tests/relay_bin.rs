@@ -180,17 +180,18 @@ fn the_origin_flags_apply_to_the_relay_too() {
 }
 
 #[test]
-fn a_bad_trusted_proxies_value_stops_the_start_with_exit_2() {
+fn a_bad_trusted_proxies_value_stops_the_start_with_exit_1() {
+    // Go: config.Validate's message, returned from run: exit 1.
     let dir = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
         .args(["-trusted-proxies", "10.0.0.0/99", "-data-dir"])
         .arg(dir.path())
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("-trusted-proxies: not an IP address or CIDR: 10.0.0.0/99")
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "mumble-neo: -trusted-proxies: \"10.0.0.0/99\" is not an IP address or CIDR\n"
     );
 }
 
@@ -225,17 +226,18 @@ fn the_screen_share_camera_and_share_audio_limits_are_flags_like_go() {
         "-max-cameras-per-channel",
         "3",
     ]);
-    // Out of range: Go's message, exit 2.
+    // Out of range: Go's message (config.Validate), exit 1.
     let dir = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
         .args(["-max-camera-bandwidth", "99999", "-data-dir"])
         .arg(dir.path())
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("needs -max-camera-bandwidth of at least 100000 bit/s (99999)"),
+        String::from_utf8_lossy(&out.stderr).contains(
+            "mumble-neo: -camera needs -max-camera-bandwidth of at least 100000 bit/s (99999)"
+        ),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -252,7 +254,7 @@ fn the_retention_flags_are_read_and_checked_like_go() {
         "-guest-avatar-retention",
         "0.5h0m1800s",
     ]);
-    // Below the floor: Go's message, exit 2 (the child is killed after 20 s
+    // Below the floor: Go's message, exit 1 (the child is killed after 20 s
     // if it starts anyway).
     for (flag, value, why) in [
         (
@@ -291,7 +293,7 @@ fn the_retention_flags_are_read_and_checked_like_go() {
             std::thread::sleep(Duration::from_millis(50));
         };
         let text = std::fs::read_to_string(&err).unwrap();
-        assert_eq!(st.code(), Some(2), "{flag} {value}: {text}");
+        assert_eq!(st.code(), Some(1), "{flag} {value}: {text}");
         assert!(text.contains(why), "{flag} {value}: {text}");
     }
 }

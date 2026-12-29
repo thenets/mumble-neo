@@ -367,19 +367,20 @@ impl Relay {
         let adm = &self.opts.admission;
         if !adm.check_origin(&origin, &authority) {
             log(&format!(
-                "relay upgrade from {remote} refused: origin {origin:?} not allowed for {authority}"
+                "relay upgrade refused: origin not allowed component=transport remote={remote} origin={origin:?} transport=relay authority={authority:?}"
             ));
             return http_error(&mut io, 403, "origin not allowed", &alt).await;
         }
         if !adm.allow(remote.ip()) {
             log(&format!(
-                "relay upgrade from {remote} refused: rate limited"
+                "relay upgrade refused: rate limited component=transport remote={remote} origin={origin:?} transport=relay"
             ));
             return http_error(&mut io, 429, "too many connection attempts", &alt).await;
         }
         if !adm.reserve() {
             log(&format!(
-                "relay upgrade from {remote} refused: too many unauthenticated sessions (max {})",
+                "{}relay upgrade refused: too many unauthenticated sessions component=transport remote={remote} origin={origin:?} transport=relay max={}",
+                crate::slog::WARN,
                 adm.max_unauthenticated()
             ));
             return http_error(&mut io, 503, "server busy", &alt).await;
@@ -392,7 +393,7 @@ impl Relay {
             Err(e) => {
                 adm.release();
                 log(&format!(
-                    "relay upgrade from {remote} failed: {}",
+                    "relay upgrade failed component=transport remote={remote} origin={origin:?} transport=relay err={:?}",
                     e.message
                 ));
                 return http_error(&mut io, 400, &e.message, &format!("{alt}{}", e.extra)).await;
@@ -448,14 +449,26 @@ impl Relay {
 
         // The handler is its own task: a panic ends this session as an
         // internal error, not the server.
+        log(&format!(
+            "{}relay session opened component=transport remote={remote} transport=relay",
+            crate::slog::DEBUG
+        ));
         let h = tokio::spawn((self.opts.handler)(session.clone()));
         let code = match h.await {
             Ok(()) => CLOSE_NORMAL,
             Err(e) => {
-                log(&format!("relay session handler for {remote} failed: {e}"));
+                log(&format!(
+                    "{}session handler panicked component=transport remote={remote} transport=relay panic={:?}",
+                    crate::slog::ERROR,
+                    e.to_string()
+                ));
                 CLOSE_INTERNAL
             }
         };
+        log(&format!(
+            "{}relay session ended component=transport remote={remote} transport=relay",
+            crate::slog::DEBUG
+        ));
         session.close_with_error(
             code,
             if code == CLOSE_NORMAL {

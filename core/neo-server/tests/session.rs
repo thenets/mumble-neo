@@ -6860,6 +6860,27 @@ fn the_status_needs_write_in_root_and_counts_what_is_connected() {
             (2, 100, 1, 2, 0, 0, 0)
         );
         assert!(st.shares.is_empty() && st.cameras.is_empty());
+        // No -uplink-bandwidth: 0, "not configured".
+        assert_eq!(st.network.unwrap().uplink_bits, 0);
+    });
+}
+
+/// `-uplink-bandwidth` reaches the status window's network section, which
+/// compares the traffic with it (Go: monitor fill.go `UplinkBits`).
+#[test]
+fn the_status_reports_the_uplink_bandwidth_flag() {
+    let fp = fp_of(ADMIN_SEED);
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(move |c| {
+            c.admin_fingerprints = vec![fp];
+            c.set_flag("uplink-bandwidth", "100000000").unwrap();
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let st = admin.status().await;
+        assert_eq!(st.network.unwrap().uplink_bits, 100_000_000);
     });
 }
 

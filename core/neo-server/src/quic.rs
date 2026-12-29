@@ -317,19 +317,20 @@ async fn serve_request(req: SessionRequest, shared: Arc<Shared>) {
     }
     if !shared.admission.check_origin(&origin, &authority) {
         (shared.log)(&format!(
-            "webtransport CONNECT from {remote} refused: origin {origin:?} not allowed for {authority}"
+            "webtransport CONNECT refused: origin not allowed component=transport remote={remote} origin={origin:?} authority={authority:?}"
         ));
         return http_error(req, 403, "origin not allowed").await;
     }
     if !shared.admission.allow(remote.ip()) {
         (shared.log)(&format!(
-            "webtransport CONNECT from {remote} refused: rate limited"
+            "webtransport CONNECT refused: rate limited component=transport remote={remote} origin={origin:?}"
         ));
         return http_error(req, 429, "too many connection attempts").await;
     }
     if !shared.admission.reserve() {
         (shared.log)(&format!(
-            "webtransport CONNECT from {remote} refused: too many unauthenticated sessions (max {})",
+            "{}webtransport CONNECT refused: too many unauthenticated sessions component=transport remote={remote} origin={origin:?} max={}",
+            crate::slog::WARN,
             shared.admission.max_unauthenticated()
         ));
         return http_error(req, 503, "server busy").await;
@@ -360,14 +361,26 @@ async fn serve_request(req: SessionRequest, shared: Arc<Shared>) {
 
     // The handler runs as its own task so that a panic in it ends this one
     // session (closed as an internal error), not the server.
+    (shared.log)(&format!(
+        "{}webtransport session opened component=transport remote={remote}",
+        crate::slog::DEBUG
+    ));
     let h = tokio::spawn((shared.handler)(session.clone()));
     let code = match h.await {
         Ok(()) => CLOSE_NORMAL,
         Err(e) => {
-            (shared.log)(&format!("session handler for {remote} failed: {e}"));
+            (shared.log)(&format!(
+                "{}session handler panicked component=transport remote={remote} panic={:?}",
+                crate::slog::ERROR,
+                e.to_string()
+            ));
             CLOSE_INTERNAL
         }
     };
+    (shared.log)(&format!(
+        "{}webtransport session ended component=transport remote={remote}",
+        crate::slog::DEBUG
+    ));
     session.close_with_error(
         code,
         if code == CLOSE_NORMAL {

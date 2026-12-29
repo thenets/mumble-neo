@@ -492,9 +492,10 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens `<dir>/neo.db`, creating and migrating it as needed.
+    /// Opens `<dir>/neo.db`, creating and migrating it as needed. The path
+    /// is joined as Go's `filepath.Join` does, so errors name it the same.
     pub fn open_dir(dir: &Path) -> Result<Store> {
-        Store::open(&dir.join(FILE_NAME))
+        Store::open(&crate::gopath::join_path(dir, FILE_NAME))
     }
 
     /// Opens (creating and migrating if needed) the database at `path`.

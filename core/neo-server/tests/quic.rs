@@ -301,7 +301,9 @@ fn origin_policy_is_enforced_before_the_upgrade() {
             .err();
         assert!(matches!(e, Some(ConnectingError::SessionRejected)), "{e:?}");
         assert!(
-            f.logged("origin \"https://evil.example\" not allowed"),
+            f.logged(
+                "webtransport CONNECT refused: origin not allowed component=transport remote="
+            ) && f.logged(" origin=\"https://evil.example\""),
             "{:?}",
             f.log
         );

@@ -247,7 +247,7 @@ fn certificate_files_serve_both_listeners_and_sighup_reloads_them() {
             key.to_str().unwrap(),
         ],
     );
-    assert!(bin.logged("(tls files)"), "{}", bin.stderr.lock().unwrap());
+    assert!(bin.logged(" tls=files "), "{}", bin.stderr.lock().unwrap());
     assert_eq!(tcp_leaf(bin.port), one.der);
     assert_eq!(quic_leaf(bin.port), one.der);
 
@@ -336,8 +336,9 @@ fn plain_http_listens_on_loopback_only() {
             "-acme-domains and -tls-cert are mutually exclusive",
         ),
     ] {
+        // config.Validate's messages: exit 1, as Go's run returns them.
         let out = command(&data, free_port(), &args).output().unwrap();
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(want), "{args:?}: {err}");
     }
@@ -373,7 +374,13 @@ fn the_development_certificate_lives_in_data_tls_like_go() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let bin = start(&data, &[]);
-    assert!(bin.logged("(tls dev)"), "{}", bin.stderr.lock().unwrap());
+    assert!(bin.logged(" tls=dev "), "{}", bin.stderr.lock().unwrap());
+    // Go's line: the certificate's path as filepath.Join writes it.
+    assert!(
+        bin.logged("msg=\"tls: development certificates (self-signed HTTPS, rotating QUIC certificate pinned via /api/v1/info)\""),
+        "{}",
+        bin.stderr.lock().unwrap()
+    );
     let pem = data.join("tls").join("dev-cert.pem");
     let on_disk = CertificateDer::pem_file_iter(&pem)
         .unwrap()

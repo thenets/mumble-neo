@@ -1179,7 +1179,10 @@ impl Manager {
             return None;
         };
         let bad_sig = |why: &str| -> Option<u32> {
-            self.log(&format!("session: bad signature: {why}"));
+            self.log(&format!(
+                "{}session: bad signature why={why:?}",
+                crate::slog::DEBUG
+            ));
             self.reject_with(
                 h,
                 pb::Reject {
