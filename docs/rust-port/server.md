@@ -66,9 +66,9 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   client, `/api/v1/info` over h3) are served there.
 - **Sessions: join only** (see "Sessions, authentication and state" below).
   `quic::Handler` and `relay::Handler` are filled by `session::Manager`; the
-  handshake, admission and the join snapshot work, and after the join only
-  `Ping` is answered. Everything else a client can request after joining is
-  answered `UNIMPLEMENTED` (or ignored when `req` is 0).
+  handshake, admission and the join snapshot work, and after the join the
+  requests listed there are served; the others are answered
+  `UNIMPLEMENTED` (or ignored when `req` is 0).
 
 ## The WebSocket relay (`relay.rs`)
 
@@ -252,15 +252,33 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   Tests: `tests/blobs.rs` (15, both transports for the avatar round trip, the
   refusals and the in-flight cap).
 
-Not ported yet, and visible to clients: every request after the join except
-`Ping` (answered `UNIMPLEMENTED`), voice and video relaying (`ServerConfig`
-advertises `screen_share.enabled` and `camera.enabled` as false), key link
-codes (none can exist, so every `key_link_code` is "invalid or expired"), and
-messages to channels and users. One known difference: Go's RE2 `\w` is ASCII,
+- **Account administration** (`state/requests/accounts.rs`; Go:
+  `handle_registration.go`, `registration_support.go`, `accounts.go`), with
+  Go's checks, codes and messages: `RegisterUser` (SelfRegister for
+  yourself, Register for another, `REGISTRATION_LIMIT` at
+  `-max-registered-users`, the session's name, comment, avatar and key,
+  `UserState{user_id}` to everyone, the Result carrying the session),
+  `UserListGet` (Register; by id, with key counts; an online account shows
+  its current channel and no last-seen time), `UserListUpdate` (Register;
+  rename with the name rules and uniqueness against accounts and online
+  users, or delete: keys, group memberships and user ACL entries go, the
+  account's pending link codes are dropped, its online sessions become
+  guests and every permission is re-evaluated), `KeyList` (own account, or
+  any with Register) and `KeyRemove` (own key or any with Register; never
+  the last key nor the key the caller is connected with; a session using
+  the removed key becomes a guest). An account holding an
+  `-admin-fingerprints` key, online or not, can be renamed, deleted or lose
+  keys only by a superuser.
+
+Not ported yet, and visible to clients: the requests `AclGet`, `AclSet`,
+`QueryUsers`, `Kick`, `BanListGet`, `BanListSet`, `ServerConfigSet`,
+`ServerStatusGet` and `UserStatsGet` (answered `UNIMPLEMENTED`, or ignored
+when `req` is 0), and Go's account expiry (`-account-retention`). One known
+difference: Go's RE2 `\w` is ASCII,
 and the port compiles the regex with Unicode off to match, but non-ASCII
 literals and `.` over multi-byte characters behave differently.
 
-Tests: `tests/session.rs` (28 tests with the real client transport over the
+Tests: `tests/session.rs` (68 tests with the real client transport over the
 relay: handshake, snapshot contents and versions, every reject code, bans,
 registered users, bootstrap token, replacement, shutdown) and the unit tests
 in the four modules.

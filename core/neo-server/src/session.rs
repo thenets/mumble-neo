@@ -15,17 +15,21 @@
 //! and the replies a client needs to stay connected: `Ping` is answered with
 //! `Pong`, `KeyLinkCreate` with a `KeyLinkCode`, and the requests
 //! [`State::request`] serves (user and channel changes, text, permission
-//! queries, tokens, plugin data), under Go's per-session rate limits (text,
-//! plugin data, Ping, and a flood bucket for the rest).
+//! queries, tokens, plugin data, voice targets, end-to-end keys, screen
+//! shares and cameras, account administration: `RegisterUser`,
+//! `UserListGet`, `UserListUpdate`, `KeyList`, `KeyRemove`), under Go's
+//! per-session rate limits (text, plugin data, Ping, and a flood bucket for
+//! the rest).
 //!
 //! Blob streams (fetch 0x01, upload 0x02, at most `MAX_BLOB_STREAMS` at once
 //! per session) are served by [`blobs`]; a second control stream closes the
 //! session with a protocol error.
 //!
 //! **Not ported yet:** every other request of an admitted session
-//! (`state/dispatch.go` and the `handle_*` files) is answered with
-//! `CODE_UNIMPLEMENTED`, as Go answers a message it does not know; the
-//! status counters.
+//! (`state/dispatch.go` and the `handle_*` files: `AclGet`, `AclSet`,
+//! `QueryUsers`, `Kick`, `BanListGet`, `BanListSet`, `ServerConfigSet`,
+//! `ServerStatusGet`, `UserStatsGet`) is answered with `CODE_UNIMPLEMENTED`,
+//! as Go answers a message it does not know; the status counters.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

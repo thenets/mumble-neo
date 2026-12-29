@@ -15,11 +15,13 @@
 //!
 //! Requests of an admitted session are in `state/requests.rs`: user state
 //! changes, channel create / update / remove, text, permission queries,
-//! tokens and plugin data.
+//! tokens, plugin data, voice targets, end-to-end keys, screen shares and
+//! cameras, blobs, and account administration (`RegisterUser`,
+//! `UserListGet`, `UserListUpdate`, `KeyList`, `KeyRemove`).
 //!
-//! Not ported yet: the other requests (ACL get / set, kick and bans, account
-//! administration, runtime settings, status, blobs, voice targets, end-to-end
-//! keys, screen shares and cameras), and voice routing.
+//! Not ported yet: the other requests (`AclGet`, `AclSet`, `QueryUsers`,
+//! `Kick`, `BanListGet`, `BanListSet`, `ServerConfigSet`, `ServerStatusGet`,
+//! `UserStatsGet`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -1217,6 +1219,12 @@ impl State {
     fn peek_link_code(&self, code: &str) -> Option<UserId> {
         let (uid, exp) = self.link_codes.get(&norm_link_code(code))?;
         (self.now() < *exp).then_some(*uid)
+    }
+
+    /// Deletes every pending code of an account (it was deleted; Go:
+    /// `dropLinkCodes`).
+    fn drop_link_codes(&mut self, uid: UserId) {
+        self.link_codes.retain(|_, (u, _)| *u != uid);
     }
 
     fn bootstrap_token_ok(&self, tok: &str) -> bool {

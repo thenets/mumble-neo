@@ -4109,3 +4109,553 @@ fn three_invalid_gops_end_a_share_and_tell_its_user() {
         .await;
     });
 }
+
+// --- account administration (state/handle_registration.go, accounts.go) ------
+
+fn fp_of(seed: u8) -> String {
+    neo_e2ee::fingerprint(&fixed_identity(seed).public_spki())
+}
+
+async fn join_seeded(f: &Fixture, seed: u8, name: &str) -> (Client, u32) {
+    let mut c = Client::open_with(f, fixed_identity(seed)).await;
+    let snap = c.join(name).await;
+    let s = sync(&snap).0.session;
+    (c, s)
+}
+
+fn register(session: u32) -> Req {
+    Req::Register(pb::RegisterUser { session })
+}
+
+fn rename(user_id: u32, name: &str) -> Req {
+    Req::UserListUpdate(pb::UserListUpdate {
+        user_id,
+        name: Some(name.into()),
+        remove: false,
+    })
+}
+
+fn delete_account(user_id: u32) -> Req {
+    Req::UserListUpdate(pb::UserListUpdate {
+        user_id,
+        name: None,
+        remove: true,
+    })
+}
+
+fn key_list(user_id: Option<u32>) -> Req {
+    Req::KeyList(pb::KeyList { user_id })
+}
+
+fn key_remove(fp: &str) -> Req {
+    Req::KeyRemove(pb::KeyRemove {
+        fingerprint: fp.into(),
+    })
+}
+
+/// Registers an account for the key `fixed_identity(seed)` in the store.
+fn seed_account(s: &Store, seed: u8, name: &str) -> i64 {
+    let spki = fixed_identity(seed).public_spki();
+    s.create_user(
+        &RegisteredUser {
+            name: name.into(),
+            created: 1,
+            ..Default::default()
+        },
+        &UserKey {
+            fingerprint: neo_e2ee::fingerprint(&spki),
+            spki,
+            added: 1,
+            last_used: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+/// Puts `uid` in the root channel's admin group (Write, so Register).
+fn seed_root_admin(s: &Store, uid: i64) {
+    let mut root = s
+        .acls()
+        .unwrap()
+        .remove(&0)
+        .unwrap_or_else(store::default_root_acl);
+    root.inherit_acl = true;
+    let g = root
+        .groups
+        .iter_mut()
+        .find(|g| g.name == store::ADMIN_GROUP)
+        .expect("the default root ACL has the admin group");
+    g.add.push(uid);
+    s.set_acl(0, &root).unwrap();
+}
+
+fn root_admins(s: &Store) -> Vec<i64> {
+    s.acls().unwrap()[&0]
+        .groups
+        .iter()
+        .find(|g| g.name == store::ADMIN_GROUP)
+        .map(|g| g.add.clone())
+        .unwrap_or_default()
+}
+
+impl Client {
+    /// The permission mask of a `PermissionQuery` in `ch`.
+    async fn perms(&mut self, ch: u32) -> i64 {
+        match self
+            .exchange(Req::PermissionQuery(pb::PermissionQuery { channel_id: ch }))
+            .await
+            .pop()
+            .unwrap()
+            .msg
+        {
+            Some(Rsp::Permission(p)) => p.permissions as i64,
+            other => panic!("expected PermissionInfo, got {other:?}"),
+        }
+    }
+
+    async fn user_list(&mut self) -> Vec<pb::user_list::Entry> {
+        match self
+            .exchange(Req::UserListGet(pb::UserListGet {}))
+            .await
+            .pop()
+            .unwrap()
+            .msg
+        {
+            Some(Rsp::UserList(l)) => l.users,
+            other => panic!("expected UserList, got {other:?}"),
+        }
+    }
+
+    async fn keys(&mut self, user_id: Option<u32>) -> Vec<String> {
+        match self.exchange(key_list(user_id)).await.pop().unwrap().msg {
+            Some(Rsp::Keys(k)) => k.fingerprints,
+            other => panic!("expected KeyListResult, got {other:?}"),
+        }
+    }
+}
+
+/// The `UserState{user_id}` deltas about `session` in `v`.
+fn user_id_deltas(v: &[pb::ServerMessage], session: u32) -> Vec<(u32, u32)> {
+    user_deltas(v, session)
+        .into_iter()
+        .filter_map(|u| u.user_id.map(|id| (id, u.actor)))
+        .collect()
+}
+
+fn flushed(v: &[pb::ServerMessage]) -> bool {
+    v.iter()
+        .any(|m| matches!(&m.msg, Some(Rsp::Permission(p)) if p.flush))
+}
+
+#[test]
+fn self_registration_is_announced_and_the_key_comes_back_as_that_account() {
+    let f = req_fixture(|c| c.server_password = "pw".into(), |_| {});
+    rt().block_on(async {
+        let in_with_pw = |name: &str| Auth {
+            username: name.into(),
+            password: "pw".into(),
+            ..Default::default()
+        };
+        let mut alice = Client::open_with(&f, fixed_identity(60)).await;
+        alice.auth(&in_with_pw("alice")).await;
+        let sa = sync(&alice.snapshot().await).0.session;
+        let mut bob = Client::open(&f).await;
+        bob.auth(&in_with_pw("bob")).await;
+        bob.snapshot().await;
+
+        let r = alice.result(register(0)).await;
+        assert_eq!((r.code, r.session), (code(pb::Code::Ok), sa));
+        let heard = bob.quiet().await;
+        assert_eq!(user_id_deltas(&heard, sa), vec![(1, sa)]);
+        let key = f.store.key_by_fingerprint(&fp_of(60)).unwrap();
+        assert_eq!(key.user_id, 1);
+        assert_eq!(f.store.user(1).unwrap().name, "alice");
+
+        let r = alice.result(register(0)).await;
+        assert_eq!(r.code, code(pb::Code::Conflict));
+        assert_eq!(r.message, "already registered");
+        assert_eq!(r.session, sa);
+
+        // The key comes back with no password and another name: as alice.
+        let mut again = Client::open_with(&f, fixed_identity(60)).await;
+        let snap = again.join("mallory").await;
+        let me = sync(&snap).0.session;
+        let u = users(&snap).into_iter().find(|u| u.session == me).unwrap();
+        assert_eq!(
+            (u.name.as_deref(), u.user_id),
+            (Some("alice"), Some(1)),
+            "admitted as the account"
+        );
+        // The registered name is reserved for others.
+        let mut squat = Client::open(&f).await;
+        squat.auth(&in_with_pw("Alice")).await;
+        assert_eq!(
+            squat.rejected().await.0.reason,
+            pb::RejectReason::UsernameInUse as i32
+        );
+    });
+}
+
+#[test]
+fn registering_needs_self_register_or_register_and_stops_at_the_cap() {
+    let f = req_fixture(|c| c.max_registered_users = 2, |_| {});
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (_alice, sa) = join_as(&f, "alice").await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        let (mut carol, sc) = join_as(&f, "carol").await;
+        let (_dave, sd) = join_as(&f, "dave").await;
+
+        let r = bob.result(register(sa)).await;
+        assert_eq!(r.code, code(pb::Code::PermissionDenied));
+        assert_eq!(r.permission, acl::PERM_REGISTER as u64);
+        assert_eq!(r.channel_id, 0);
+        assert_eq!(r.message, "permission denied: Register");
+        let r = bob.result(register(9999)).await;
+        assert_eq!((r.code, r.session), (code(pb::Code::NotFound), 9999));
+
+        let r = admin.result(register(sa)).await;
+        assert_eq!((r.code, r.session), (code(pb::Code::Ok), sa));
+        assert_eq!(admin.code(register(sa)).await, code(pb::Code::Conflict));
+        assert_eq!(bob.result(register(0)).await.session, sb);
+
+        // Two accounts: the cap, for oneself and for an admin alike.
+        let r = carol.result(register(0)).await;
+        assert_eq!(r.code, code(pb::Code::RegistrationLimit));
+        assert_eq!(
+            r.message,
+            "the server already has its limit of 2 registered users"
+        );
+        assert_eq!(r.session, sc);
+        let r = admin.result(register(sd)).await;
+        assert_eq!((r.code, r.session), (code(pb::Code::RegistrationLimit), sd));
+        assert_eq!(f.store.user_count().unwrap(), 2);
+    });
+
+    // Without the @all SelfRegister entry, registering oneself is denied.
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            let mut root = s.acls().unwrap().remove(&0).unwrap();
+            root.entries
+                .retain(|e| e.grant & acl::PERM_SELF_REGISTER == 0);
+            s.set_acl(0, &root).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut bob, _) = join_as(&f, "bob").await;
+        let r = bob.result(register(0)).await;
+        assert_eq!(r.code, code(pb::Code::PermissionDenied));
+        assert_eq!(r.permission, acl::PERM_SELF_REGISTER as u64);
+    });
+}
+
+#[test]
+fn the_user_list_needs_register_and_accounts_are_renamed_by_the_rules() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            s.put_channel(&chan(1, 0, "Lobby")).unwrap();
+            // An offline account, last seen half a second into a second.
+            s.create_user(
+                &RegisteredUser {
+                    name: "olga".into(),
+                    created: 1,
+                    last_seen: 1_700_000_000_500_000_000,
+                    last_channel: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: "ab".repeat(32),
+                    added: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut alice, _) = join_as(&f, "alice").await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        let (_carol, sc) = join_as(&f, "carol").await;
+        alice.ok(register(0)).await;
+        bob.ok(register(0)).await;
+        bob.ok(move_to(1)).await;
+
+        let r = alice.result(Req::UserListGet(pb::UserListGet {})).await;
+        assert_eq!(r.code, code(pb::Code::PermissionDenied));
+        let list = admin.user_list().await;
+        let got: Vec<(u32, &str, i64, u32, u32)> = list
+            .iter()
+            .map(|e| {
+                (
+                    e.user_id,
+                    e.name.as_str(),
+                    e.last_seen_unix,
+                    e.last_channel,
+                    e.key_count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, "olga", 1_700_000_000, 1, 1),
+                (2, "alice", 0, 0, 1),
+                // Online: where bob is now, not the channel stored.
+                (3, "bob", 0, 1, 1),
+            ]
+        );
+
+        assert_eq!(
+            alice.code(rename(3, "robert")).await,
+            code(pb::Code::PermissionDenied)
+        );
+        let r = admin.result(rename(3, "ALICE")).await;
+        assert_eq!(r.code, code(pb::Code::Conflict));
+        assert_eq!(r.message, "that name belongs to another registered user");
+        let r = admin.result(rename(3, "carol")).await;
+        assert_eq!((r.code, r.session), (code(pb::Code::Conflict), sc));
+        assert_eq!(r.message, "that name is in use by an online user");
+        let r = admin.result(rename(3, "  ")).await;
+        assert_eq!(r.code, code(pb::Code::InvalidUsername));
+        assert_eq!(r.message, "invalid username");
+        let r = admin.result(rename(777, "x")).await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::NotFound), "user: not found")
+        );
+        let r = admin.result(rename(0, "x")).await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::InvalidArgument), "user_id is required")
+        );
+        let r = admin
+            .result(Req::UserListUpdate(pb::UserListUpdate {
+                user_id: 3,
+                ..Default::default()
+            }))
+            .await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::InvalidArgument), "nothing to change")
+        );
+
+        alice.quiet().await;
+        admin.ok(rename(3, "robert")).await;
+        let heard = alice.quiet().await;
+        let names: Vec<Option<&str>> = user_deltas(&heard, sb)
+            .into_iter()
+            .map(|u| u.name.as_deref())
+            .collect();
+        assert_eq!(names, vec![Some("robert")]);
+        assert_eq!(f.store.user(3).unwrap().name, "robert");
+        // Renaming an offline account touches no session.
+        admin.ok(rename(1, "Olga")).await;
+        assert_eq!(f.store.user(1).unwrap().name, "Olga");
+        assert!(user_deltas(&alice.quiet().await, sb).is_empty());
+    });
+}
+
+#[test]
+fn deleting_an_account_unregisters_its_sessions_and_drops_its_link_codes() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            let uid = seed_account(s, 61, "alice");
+            seed_root_admin(s, uid);
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, sadm) = join_admin(&f).await;
+        let (mut alice, sa) = join_seeded(&f, 61, "alice").await;
+        assert!(alice.perms(0).await & acl::PERM_WRITE != 0, "an admin");
+        let kc = alice.key_link_code(5).await;
+        alice.quiet().await;
+
+        admin.ok(delete_account(1)).await;
+        let heard = alice.quiet().await;
+        assert_eq!(user_id_deltas(&heard, sa), vec![(0, sadm)]);
+        assert!(flushed(&heard), "permissions flushed");
+        assert!(!root_admins(&f.store).contains(&1));
+        assert!(matches!(
+            f.store.key_by_fingerprint(&fp_of(61)),
+            Err(store::StoreError::NotFound)
+        ));
+        assert!(
+            alice.perms(0).await & acl::PERM_WRITE == 0,
+            "no longer admin"
+        );
+        let r = admin.result(delete_account(1)).await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::NotFound), "user: not found")
+        );
+
+        // The code made before the delete is gone with the account: it is
+        // not even found (Go: dropLinkCodes).
+        let mut phone = Client::open(&f).await;
+        phone
+            .auth(&Auth {
+                username: "phone".into(),
+                link_code: kc.code,
+                ..Default::default()
+            })
+            .await;
+        let (rj, close) = phone.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::InvalidLinkCode as i32);
+        assert_eq!(rj.message, "the link code is invalid or expired");
+        assert_eq!(close, 111);
+        assert_eq!(f.store.user_count().unwrap(), 0);
+    });
+}
+
+#[test]
+fn keys_are_listed_and_removed_by_their_owner_or_an_admin() {
+    let f = req_fixture(|_| {}, |_| {});
+    let second = "cd".repeat(32);
+    rt().block_on(async {
+        let (mut admin, sadm) = join_admin(&f).await;
+        let (mut alice, _) = join_seeded(&f, 62, "alice").await;
+        let (mut bob, sbob) = join_seeded(&f, 63, "bob").await;
+        alice.ok(register(0)).await;
+        bob.ok(register(0)).await;
+        f.store
+            .add_key(&UserKey {
+                fingerprint: second.clone(),
+                user_id: 1,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let r = bob.result(key_list(Some(1))).await;
+        assert_eq!(r.code, code(pb::Code::PermissionDenied));
+        let mut want = vec![fp_of(62), second.clone()];
+        want.sort();
+        assert_eq!(admin.keys(Some(1)).await, want);
+        assert_eq!(alice.keys(None).await, want);
+        assert_eq!(alice.keys(Some(1)).await, want, "your own id needs nothing");
+        let r = admin.result(key_list(None)).await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::NotRegistered), "not registered")
+        );
+        let r = admin.result(key_list(Some(999))).await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::NotFound), "user: not found")
+        );
+
+        let r = admin.result(key_remove("")).await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::InvalidArgument), "fingerprint is required")
+        );
+        assert_eq!(
+            bob.code(key_remove(&second)).await,
+            code(pb::Code::PermissionDenied)
+        );
+        let r = alice.result(key_remove(&fp_of(62))).await;
+        assert_eq!(r.code, code(pb::Code::Conflict));
+        assert_eq!(
+            r.message,
+            "you cannot remove the key you are connected with"
+        );
+        alice.ok(key_remove(&second.to_uppercase())).await;
+        let r = alice.result(key_remove(&second)).await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (code(pb::Code::NotFound), "key: not found")
+        );
+        // The last key: refused even for an admin.
+        let r = admin.result(key_remove(&fp_of(63))).await;
+        assert_eq!(r.code, code(pb::Code::Conflict));
+        assert_eq!(r.message, "the last key of an account cannot be removed");
+
+        // An admin removing the key a session uses (another key left)
+        // unregisters that session.
+        f.store
+            .add_key(&UserKey {
+                fingerprint: "ef".repeat(32),
+                user_id: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        bob.quiet().await;
+        admin.ok(key_remove(&fp_of(63))).await;
+        let heard = bob.quiet().await;
+        assert_eq!(user_id_deltas(&heard, sbob), vec![(0, sadm)]);
+        assert!(flushed(&heard));
+        assert_eq!(f.store.user_keys(2).unwrap().len(), 1);
+        // Bob is a guest now: his account's keys are not his to list.
+        assert_eq!(
+            bob.code(key_list(None)).await,
+            code(pb::Code::NotRegistered)
+        );
+    });
+}
+
+#[test]
+fn a_protected_administrators_account_is_left_to_superusers() {
+    const SU2: u8 = 64;
+    const MOD: u8 = 65;
+    let laptop = "12".repeat(32);
+    let lp = laptop.clone();
+    let f = req_fixture(
+        |c| c.admin_fingerprints.push(fp_of(SU2)),
+        move |s| {
+            let root = seed_account(s, ADMIN_SEED, "root");
+            s.add_key(&UserKey {
+                fingerprint: lp,
+                user_id: root,
+                ..Default::default()
+            })
+            .unwrap();
+            let m = seed_account(s, MOD, "mod");
+            seed_root_admin(s, m);
+        },
+    );
+    rt().block_on(async {
+        let (mut m, _) = join_seeded(&f, MOD, "mod").await;
+        let protected = |r: pb::Result| {
+            assert_eq!(r.code, code(pb::Code::AdminProtected));
+            assert_eq!(
+                r.message,
+                "the account belongs to a protected administrator"
+            );
+        };
+        protected(m.result(rename(1, "pwned")).await);
+        protected(m.result(delete_account(1)).await);
+        protected(m.result(key_remove(&fp_of(ADMIN_SEED))).await);
+        protected(m.result(key_remove(&laptop)).await);
+        assert!(f.store.user(1).is_ok());
+
+        // Ordinary accounts stay editable.
+        let (_bob, sb) = join_as(&f, "bob").await;
+        m.ok(register(sb)).await;
+        m.ok(delete_account(3)).await;
+
+        // Online, the superuser is protected as a session too.
+        let (mut su, ssu) = join_admin(&f).await;
+        let r = m.result(rename(1, "pwned")).await;
+        assert_eq!(
+            (r.code, r.session, r.message.as_str()),
+            (
+                code(pb::Code::AdminProtected),
+                ssu,
+                "the user is a protected administrator"
+            )
+        );
+        // The superuser itself may edit its account.
+        su.ok(key_remove(&laptop)).await;
+        assert_eq!(f.store.user_keys(1).unwrap().len(), 1);
+
+        // Another superuser may delete it.
+        let (mut su2, _) = join_seeded(&f, SU2, "root2").await;
+        su2.ok(delete_account(1)).await;
+        assert!(f.store.user(1).is_err());
+        assert_eq!(f.store.user_count().unwrap(), 1, "only mod is left");
+    });
+}

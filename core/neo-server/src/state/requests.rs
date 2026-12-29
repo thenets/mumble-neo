@@ -6,7 +6,16 @@
 //!   plugin identity;
 //! * `ChannelCreate`, `ChannelUpdate`, `ChannelRemove` (`handle_channels.go`);
 //! * `TextMessageSend` (`handle_text.go`);
-//! * `PermissionQuery`, `TokensSet`, `PluginDataSend`.
+//! * `PermissionQuery`, `TokensSet`, `PluginDataSend`;
+//! * `VoiceTargetSet`, `E2eeSenderKeys`, `E2eeKeyRequest`;
+//! * screen shares and cameras (`requests/video.rs`), blobs
+//!   (`requests/blobs.rs`);
+//! * `RegisterUser`, `UserListGet`, `UserListUpdate`, `KeyList`,
+//!   `KeyRemove` (`requests/accounts.rs`; `KeyLinkCreate` is in `state.rs`).
+//!
+//! Not ported yet (answered `UNIMPLEMENTED` by the session layer): `AclGet`,
+//! `AclSet`, `QueryUsers`, `Kick`, `BanListGet`, `BanListSet`,
+//! `ServerConfigSet`, `ServerStatusGet` and `UserStatsGet`.
 //!
 //! A handler validates everything first, persists second, then changes the
 //! memory and broadcasts the deltas, as in Go. A failure is a [`Status`], which
@@ -18,6 +27,7 @@ use super::*;
 use pb::client_message::Msg;
 use pb::server_message::Msg as Out;
 
+mod accounts;
 mod blobs;
 mod video;
 
@@ -187,6 +197,11 @@ impl State {
                 | Msg::CameraStart(_)
                 | Msg::CameraStop(_)
                 | Msg::CameraWatch(_)
+                | Msg::Register(_)
+                | Msg::UserListGet(_)
+                | Msg::UserListUpdate(_)
+                | Msg::KeyList(_)
+                | Msg::KeyRemove(_)
         )
     }
 
@@ -223,6 +238,11 @@ impl State {
             Msg::CameraStart(m) => self.camera_start(&mut call, m),
             Msg::CameraStop(_) => self.camera_stop(&call),
             Msg::CameraWatch(m) => self.camera_watch(&call, m),
+            Msg::Register(m) => self.register_user(&mut call, m),
+            Msg::UserListGet(_) => self.user_list_get(&mut call),
+            Msg::UserListUpdate(m) => self.user_list_update(&call, m),
+            Msg::KeyList(m) => self.key_list(&mut call, m),
+            Msg::KeyRemove(m) => self.key_remove(&call, m),
             _ => Err(status(pb::Code::Unimplemented, "this request")),
         };
         self.finish(&call, out);
