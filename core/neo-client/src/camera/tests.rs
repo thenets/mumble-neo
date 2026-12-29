@@ -97,7 +97,7 @@ mod interop {
             assert_eq!(client.camera_set_enabled(true), OK);
             let mut peer = Self { client, rx, id: 0 };
             let mut opts = abi::ConnectOptions {
-                address: std::env::var("NEO_TEST_SERVER").expect("local Go server address"),
+                address: std::env::var("NEO_TEST_SERVER").expect("local server address"),
                 username: name.into(),
                 transport: transport as i32,
                 auto_reconnect,
@@ -118,7 +118,7 @@ mod interop {
                 let event = self
                     .rx
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .expect("camera callback deadline");
+                    .unwrap_or_else(|error| panic!("session {} camera callback: {error}", self.id));
                 if let Some(found) = select(event) {
                     return found;
                 }
@@ -157,12 +157,49 @@ mod interop {
                 (frame.reset == reset).then_some(frame)
             })
         }
+
+        fn watch_camera(&self, session: u32) {
+            let set = abi::CameraWatchSet {
+                wants: vec![abi::CameraWant {
+                    session,
+                    ..Default::default()
+                }],
+            };
+            assert_eq!(self.client.camera_watch(&set.encode_to_vec()), OK);
+        }
+
+        fn wait_camera(&self, session: u32, share: u32, ended: bool) {
+            self.camera_event(|event| match event {
+                Event::Viewer(viewer)
+                    if (viewer.session, viewer.share_id, viewer.ended)
+                        == (session, share, ended) =>
+                {
+                    assert!(viewer.unsupported.is_empty());
+                    Some(())
+                }
+                _ => None,
+            });
+        }
+
+        fn expect_keyframe(&self, session: u32, share: u32) {
+            assert_ne!(share, 0, "expected a published camera share");
+            let frame = self.frame(false);
+            assert_eq!(
+                (frame.sender, frame.share_id, frame.layer),
+                (session, share, 0)
+            );
+            assert_eq!((frame.width, frame.height), (320, 180));
+            assert!(frame.keyframe);
+            assert_eq!(frame.data, KEY);
+        }
     }
 
     #[test]
-    #[ignore = "requires a local Go server at NEO_TEST_SERVER"]
+    #[ignore = "requires a local server at NEO_TEST_SERVER"]
     fn camera_resumes_after_automatic_reconnect() {
         let peer = Peer::with_reconnect("RustCameraReconnect", abi::Transport::Relay, true);
+        let viewer = Peer::new("RustCameraReconnectViewer", abi::Transport::Quic);
+        viewer.watch_camera(peer.id);
         let options = abi::CameraStartOptions {
             capture_width: 320,
             capture_height: 180,
@@ -176,8 +213,17 @@ mod interop {
             Event::Stopped(event) => panic!("camera refused: {event:?}"),
             _ => None,
         });
+        viewer.wait_camera(peer.id, first.share_id, false);
+        // The local viewer event precedes applying the watch on the remote control stream.
+        std::thread::sleep(Duration::from_millis(300));
         let (first_order, first_token) = peer.client.camera_frame(0);
         assert!(first_token > 0);
+        assert!(first_order.layers[0].keyframe);
+        assert_eq!(
+            peer.client.camera_submit(first_token as u32, 0, 1, 0, KEY),
+            OK
+        );
+        viewer.expect_keyframe(peer.id, first.share_id);
         peer.client
             .live()
             .unwrap()
@@ -193,14 +239,22 @@ mod interop {
             _ => None,
         });
         assert!(!resumed.restart);
+        assert_ne!(resumed.share_id, first.share_id);
         assert_eq!(
             (resumed.width, resumed.height, resumed.fps),
             (first.width, first.height, first.fps)
         );
         assert_eq!(resumed.temporal_layers, first.temporal_layers);
+        viewer.wait_camera(peer.id, first.share_id, true);
+        viewer.watch_camera(second_session);
+        viewer.wait_camera(second_session, resumed.share_id, false);
+        std::thread::sleep(Duration::from_millis(300));
         let (order, token) = peer.client.camera_frame(0);
         assert!(token > first_token);
         assert!(order.config_gen > first_order.config_gen);
+        assert!(order.layers[0].keyframe);
+        assert_eq!(peer.client.camera_submit(token as u32, 0, 1, 0, KEY), OK);
+        viewer.expect_keyframe(second_session, resumed.share_id);
 
         assert_eq!(peer.client.disconnect(), OK);
         peer.camera_event(|event| match event {
@@ -214,18 +268,12 @@ mod interop {
     }
 
     #[test]
-    #[ignore = "requires a local Go server at NEO_TEST_SERVER"]
+    #[ignore = "requires a local server at NEO_TEST_SERVER"]
     fn camera_go_server_cross_transport() {
         let quic = Peer::new("RustCameraQUIC", abi::Transport::Quic);
         let relay = Peer::new("RustCameraRelay", abi::Transport::Relay);
         for (sender, viewer) in [(&quic, &relay), (&relay, &quic)] {
-            let set = abi::CameraWatchSet {
-                wants: vec![abi::CameraWant {
-                    session: sender.id,
-                    ..Default::default()
-                }],
-            };
-            assert_eq!(viewer.client.camera_watch(&set.encode_to_vec()), OK);
+            viewer.watch_camera(sender.id);
             let options = abi::CameraStartOptions {
                 capture_width: 320,
                 capture_height: 180,

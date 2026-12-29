@@ -3,11 +3,11 @@ package classictest_test
 import (
 	"os"
 	"testing"
-	"time"
 
 	"github.com/thenets/mumble-neo/server/internal/mumble/classictest"
 	"github.com/thenets/mumble-neo/server/internal/neoclient"
 	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The Neo client can play a leave sound only if the classic client's
@@ -40,14 +40,18 @@ func TestClassicShutdownDeparture(t *testing.T) {
 	classic := dialCross(t, s, classictest.Config{Username: "classic"})
 	waitForClassic("classic")
 	marks := []int{neo.Mark(), relay.Mark()}
+	transports := []string{"WebTransport", "relay"}
 	if err := s.stop(); err != nil {
 		t.Fatal(err)
 	}
 	for n, listener := range listeners {
-		select {
-		case <-listener.Closed():
-		case <-time.After(crossWait):
-			t.Fatal("Neo session stayed open after shutdown")
+		closed, err := listener.AwaitClose(crossWait)
+		if err != nil {
+			t.Fatalf("%s: %v", transports[n], err)
+		}
+		want := wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN)
+		if closed == nil || !closed.Remote || closed.Code != want {
+			t.Errorf("%s: close = %+v, want remote shutdown %d", transports[n], closed, want)
 		}
 		removed := false
 		for _, msg := range listener.Messages(marks[n]) {
@@ -55,9 +59,9 @@ func TestClassicShutdownDeparture(t *testing.T) {
 				removed = true
 			}
 		}
-		t.Logf("listener %d: classic departure delivered before Neo shutdown: %t", n, removed)
+		t.Logf("%s: classic departure delivered before Neo shutdown: %t", transports[n], removed)
 		if removed && os.Getenv("NEO_OBSERVE_CLASSIC_SHUTDOWN") != "1" {
-			t.Error("classic client departure reached the closing Neo session")
+			t.Errorf("%s: classic client departure reached the closing Neo session", transports[n])
 		}
 	}
 	if err := s.wait(); err != nil {
