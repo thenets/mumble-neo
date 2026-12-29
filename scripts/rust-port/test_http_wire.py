@@ -9,6 +9,19 @@ from http_wire import compare_case, normalized
 
 
 class WireComparisonTests(unittest.TestCase):
+    def test_info_requires_a_backend_and_compares_other_fields(self):
+        def answer(backend, name='instance'):
+            body = ('{"name":"%s","backend":"%s","webtransport":'
+                    '{"url":"https://127.0.0.1:12345/neo/v1","certHashes":[]}}'
+                    % (name, backend)).encode()
+            fields = [('content-length', str(len(body)))]
+            return normalized(200, fields, body, 'GET', 12345, '/api/v1/info', {})
+
+        self.assertEqual(answer('go'), answer('rust'))
+        self.assertNotEqual(answer('go'), answer('rust', 'other'))
+        with self.assertRaisesRegex(ValueError, 'invalid backend'):
+            answer('unknown')
+
     def test_body_hash_does_not_normalize_dynamic_looking_content(self):
         left = b'f' * 60 + b' https://127.0.0.1:12345 {"uptime_s":1}'
         right = b'e' * 60 + b' https://127.0.0.1:12346 {"uptime_s":2}'

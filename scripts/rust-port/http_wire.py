@@ -162,6 +162,7 @@ def normalized(status, fields, body, method, port, path, request, full=None):
         body_value = digest(gzip.decompress(body)) if payload else None
     elif payload and status == 200 and urlsplit(path).path == '/api/v1/info':
         info = json.loads(body)
+        require(info.get('backend') in ('go', 'rust'), 'missing or invalid backend')
         transport = info['webtransport']
         expected = f'https://{request.get("host", f"127.0.0.1:{port}")}/neo/v1'
         require(transport.get('url') == expected, f'wrong WebTransport URL: {transport.get("url")}')
@@ -172,6 +173,7 @@ def normalized(status, fields, body, method, port, path, request, full=None):
         body = re.sub(rb'("certHashes":\[)([^\]]*?)(\])',
                       lambda m: m[1] + b','.join([b'"HASH"'] * len(transport['certHashes'])) + m[3], body, count=1)
         body = re.sub(rb'("certNotAfter":)"[^"\r\n]+"', rb'\1"TIME"', body, count=1)
+        body = re.sub(rb'("backend":)"(?:go|rust)"', rb'\1"IMPLEMENTATION"', body, count=1)
         omit.add('content-length')
         body_value = digest(body)
     elif payload and status == 200 and path == '/healthz':

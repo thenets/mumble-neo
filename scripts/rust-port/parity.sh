@@ -16,7 +16,7 @@
 # candidate (+). Nothing is hidden: the cases the Rust server has not
 # implemented yet show up as FAIL until it does. Normalised before comparing:
 # the `uptime_s` value of /healthz, the Date header, and in /api/v1/info the
-# port, the certificate hashes and the value (not the presence or format) of
+# port, the backend, the certificate hashes and the value (not the presence or format) of
 # certNotAfter: each server makes its own certificate.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -69,6 +69,7 @@ http() { # port, curl args... -> status, selected headers, body
 	# With -I curl writes the headers into the -o file too; a HEAD has no body.
 	case " $* " in *" -I "*) return 0 ;; esac
 	sed -E -e 's/"uptime_s":[0-9]+/"uptime_s":N/' \
+		-e 's/"backend":"(go|rust)"/"backend":"IMPLEMENTATION"/' \
 		-e 's/"certHashes":\[[^]]*\]/"certHashes":[H]/' \
 		-e 's/"certNotAfter":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z"/"certNotAfter":"T"/' \
 		-e 's#https://127\.0\.0\.1:[0-9]+#https://127.0.0.1:PORT#' "$work/b"

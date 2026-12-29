@@ -449,6 +449,24 @@ func TestUplinkProbe(t *testing.T) {
 	}
 }
 
+func TestMalformedQueueSamplesAreUnavailable(t *testing.T) {
+	cases := [][2]int{{-1, 10}, {1, -1}, {1, 0}, {11, 10}}
+	tooLarge := int64(1) << 32
+	if int64(int(tooLarge)) == tooLarge {
+		cases = append(cases, [2]int{0, int(tooLarge)})
+	}
+	for _, tc := range cases {
+		f := newFixture(t)
+		f.m.SetBackend(Backend{Queue: func() (int, int) { return tc[0], tc[1] }})
+		f.tick()
+		load := f.status().Load
+		if load.ActorQueue != 0 || load.ActorQueueCap != 0 {
+			t.Errorf("sample %v reported %d / %d", tc, load.ActorQueue, load.ActorQueueCap)
+		}
+		f.wantQuiet("actor-queue")
+	}
+}
+
 func TestQueueStoreAndClockProbes(t *testing.T) {
 	f := newFixture(t)
 	q := 0

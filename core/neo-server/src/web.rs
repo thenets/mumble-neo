@@ -336,7 +336,7 @@ impl Handler {
             String::new()
         };
         let mut s = format!(
-            r#"{{"name":{},"version":{},"protocol":{PROTOCOL_VERSION},"webtransport":{{"url":{},"certHashes":[{}]{not_after}}}{relay},"passwordRequired":{},"maxUsers":{max_users}"#,
+            r#"{{"name":{},"version":{},"backend":"rust","protocol":{PROTOCOL_VERSION},"webtransport":{{"url":{},"certHashes":[{}]{not_after}}}{relay},"passwordRequired":{},"maxUsers":{max_users}"#,
             json_str(&name),
             json_str(&self.opts.version),
             json_str(&format!("{base}{SESSION_PATH}")),

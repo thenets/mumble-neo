@@ -34,7 +34,7 @@ neo-server`), `NEO_SERVER_BIN` set, `-mumble-classic=false` from `run.sh`.
 | --- | --- | --- | --- |
 | `admin-e2e` | PASS, 15 ok, 0 XFAIL | PASS, 15 ok | The "unimplemented on this server" XFAIL path is removed: every step passes on both, so it is a plain check now. |
 | `admin-settings-e2e` | PASS, 45 ok | not run | |
-| `server-status-e2e` | PASS, 16 ok | PASS, 16 ok | The goroutines row: a Rust server shows threads and an actor queue cap of 0 (`server.md`, monitor differences); the check reads the cap and asks more than 10 goroutines of an actor server, at least 5 threads of one without. |
+| `server-status-e2e` | PASS, 16 ok | PASS, 16 ok | Historical baseline. See the status checks below for backend labels and live counters. |
 | `transfers-e2e` | PASS, 22 ok | not run | `-max-attachment-bytes 1048576`. |
 | `avatar-e2e` | PASS, 9 ok | not run | |
 | `reconnect-e2e` | PASS, 34 ok | not run | |
@@ -174,7 +174,7 @@ lab and fake-engine suites.
 
 | Go behaviour | Rust | Evidence | Differences |
 | --- | --- | --- | --- |
-| Status window: sessions, traffic per kind, voice, video, transcode, rate limits, log tail, performance | ported | `monitor::tests`, `the_status_counts_real_traffic_per_session_and_kind`, `the_status_reports_the_uplink_bandwidth_flag`, `the_status_needs_write_in_root_and_counts_what_is_connected`, `the_status_lists_live_shares_and_cameras_with_their_viewers`; browser `server-status-e2e` (16 ok, also on Go) |
+| Status window: sessions, traffic per kind, voice, video, transcode, rate limits, log tail, performance | ported | `monitor::tests`, `the_status_counts_real_traffic_per_session_and_kind`, `the_status_reports_the_uplink_bandwidth_flag`, `the_status_needs_write_in_root_and_counts_what_is_connected`, `the_status_lists_live_shares_and_cameras_with_their_viewers`; Chromium `server-status-e2e` passed 24 checks each on Go and Rust using the full production Vite bundle served via `-web-dir` |
 | A viewer's bandwidth estimate in the status (`estimate_bits`) | ported | `the_status_shows_a_viewers_bandwidth_estimate` (added in this step: 0 before any estimate, then 1.5 to 2.5 Mbit/s through `ServerStatusGet` for a viewer whose link takes 2 Mbit/s), `a_backlogged_viewer_is_estimated_at_its_links_rate`, `the_estimate_counts_only_writes_behind_a_full_window`, `a_fresh_estimate_holds_an_up_step_back` | on loopback the send window never fills, so a real session there reads 0, as on Go |
 | Bridged classic sessions in the status and `UserStats` | ported | classic cross test `admin_status_shows_the_bridged_classic_sessions` (added in this step; real classic clients, a neo admin; PASS on Go and Rust with the same byte counts per session); `the_status_counts_sessions_by_transport`, `a_bridged_admin_may_not_change_settings_or_read_the_status`, `user_stats_carry_each_sessions_transport` | none | heap and runtime bytes, `goroutines` = threads, GC 0, actor queue 0 (no actor), macOS load, the overview from the state, the store check thread (`server.md`) |
 

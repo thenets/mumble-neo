@@ -451,6 +451,10 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   target and temporal ceiling from the relay, the keyframes asked for, its
   age), and each viewer's `estimate_bits` (the relay's bandwidth estimate,
   see "Screen shares and cameras"). The rest comes from the monitor.
+  Both backends count overview users and sessions by transport from the
+  same live roster. Traffic rates still describe the last sampled interval.
+  The administrative overview and status window identify the backend from
+  `/api/v1/info`. A missing or unrecognized identity displays as unknown.
   `state::requests::settings::tests::the_status_shows_a_viewers_bandwidth_estimate`
   reads that estimate through `ServerStatusGet`: 0 before any, then about
   2 Mbit/s for a viewer whose connection takes 2 Mbit/s and is fed a
@@ -465,7 +469,7 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   lines, and runs Go's problem probes with Go's thresholds, hold (10 s),
   ids, texts and order; resolved problems stay 30 minutes, at most 50. It
   fills, like Go: `sample_interval_ms`, `uptime_secs`, `version`, `commit`;
-  the overview's sessions by transport; `load` (CPU percent from
+  `load` (CPU percent from
   `getrusage`, cores, load averages, RSS, system memory, disk free and total
   under the data directory, with their histories); `network` (the total, the
   six kinds `voice`, `share-video`, `share-audio`, `control`, `blobs`,
@@ -481,7 +485,9 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   out (and the ones the sink drops), the voice fallback streams, video up
   and down streams and blob streams, on the relay, QUIC and classic paths.
   The rate-limit, voice-over-bandwidth, failed-auth, ban and slow-consumer
-  events feed the event probes. Differences from Go, where Rust has no
+  events feed the event probes. An actor queue sample outside its capacity
+  or the wire range is unavailable and does not trigger queue alarms.
+  Differences from Go, where Rust has no
   Go runtime to read:
   - `heap_bytes` is the live bytes of a counting global allocator
     (`monitor/alloc.rs`, installed in `main.rs`; 0 in a binary without it),
@@ -1008,7 +1014,9 @@ and exits 0, unless `PARITY_STRICT=1`.
 | Go vs Go (`PARITY_CAND_BIN=server/bin/mumble-neo`) | 12 of 12 pass |
 | Go vs Rust, both built from one tree (version from git) | 12 of 12 pass |
 
-`api-info` now matches key for key, `relay` and `certNotAfter` included, and
+`api-info` matches key for key, including the explicit `backend` field
+whose value identifies each binary. The comparison normalizes that value.
+The `relay` and `certNotAfter` fields match under the parity rules, and
 so does the build id of the embedded client (`ui`). `spa-root` (the embedded
 `index.html`, headers and all) passes. Normalised before comparing:
 `uptime_s`, the certificate hashes, the value of `certNotAfter` (each server
@@ -1057,7 +1065,7 @@ Code: `src/web.rs` (routing, `/healthz`, `/api/v1/info`, the app, the
   and a browser offered `/THIRD_PARTY_NOTICES.txt` as a download. Both
   servers now set the type of the uncompressed file first (Go: `serveFile`
   and `TestSPAGzipKeepsTheFileType`), so the answers are the same.
-- **`/api/v1/info`.** Go's fields in Go's order: `name`, `version`,
+- **`/api/v1/info`.** Go's fields in Go's order: `name`, `version`, `backend` (`go` or `rust`),
   `protocol`, `webtransport` (`url` from `-public-url` or the `Host`
   header, `certHashes`, `certNotAfter`), `relay`, `passwordRequired`,
   `maxUsers`, and `ui`, the build id from `ui-build.json` (read once; absent

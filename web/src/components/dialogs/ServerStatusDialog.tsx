@@ -28,6 +28,8 @@ import type {
   ServerStatusSession,
   ServerTraffic,
 } from '../../contracts/domain'
+import { backendLabel, type ServerBackend } from '../../net/info'
+import { useUi } from '../../state/ui'
 import { Modal } from '../Modal'
 import { useEngine } from './engineContext'
 import { describeError } from './resultText'
@@ -57,10 +59,12 @@ import {
   sortSessions,
   sparkSummary,
   transportLabel,
+  validActorQueue,
   worstProblem,
   type SessionSortKey,
   type SortDir,
 } from './serverStatusModel'
+import { useJoinedServerInfo } from './useJoinedServerInfo'
 import { Notice, Tabs, tabPanelProps, type TabDef } from './ui'
 import './serverStatus.css'
 
@@ -123,6 +127,8 @@ function useServerStatus() {
 
 export function ServerStatusDialog({ onClose, initialTab = 'overview' }: { onClose: () => void; initialTab?: StatusTab }) {
   const { status, fetchedAt, failure, clock } = useServerStatus()
+  const address = useUi((ui) => ui.address).trim() || location.host
+  const backend = useJoinedServerInfo(address)?.backend
   const [tab, setTab] = useState<StatusTab>(initialTab)
   const idBase = `ss-${useId().replace(/:/g, '')}`
   const denied = failure?.kind === 'denied'
@@ -185,7 +191,7 @@ export function ServerStatusDialog({ onClose, initialTab = 'overview' }: { onClo
           <>
             <Tabs tabs={tabs} value={tab} onChange={setTab} label="Server status" idBase={idBase} />
             <div {...tabPanelProps(idBase, tab)} data-status-panel={tab}>
-              {tab === 'overview' && <OverviewTab s={status} onProblems={() => setTab('problems')} />}
+              {tab === 'overview' && <OverviewTab s={status} backend={backend} onProblems={() => setTab('problems')} />}
               {tab === 'network' && <NetworkTab s={status} />}
               {tab === 'shares' && <SharesTab s={status} />}
               {tab === 'problems' && <ProblemsTab s={status} />}
@@ -307,7 +313,7 @@ function useChannelName(): (id: ChannelId) => string {
 
 // ─── Overview ───────────────────────────────────────────────────────────────
 
-function OverviewTab({ s, onProblems }: { s: ServerStatus; onProblems: () => void }) {
+function OverviewTab({ s, backend, onProblems }: { s: ServerStatus; backend?: ServerBackend; onProblems: () => void }) {
   const o = s.overview
   const worst = worstProblem(s.problems)
   const { count } = activeSummary(s.problems)
@@ -333,6 +339,7 @@ function OverviewTab({ s, onProblems }: { s: ServerStatus; onProblems: () => voi
       <div className="ss-grid">
         <Stat name="uptime" label="Uptime" value={formatUptime(s.uptimeSecs)} raw={s.uptimeSecs} />
         <Stat name="version" label="Version" value={s.version || '–'} raw={s.version} hint={s.commit ? <span className="mono">{s.commit}</span> : undefined} />
+        <Stat name="backend" label="Backend" value={backendLabel(backend)} raw={backend} />
         <Stat name="users" label="Users online" value={o.maxUsers ? `${o.users} / ${o.maxUsers}` : `${o.users}`} raw={o.users} hint={o.maxUsers ? undefined : 'no limit'}>
           {o.maxUsers > 0 && <Meter value={ratio(o.users, o.maxUsers)} label="Users online of the maximum" text={`${o.users} of ${o.maxUsers}`} />}
         </Stat>
@@ -372,7 +379,7 @@ function OverviewTab({ s, onProblems }: { s: ServerStatus; onProblems: () => voi
         <TransportBar label="WebSocket relay" n={o.sessionsRelay} total={sessions} tone="relay" name="sessions-relay" />
         <TransportBar label="Classic Mumble" n={o.sessionsClassic} total={sessions} tone="classic" name="sessions-classic" />
       </div>
-      <Performance s={s} />
+      <Performance s={s} backend={backend} />
     </>
   )
 }
@@ -393,12 +400,16 @@ function TransportBar({ label, n, total, tone, name }: { label: string; n: numbe
 
 // ─── Performance (the lower half of the Overview) ───────────────────────────
 
-function Performance({ s }: { s: ServerStatus }) {
+function Performance({ s, backend }: { s: ServerStatus; backend?: ServerBackend }) {
   const l = s.load
   const iv = s.sampleIntervalMs || 1000
   const cpuKnown = l.cpuPercent >= 0
   const loadKnown = l.load1 >= 0
   const diskUsed = l.diskTotalBytes ? l.diskTotalBytes - l.diskFreeBytes : 0
+  const heapLabel = backend === 'go' ? 'Go heap' : backend === 'rust' ? 'Heap allocations' : 'Heap'
+  const concurrency = backend === 'go' ? { key: 'goroutines', label: 'Goroutines' }
+    : backend === 'rust' ? { key: 'threads', label: 'Threads' } : undefined
+  const queue = backend !== 'rust' && validActorQueue(l.actorQueue, l.actorQueueCap)
   return (
     <>
       <h3 className="dlg-subhead">Performance</h3>
@@ -412,13 +423,15 @@ function Performance({ s }: { s: ServerStatus }) {
           )}
         </div>
         <div className="ss-chart">
-          <Stat name="heap" label="Go heap" value={formatBytes(l.heapBytes)} raw={l.heapBytes} hint={`runtime holds ${formatBytes(l.runtimeBytes)}`} />
-          <Sparkline name="heap" series={[{ values: l.heapHistory, tone: 'accent' }]} floorCeil={1024 * 1024} label={sparkSummary('Go heap', l.heapHistory, (v) => formatBytes(v), iv)} />
+          <Stat name="heap" label={heapLabel} value={formatBytes(l.heapBytes, { unknownIfZero: true })} raw={l.heapBytes} />
+          <Sparkline name="heap" series={[{ values: l.heapHistory, tone: 'accent' }]} floorCeil={1024 * 1024} label={sparkSummary(heapLabel, l.heapHistory, (v) => formatBytes(v), iv)} />
         </div>
-        <div className="ss-chart">
-          <Stat name="goroutines" label="Goroutines" value={formatCount(l.goroutines)} raw={l.goroutines} />
-          <Sparkline name="goroutines" series={[{ values: l.goroutineHistory, tone: 'accent' }]} floorCeil={10} label={sparkSummary('Goroutines', l.goroutineHistory, formatCount, iv)} />
-        </div>
+        {concurrency && (
+          <div className="ss-chart">
+            <Stat name={concurrency.key} label={concurrency.label} value={l.goroutines > 0 ? formatCount(l.goroutines) : '–'} raw={l.goroutines || undefined} />
+            <Sparkline name={concurrency.key} series={[{ values: l.goroutineHistory, tone: 'accent' }]} floorCeil={10} label={sparkSummary(concurrency.label, l.goroutineHistory, formatCount, iv)} />
+          </div>
+        )}
       </div>
 
       <h3 className="dlg-subhead">System</h3>
@@ -446,18 +459,22 @@ function Performance({ s }: { s: ServerStatus }) {
         <Stat name="disk-free" label="Disk free (data directory)" value={formatBytes(l.diskFreeBytes, { unknownIfZero: true })} raw={l.diskFreeBytes} hint={l.diskTotalBytes ? `of ${formatBytes(l.diskTotalBytes)}` : undefined}>
           {l.diskTotalBytes > 0 && <Meter name="disk" value={ratio(diskUsed, l.diskTotalBytes)} label="Data directory disk used" text={`${formatBytes(diskUsed)} used of ${formatBytes(l.diskTotalBytes)}`} />}
         </Stat>
-        <Stat name="actor-queue" label="State actor queue" value={`${formatCount(l.actorQueue)} / ${formatCount(l.actorQueueCap)}`} raw={l.actorQueue} hint="commands waiting / capacity">
-          {l.actorQueueCap > 0 && <Meter name="actor" value={ratio(l.actorQueue, l.actorQueueCap)} label="State actor queue" text={`${l.actorQueue} of ${l.actorQueueCap}`} />}
+        <Stat name="actor-queue" label="State actor queue" value={queue ? `${formatCount(l.actorQueue)} / ${formatCount(l.actorQueueCap)}` : backend === 'rust' ? 'Not used' : 'Unavailable'} raw={queue ? l.actorQueue : undefined} hint={queue ? 'commands waiting / capacity' : undefined}>
+          {queue && <Meter name="actor" value={ratio(l.actorQueue, l.actorQueueCap)} label="State actor queue" text={`${l.actorQueue} of ${l.actorQueueCap}`} />}
         </Stat>
       </div>
 
-      <h3 className="dlg-subhead">Garbage collector</h3>
-      <div className="ss-grid">
-        <Stat name="gc-cycles" label="Collections since start" value={formatCount(l.gcCycles)} raw={l.gcCycles} />
-        <Stat name="gc-pause-max" label="Longest pause (last second)" value={formatMicros(l.gcPauseMaxUs)} raw={l.gcPauseMaxUs} />
-        <Stat name="gc-pause-p99" label="Pause, 99th percentile" value={formatMicros(l.gcPauseP99Us)} raw={l.gcPauseP99Us} hint="since start" />
-        <Stat name="runtime" label="Runtime memory" value={formatBytes(l.runtimeBytes)} raw={l.runtimeBytes} hint="held from the OS" />
-      </div>
+      {backend === 'go' && (
+        <>
+          <h3 className="dlg-subhead">Garbage collector</h3>
+          <div className="ss-grid">
+            <Stat name="gc-cycles" label="Collections since start" value={formatCount(l.gcCycles)} raw={l.gcCycles} />
+            <Stat name="gc-pause-max" label="Longest pause (last second)" value={formatMicros(l.gcPauseMaxUs)} raw={l.gcPauseMaxUs} />
+            <Stat name="gc-pause-p99" label="Pause, 99th percentile" value={formatMicros(l.gcPauseP99Us)} raw={l.gcPauseP99Us} hint="since start" />
+            <Stat name="runtime" label="Runtime memory" value={formatBytes(l.runtimeBytes)} raw={l.runtimeBytes} hint="held from the OS" />
+          </div>
+        </>
+      )}
     </>
   )
 }

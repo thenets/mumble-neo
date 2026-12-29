@@ -299,6 +299,10 @@ func (m *Monitor) Sample() {
 	if b.Queue != nil {
 		qn, qc = b.Queue()
 	}
+	// The wire uses uint32. An impossible sample cannot drive queue alarms.
+	if qc < 0 || qn < 0 || qn > qc || uint64(qc) > 1<<32-1 {
+		qn, qc = 0, 0
+	}
 	var vs, cs video.Stats
 	if b.Video != nil {
 		vs = b.Video()

@@ -4,7 +4,7 @@
 //! monitor ([`crate::monitor`]) fills load, traffic, relay counters,
 //! problems and the log; the state adds who and what is connected.
 //!
-//! One difference from Go: the overview's sessions by transport are
+//! The overview's sessions by transport are
 //! counted here from the joined sessions, not taken from the monitor's last
 //! sample (up to a second old), so they always agree with `users`.
 

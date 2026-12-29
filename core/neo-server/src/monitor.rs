@@ -685,6 +685,12 @@ impl Monitor {
         let (b, certs_fn) = self.hooks();
         let sys = (self.sys.lock().unwrap())(&self.opts.data_dir);
         let (qn, qc) = b.queue.as_ref().map_or((0, 0), |f| f());
+        // The wire uses u32. An impossible sample cannot drive queue alarms.
+        let (qn, qc) = if qn <= qc && u32::try_from(qc).is_ok() {
+            (qn, qc)
+        } else {
+            (0, 0)
+        };
         let vs = b.video.as_ref().map(|f| f()).unwrap_or_default();
         let cs = b.camera.as_ref().map(|f| f()).unwrap_or_default();
         let cfg = b.config.as_ref().and_then(|f| f());

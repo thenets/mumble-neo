@@ -99,6 +99,12 @@ export function formatClock(ms: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** A queue sample is usable only when its count fits the reported capacity. */
+export function validActorQueue(depth: number, capacity: number): boolean {
+  return Number.isInteger(depth) && Number.isInteger(capacity)
+    && depth >= 0 && depth <= capacity && capacity > 0 && capacity <= 0xffffffff
+}
+
 /** used / total in 0..1; 0 when the total is unknown. */
 export function ratio(used: number, total: number): number {
   if (!(total > 0) || !(used > 0)) return 0

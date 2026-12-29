@@ -148,6 +148,7 @@ func (h *handler) buildInfo(r *http.Request) Info {
 	info := Info{
 		Name:             h.opts.Name,
 		Version:          h.opts.Version,
+		Backend:          "go",
 		Protocol:         ProtocolVersion,
 		PasswordRequired: h.opts.PasswordRequired,
 		MaxUsers:         h.opts.MaxUsers,

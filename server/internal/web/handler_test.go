@@ -99,17 +99,17 @@ func TestInfo(t *testing.T) {
 		}
 	}
 
-	// Exact shape: every key of docs/protocol.md and nothing else.
+	// Exact shape of the info response without optional fields.
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"name", "version", "protocol", "webtransport", "passwordRequired", "maxUsers"} {
+	for _, k := range []string{"name", "version", "backend", "protocol", "webtransport", "passwordRequired", "maxUsers"} {
 		if _, ok := raw[k]; !ok {
 			t.Errorf("missing key %q", k)
 		}
 	}
-	if len(raw) != 6 {
+	if len(raw) != 7 {
 		t.Errorf("unexpected keys in %s", w.Body.String())
 	}
 	var info Info
@@ -117,7 +117,7 @@ func TestInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Info{
-		Name: "test server", Version: "v1.2.3", Protocol: 1, MaxUsers: 42,
+		Name: "test server", Version: "v1.2.3", Backend: "go", Protocol: 1, MaxUsers: 42,
 		WebTransport: WebTransportInfo{
 			URL: "https://192.168.1.10:8443/neo/v1",
 			CertHashes: []string{
@@ -127,7 +127,7 @@ func TestInfo(t *testing.T) {
 			CertNotAfter: "2026-11-01T12:00:00Z",
 		},
 	}
-	if info.Name != want.Name || info.Version != want.Version || info.Protocol != 1 || info.MaxUsers != 42 ||
+	if info.Name != want.Name || info.Version != want.Version || info.Backend != want.Backend || info.Protocol != 1 || info.MaxUsers != 42 ||
 		info.PasswordRequired || info.WebTransport.URL != want.WebTransport.URL ||
 		info.WebTransport.CertNotAfter != want.WebTransport.CertNotAfter ||
 		strings.Join(info.WebTransport.CertHashes, ",") != strings.Join(want.WebTransport.CertHashes, ",") {

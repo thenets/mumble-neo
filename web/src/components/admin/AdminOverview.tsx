@@ -5,10 +5,10 @@
 // header), the registry and ban list, and each person's UserStats (connected
 // for, ping, transport). Refreshes every few seconds.
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { HEALTH_PATH, type HealthResponse } from '../../contracts/api'
 import type { SessionId, UserStats } from '../../contracts/domain'
-import { fetchInfo, type ServerInfo } from '../../net/info'
+import { backendLabel } from '../../net/info'
 import { useStats } from '../../state/stats'
 import { useUi } from '../../state/ui'
 import { isExpired } from '../dialogs/banModel'
@@ -16,6 +16,7 @@ import { useEngine } from '../dialogs/engineContext'
 import { Markdown } from '../dialogs/markdown'
 import { loadBans, loadRegisteredUsers } from '../dialogs/registryOps'
 import { useServerState } from '../dialogs/serverState'
+import { useJoinedServerInfo } from '../dialogs/useJoinedServerInfo'
 import { useInterval } from '../dialogs/ui'
 import { Group } from '../settingsLayout'
 import { certificateText, formatUptime, load, pingMs, sessionTransportText, transportText, whoCanJoin } from './overviewModel'
@@ -37,18 +38,12 @@ export function AdminOverview() {
   const s = useServerState()
   const address = serverAddress(useUi((u) => u.address))
   const yours = useStats()?.transport
-  const [info, setInfo] = useState<ServerInfo | null>(null)
+  const info = useJoinedServerInfo(address)
   const [health, setHealth] = useState<{ h: HealthResponse; at: number } | null>(null)
   const [registered, setRegistered] = useState<number | null>(null)
   const [bans, setBans] = useState<number | null>(null)
   const [stats, setStats] = useState<ReadonlyMap<SessionId, UserStats>>(new Map())
   const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    const ctl = new AbortController()
-    fetchInfo(address, { signal: ctl.signal }).then(setInfo, () => undefined)
-    return () => ctl.abort()
-  }, [address])
 
   const sameOrigin = address === location.host
   useInterval(() => {
@@ -111,6 +106,8 @@ export function AdminOverview() {
                 {info ? `Mumble Neo server ${info.version}` : '—'}
                 {health?.h.commit && health.h.commit !== info?.version ? ` (${health.h.commit.slice(0, 12)})` : ''}
               </dd>
+              <dt>Backend</dt>
+              <dd data-admin-backend={info?.backend}>{backendLabel(info?.backend)}</dd>
               <dt>Transport</dt>
               <dd>{transportText(info, yours)}</dd>
               <dt>Certificate</dt>

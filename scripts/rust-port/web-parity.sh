@@ -10,7 +10,7 @@
 #   PARITY_REF_BIN / PARITY_CAND_BIN   binaries (default: server-bin.sh)
 #
 # Exit 1 when a case differs. What differs per server by nature (each one's
-# certificates, UDP port and multipart boundary) is normalised and listed at
+# certificates, UDP port and multipart boundary, and the backend) is normalised and listed at
 # the end, not hidden.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

@@ -24,8 +24,22 @@ import {
   sparkGeometry,
   sparkSummary,
   transportLabel,
+  validActorQueue,
   worstProblem,
 } from './serverStatusModel'
+
+describe('actor queue samples', () => {
+  it('accepts empty and full queues with a capacity', () => {
+    expect(validActorQueue(0, 10)).toBe(true)
+    expect(validActorQueue(10, 10)).toBe(true)
+  })
+
+  it('rejects invalid counts and capacities', () => {
+    for (const [depth, capacity] of [[0, 0], [1, 0], [-1, 10], [11, 10], [1.5, 10], [0, Infinity], [0, 2 ** 32]] as const) {
+      expect(validActorQueue(depth, capacity)).toBe(false)
+    }
+  })
+})
 
 describe('formatting', () => {
   it('formats byte rates in SI units', () => {

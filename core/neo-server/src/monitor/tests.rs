@@ -661,6 +661,25 @@ fn uplink_probe() {
 }
 
 #[test]
+fn invalid_queue_does_not_report_a_depth_or_raise_an_alarm() {
+    let f = Fx::new();
+    let mut cases = vec![(11, 10), (1, 0)];
+    if let Ok(too_large) = usize::try_from(u64::from(u32::MAX) + 1) {
+        cases.push((0, too_large));
+    }
+    for sample in cases {
+        f.m.set_backend(Backend {
+            queue: Some(Arc::new(move || sample)),
+            ..Default::default()
+        });
+        f.tick();
+        let load = f.status().load.unwrap();
+        assert_eq!((load.actor_queue, load.actor_queue_cap), (0, 0));
+        f.want_quiet("actor-queue");
+    }
+}
+
+#[test]
 fn queue_store_and_clock_probes() {
     let f = Fx::new();
     let q = Arc::new(Mutex::new(0usize));

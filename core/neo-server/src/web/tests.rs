@@ -115,7 +115,7 @@ fn info_has_every_key_of_the_protocol() {
     assert_eq!(r.header("Content-Type"), Some("application/json"));
     assert_eq!(
         text(&r),
-        "{\"name\":\"test server\",\"version\":\"v1.2.3\",\"protocol\":1,\
+        "{\"name\":\"test server\",\"version\":\"v1.2.3\",\"backend\":\"rust\",\"protocol\":1,\
          \"webtransport\":{\"url\":\"https://192.168.1.10:8443/neo/v1\",\"certHashes\":[]},\
          \"passwordRequired\":false,\"maxUsers\":42}\n"
     );
