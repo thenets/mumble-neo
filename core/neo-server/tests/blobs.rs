@@ -1043,6 +1043,28 @@ fn a_session_serves_at_most_four_blob_streams_at_once() {
     });
 }
 
+/// Go: TestPruneBlobsDefaultAge. With the default `-blob-gc-age` (6 h) an
+/// unreferenced blob stored 7 hours ago goes, one stored 5 hours ago stays.
+#[test]
+fn unreferenced_blobs_go_after_the_default_gc_age() {
+    let f = Fixture::relay(|_| {});
+    let now = neo_server::state::system_now();
+    let hour = 3600 * 1_000_000_000_i64;
+    let (old, young) = (b"seven hours".to_vec(), b"five hours".to_vec());
+    for (data, age) in [(&old, 7 * hour), (&young, 5 * hour)] {
+        f.store
+            .put_blob(&store::Blob {
+                hash: sha(data),
+                mime: "text/plain".into(),
+                data: data.clone(),
+                created: now - age,
+            })
+            .unwrap();
+    }
+    assert_eq!(f.mgr.prune_blobs(now).unwrap(), 1);
+    assert!(!f.has_blob(&old) && f.has_blob(&young));
+}
+
 #[test]
 fn a_guest_keeps_its_avatar_across_sessions_and_gc_keeps_the_blob() {
     let f = Fixture::relay(|_| {});

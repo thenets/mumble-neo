@@ -47,11 +47,14 @@ struct Fixture {
     quic: Option<quic::Server>,
     /// How `Client::open` reaches the server.
     mode: DialMode,
-    _dir: tempfile::TempDir,
+    /// The data directory (taken by [`Fixture::stop`] for a restart).
+    dir: Option<tempfile::TempDir>,
 }
 
 #[derive(Default)]
 struct Setup {
+    /// Start on this data directory (a restart) instead of a fresh one.
+    dir: Option<tempfile::TempDir>,
     config: Option<Box<dyn FnOnce(&mut Config)>>,
     store: Option<Box<dyn FnOnce(&Store)>>,
     options: Option<Box<dyn FnOnce(&mut session::Options)>>,
@@ -67,7 +70,10 @@ impl Fixture {
     }
 
     fn with(setup: Setup) -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = match setup.dir {
+            Some(d) => d,
+            None => tempfile::tempdir().unwrap(),
+        };
         let store = Arc::new(Store::open_dir(dir.path()).unwrap());
         if let Some(f) = setup.store {
             f(&store);
@@ -130,7 +136,7 @@ impl Fixture {
                     thread: Some(thread),
                     quic,
                     mode,
-                    _dir: dir,
+                    dir: Some(dir),
                 };
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -149,6 +155,37 @@ impl Fixture {
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect()
     }
+
+    /// The database file, for a second connection (fault injection).
+    fn db_path(&self) -> std::path::PathBuf {
+        self.dir.as_ref().unwrap().path().join(store::FILE_NAME)
+    }
+
+    /// Shuts the server down (every session gets 205) and hands back its
+    /// data directory, for a restart on it.
+    fn stop(mut self) -> tempfile::TempDir {
+        self.mgr.shutdown();
+        let dir = self.dir.take().unwrap();
+        drop(self);
+        dir
+    }
+}
+
+/// Makes the store fail the next writes `on` describes (`BEFORE INSERT ON
+/// groups`, ...), as Go's tests inject store failures, through a trigger
+/// in the database: nothing in the server changes, and its statement fails
+/// the way a full disk or a broken file would. `clear_fault` removes it.
+fn inject_fault(db: &std::path::Path, name: &str, on: &str) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    c.execute_batch(&format!(
+        "CREATE TRIGGER {name} {on} BEGIN SELECT RAISE(ABORT, 'injected store failure'); END;"
+    ))
+    .unwrap();
+}
+
+fn clear_fault(db: &std::path::Path, name: &str) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    c.execute_batch(&format!("DROP TRIGGER {name};")).unwrap();
 }
 
 impl Drop for Fixture {
@@ -6890,4 +6927,508 @@ fn the_status_lists_live_shares_and_cameras_with_their_viewers() {
         assert_eq!(st.overview.unwrap().shares, 0);
         assert_eq!(st.cameras.len(), 1);
     });
+}
+
+// --- security and recovery (session_test.go, state/security_test.go,
+// accounts_test.go) -----------------------------------------------------------
+
+impl Client {
+    /// Sends `msgs` back to back (request ids from 1000) and sorts their
+    /// replies: how many were served and how many were RATE_LIMITED.
+    async fn burst(&mut self, msgs: Vec<Req>) -> (usize, usize) {
+        let n = msgs.len() as u32;
+        for (i, m) in msgs.into_iter().enumerate() {
+            self.say(1000 + i as u32, m).await;
+        }
+        let (mut served, mut limited, mut seen) = (0, 0, 0);
+        while seen < n {
+            let m = self.hear().await;
+            if !(1000..1000 + n).contains(&m.req) {
+                continue;
+            }
+            seen += 1;
+            match m.msg {
+                Some(Rsp::Result(r)) if r.code == code(pb::Code::RateLimited) => limited += 1,
+                Some(Rsp::Result(r)) if r.code != code(pb::Code::Ok) => panic!("{r:?}"),
+                _ => served += 1,
+            }
+        }
+        (served, limited)
+    }
+}
+
+/// Go: TestRateLimitedPing, TestRateLimitedVoiceTargetSet,
+/// TestRateLimitedQueryUsers. Each has its own bucket (Ping 5/s burst 20,
+/// VoiceTargetSet 2/s burst 32, QueryUsers 2/s burst 10): a few requests
+/// past the burst are refused, and the other requests keep their budget.
+#[test]
+fn ping_voice_targets_and_user_queries_have_their_own_buckets() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let (mut a, _) = join_as(&f, "a").await;
+        let pings = (0..24)
+            .map(|i| {
+                Req::Ping(pb::Ping {
+                    client_time_us: i,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let (served, limited) = a.burst(pings).await;
+        assert!(
+            served >= 20 && limited >= 1,
+            "pings: {served} served, {limited} limited"
+        );
+
+        let targets = (0..36u32)
+            .map(|i| {
+                Req::VoiceTarget(pb::VoiceTargetSet {
+                    id: 1 + i % 30,
+                    targets: vec![pb::voice_target_set::Target {
+                        channel_id: Some(0),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let (served, limited) = a.burst(targets).await;
+        assert!(
+            served >= 32 && limited >= 1,
+            "voice targets: {served} served, {limited} limited"
+        );
+
+        let queries = (0..13)
+            .map(|_| {
+                Req::QueryUsers(pb::QueryUsers {
+                    ids: vec![],
+                    names: vec!["nobody".into()],
+                })
+            })
+            .collect();
+        let (served, limited) = a.burst(queries).await;
+        assert!(
+            served >= 10 && limited >= 1,
+            "queries: {served} served, {limited} limited"
+        );
+
+        // The flood bucket of everything else is untouched.
+        a.ok(Req::UserState(pb::UserStateChange {
+            self_mute: Some(true),
+            ..Default::default()
+        }))
+        .await;
+    });
+}
+
+/// A control frame over 256 KiB is refused from its length prefix, before
+/// any of it is read or buffered, with close code 3, in the handshake and
+/// after the join (the others see a protocol error). Go: wire.MaxFrameSize.
+#[test]
+fn a_control_frame_over_256_kib_closes_the_session_with_3() {
+    use tokio::io::AsyncWriteExt;
+    // The varint of 256 KiB + 1.
+    let prefix = [0x81, 0x80, 0x10];
+    let f = Fixture::start();
+    rt().block_on(async {
+        let mut early = Client::open(&f).await;
+        within(early.send.write_all(&prefix)).await.unwrap();
+        assert_eq!(early.closed_code().await, 3);
+
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut b, _) = join_as(&f, "b").await;
+        within(a.send.write_all(&prefix)).await.unwrap();
+        assert_eq!(a.closed_code().await, 3);
+        let gone = loop {
+            let m = b.hear().await;
+            if let Some(r) = removed(std::slice::from_ref(&m), sa) {
+                break r.clone();
+            }
+        };
+        assert_eq!(gone.reason, pb::RemoveReason::ProtocolError as i32);
+        within(async {
+            while f.mgr.sessions() != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    });
+}
+
+/// The admin group of the root (`None` when the root has no stored ACL).
+fn stored_root_admins(s: &Store) -> Option<Vec<i64>> {
+    s.acls().unwrap().get(&0).map(|a| {
+        a.groups
+            .iter()
+            .find(|g| g.name == store::ADMIN_GROUP)
+            .map(|g| g.add.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Go: TestBootstrapSpendFailureRejects. A token the store cannot spend
+/// fails the admission and grants nothing; it stays redeemable, and once the
+/// store works again it is redeemed once.
+#[test]
+fn a_bootstrap_token_that_cannot_be_spent_grants_nothing_until_the_store_works() {
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(|c| c.admin_token = "s3cret-token".into())),
+        ..Default::default()
+    });
+    let db = f.db_path();
+    inject_fault(
+        &db,
+        "fail_spend",
+        "BEFORE DELETE ON meta WHEN OLD.key = 'admin_token_sha256'",
+    );
+    let boss = Auth {
+        username: "Boss".into(),
+        bootstrap: "s3cret-token".into(),
+        ..Default::default()
+    };
+    rt().block_on(async {
+        let mut c = Client::open_with(&f, fixed_identity(21)).await;
+        c.auth(&boss).await;
+        let (rj, close) = c.rejected().await;
+        assert_eq!(
+            (rj.reason, rj.message.as_str(), close),
+            (
+                pb::RejectReason::InvalidLinkCode as i32,
+                "could not redeem the admin bootstrap token",
+                111
+            )
+        );
+        assert_eq!(f.mgr.sessions(), 0);
+        assert!(
+            stored_root_admins(&f.store).unwrap_or_default().is_empty(),
+            "admin granted although the token was not spent"
+        );
+        assert_eq!(
+            f.store.get_meta(store::META_ADMIN_TOKEN_HASH).unwrap(),
+            state::token_hash("s3cret-token")
+        );
+
+        // The store works again: the same key redeems it, once.
+        clear_fault(&db, "fail_spend");
+        let mut c = Client::open_with(&f, fixed_identity(21)).await;
+        c.auth(&boss).await;
+        let snap = c.snapshot().await;
+        assert!(sync(&snap).0.root_permissions as i64 & acl::PERM_WRITE != 0);
+        let uid = f.store.key_by_fingerprint(&fp_of(21)).unwrap().user_id;
+        assert_eq!(stored_root_admins(&f.store), Some(vec![uid]));
+        assert!(f.store.get_meta(store::META_ADMIN_TOKEN_HASH).is_err());
+    });
+}
+
+/// Go: TestChannelCreatorAdminGroupNotAppliedOnStoreFailure. When the
+/// creator's admin group cannot be stored, the channel is still made, and
+/// the group is not applied in memory either: the state never grants what
+/// the database does not hold.
+#[test]
+fn a_creator_admin_group_the_store_refuses_is_not_applied_in_memory() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            seed_account(s, 32, "reg");
+            let mut root = s.acls().unwrap().remove(&0).unwrap_or_default();
+            root.inherit_acl = true;
+            root.entries.push(store::AclEntry {
+                apply_here: true,
+                apply_subs: true,
+                group: "all".into(),
+                grant: acl::PERM_MAKE_CHANNEL,
+                ..Default::default()
+            });
+            s.set_acl(0, &root).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut c, _) = join_seeded(&f, 32, "reg").await;
+        inject_fault(&f.db_path(), "fail_groups", "BEFORE INSERT ON groups");
+        let r = c
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                name: "Mine".into(),
+                ..Default::default()
+            }))
+            .await;
+        assert_eq!(r.code, code(pb::Code::Ok), "{r:?}");
+        let ch = r.channel_id;
+        assert!(
+            f.store
+                .channels()
+                .unwrap()
+                .iter()
+                .any(|x| x.id == i64::from(ch))
+        );
+        assert!(
+            f.store
+                .acls()
+                .unwrap()
+                .get(&i64::from(ch))
+                .is_none_or(|a| a.groups.is_empty())
+        );
+        let in_memory = f
+            .mgr
+            .with_state(|s| s.chans().0[&i64::from(ch)].acl.groups.clone());
+        assert!(
+            in_memory.is_empty(),
+            "applied in memory only: {in_memory:?}"
+        );
+        assert_eq!(c.perms(ch).await & acl::PERM_WRITE, 0);
+        clear_fault(&f.db_path(), "fail_groups");
+    });
+}
+
+const DAY_NS: i64 = 24 * 3600 * 1_000_000_000;
+
+/// Go: TestAccountExpiry. An account not used for `-account-retention` is
+/// deleted with its keys, and its avatar is garbage afterwards; an account
+/// online, in an ACL (the admin group, another group, a user entry) or with
+/// an `-admin-fingerprints` key stays, and so does one used within the
+/// period, until its own period is over.
+#[test]
+fn accounts_unused_for_the_retention_are_deleted_and_the_kept_ones_stay() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let t0 = 1_800_000_000 * 1_000_000_000_i64;
+    let clock = Arc::new(AtomicI64::new(t0));
+    let c = clock.clone();
+    let f = Fixture::with(Setup {
+        options: Some(Box::new(move |o| {
+            o.now = Arc::new(move || c.load(Ordering::SeqCst));
+        })),
+        ..expiry_setup("8760h")
+    });
+    rt().block_on(async {
+        let (_online, _) = join_seeded(&f, 106, "online").await;
+        let (recent, _) = join_seeded(&f, 107, "recent").await;
+        recent.session.close(0, "");
+        within(async {
+            while f.mgr.sessions() != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+
+        // 300 days after t0 only "stale" (created in 1970) goes.
+        let ids = |s: &Store| -> Vec<String> {
+            let mut v: Vec<String> = s.users().unwrap().into_iter().map(|u| u.name).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(f.mgr.prune_accounts(t0 + 300 * DAY_NS), Ok(1));
+        assert_eq!(
+            ids(&f.store),
+            ["adm", "boss", "mod", "named", "online", "recent"]
+        );
+        assert!(f.store.key_by_fingerprint(&fp_of(101)).is_err());
+        // Its avatar is unreferenced now, and goes with the blob collection.
+        let avatar = sha2_of(b"\x89PNG stale avatar");
+        assert!(f.mgr.prune_blobs(t0 + 300 * DAY_NS).unwrap() >= 1);
+        assert!(!f.store.has_blobs(&[avatar]).unwrap().contains(&avatar));
+
+        // Past recent's own year it goes too; the others still stay.
+        assert_eq!(f.mgr.prune_accounts(t0 + 366 * DAY_NS), Ok(1));
+        assert_eq!(ids(&f.store), ["adm", "boss", "mod", "named", "online"]);
+        assert_eq!(f.mgr.prune_accounts(t0 + 3650 * DAY_NS), Ok(0));
+    });
+}
+
+/// Go: TestAccountExpiryDisabled. `-account-retention 0` never deletes.
+#[test]
+fn an_account_retention_of_zero_never_deletes() {
+    let f = Fixture::with(expiry_setup("0"));
+    assert_eq!(f.mgr.prune_accounts(i64::MAX / 2), Ok(0));
+    assert_eq!(f.store.users().unwrap().len(), 7);
+}
+
+/// The accounts of Go's TestAccountExpiry, all created long ago, with an
+/// admin superuser and "boss" holding an `-admin-fingerprints` key.
+fn expiry_setup(retention: &str) -> Setup {
+    let retention = retention.to_string();
+    let admin = neo_e2ee::fingerprint(&fixed_identity(ADMIN_SEED).public_spki());
+    Setup {
+        config: Some(Box::new(move |c| {
+            c.admin_fingerprints = vec![admin, fp_of(105)];
+            c.set_flag("account-retention", &retention).unwrap();
+        })),
+        store: Some(Box::new(|s| {
+            let stale = seed_account(s, 101, "stale");
+            let avatar = b"\x89PNG stale avatar".to_vec();
+            let hash = sha2_of(&avatar);
+            s.put_blob(&store::Blob {
+                hash,
+                mime: "image/png".into(),
+                data: avatar,
+                created: 1,
+            })
+            .unwrap();
+            let mut u = s.user(stale).unwrap();
+            u.avatar_hash = hash;
+            s.update_user(&u).unwrap();
+            let adm = seed_account(s, 102, "adm");
+            seed_root_admin(s, adm);
+            let md = seed_account(s, 103, "mod");
+            let named = seed_account(s, 104, "named");
+            let mut root = s.acls().unwrap().remove(&0).unwrap();
+            root.groups.push(store::Group {
+                name: "mods".into(),
+                add: vec![md],
+                ..Default::default()
+            });
+            root.entries.push(store::AclEntry {
+                apply_here: true,
+                user_id: Some(named),
+                grant: acl::PERM_SPEAK,
+                ..Default::default()
+            });
+            s.set_acl(0, &root).unwrap();
+            seed_account(s, 105, "boss");
+            seed_account(s, 106, "online");
+            seed_account(s, 107, "recent");
+        })),
+        ..Default::default()
+    }
+}
+
+/// Everything an admin changes is in the store and comes back after a
+/// restart (accounts and their keys, channels, ACLs, bans, runtime
+/// settings), while key link codes, which Go keeps in memory only, do not.
+#[test]
+fn a_restart_keeps_accounts_channels_acls_bans_and_settings_but_not_link_codes() {
+    let f = req_fixture(|_| {}, |_| {});
+    let (ch, code_before) = rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut bob, sb) = join_seeded(&f, 120, "bob").await;
+        admin.ok(register(sb)).await;
+        let ch = admin
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                name: "Lounge".into(),
+                ..Default::default()
+            }))
+            .await
+            .channel_id;
+        admin
+            .ok(acl_set(
+                ch,
+                true,
+                vec![],
+                vec![gentry("all", true, true, 0, acl::PERM_ENTER)],
+            ))
+            .await;
+        admin
+            .ok(ban_list_set(vec![pb::Ban {
+                fingerprint: fp_of(121),
+                reason: "troll".into(),
+                ..Default::default()
+            }]))
+            .await;
+        admin
+            .ok(config_set(pb::ServerConfigSet {
+                server_name: Some("Den".into()),
+                ..Default::default()
+            }))
+            .await;
+        let kc = bob.key_link_code(9).await;
+        (ch, kc.code)
+    });
+    let dir = f.stop();
+
+    let admin_fp = neo_e2ee::fingerprint(&fixed_identity(ADMIN_SEED).public_spki());
+    let f = Fixture::with(Setup {
+        dir: Some(dir),
+        config: Some(Box::new(move |c| c.admin_fingerprints = vec![admin_fp])),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        // The ban.
+        let mut troll = Client::open_with(&f, fixed_identity(121)).await;
+        troll.auth(&Auth::named("troll")).await;
+        let (rj, _) = troll.rejected().await;
+        assert_eq!(
+            (rj.reason, rj.message.as_str()),
+            (pb::RejectReason::Banned as i32, "you are banned: troll")
+        );
+        // The account, by its key, with its registered name.
+        let mut bob = Client::open_with(&f, fixed_identity(120)).await;
+        let snap = bob.join("someone else").await;
+        let me = users(&snap)
+            .into_iter()
+            .find(|u| u.session == sync(&snap).0.session)
+            .unwrap()
+            .clone();
+        assert_eq!(me.name.as_deref(), Some("bob"));
+        assert!(me.user_id.unwrap_or(0) != 0);
+        // The setting, the channel and its ACL.
+        assert_eq!(server_config(&snap).server_name, "Den");
+        assert!(channels(&snap).iter().any(|c| c.channel_id == ch));
+        assert_eq!(bob.perms(ch).await & acl::PERM_ENTER, 0);
+        // The link code made before the restart is gone.
+        let mut phone = Client::open(&f).await;
+        phone
+            .auth(&Auth {
+                username: "phone".into(),
+                link_code: code_before,
+                ..Default::default()
+            })
+            .await;
+        let (rj, close) = phone.rejected().await;
+        assert_eq!(
+            (rj.reason, rj.message.as_str(), close),
+            (
+                pb::RejectReason::InvalidLinkCode as i32,
+                "the link code is invalid or expired",
+                111
+            )
+        );
+    });
+}
+
+/// A panic while the state is locked ends the process with exit code 2 (Go:
+/// a panic on the state actor's goroutine, which nothing recovers), so a
+/// supervisor restarts it from the store, instead of a poisoned lock leaving
+/// a server that answers /healthz and admits no one. The panic runs in a
+/// child copy of this test binary.
+#[test]
+fn a_panic_with_the_state_locked_ends_the_process_with_exit_code_2() {
+    const NAME: &str = "a_panic_with_the_state_locked_ends_the_process_with_exit_code_2";
+    if std::env::var_os("NEO_STATE_PANIC_CHILD").is_some() {
+        let f = Fixture::with(Setup {
+            options: Some(Box::new(|o| o.log = Arc::new(|l| eprintln!("{l}")))),
+            ..Default::default()
+        });
+        rt().block_on(async {
+            join_as(&f, "alice").await;
+        });
+        f.mgr.with_state(|_| panic!("injected panic in the state"));
+        eprintln!("still running after the panic");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let err_path = dir.path().join("stderr");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+        .env("NEO_STATE_PANIC_CHILD", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&err_path).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let err = std::fs::read_to_string(&err_path).unwrap();
+    assert_eq!(status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("state: panic while the state was locked"),
+        "{err}"
+    );
+    assert!(!err.contains("still running"), "{err}");
 }

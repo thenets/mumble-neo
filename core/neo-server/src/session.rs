@@ -738,6 +738,15 @@ pub struct Options {
     /// The blob upload throughput floor (Go: `Options.UploadGrace`,
     /// `UploadCheckEvery`, `UploadMinRate`).
     pub upload_pacing: UploadPacing,
+    /// Called after a panic while the state was locked (see
+    /// [`Manager::lock`]). The default ends the process with exit code 2.
+    pub state_panic: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// The default of [`Options::state_panic`]: exit 2, as Go's runtime does
+/// for a panic nothing recovers.
+fn exit_on_state_panic() {
+    std::process::exit(2);
 }
 
 impl Options {
@@ -754,6 +763,37 @@ impl Options {
             outbound_queue: DEFAULT_OUTBOUND_QUEUE,
             voice_tap: None,
             upload_pacing: UploadPacing::default(),
+            state_panic: Arc::new(exit_on_state_panic),
+        }
+    }
+}
+
+/// The state, locked by [`Manager::lock`].
+pub struct StateGuard<'a> {
+    guard: std::sync::MutexGuard<'a, State>,
+    m: &'a Manager,
+    /// The thread was already unwinding when it took the lock (a destructor
+    /// that runs during another panic): not a panic of the state's.
+    was_panicking: bool,
+}
+
+impl std::ops::Deref for StateGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.guard
+    }
+}
+
+impl Drop for StateGuard<'_> {
+    fn drop(&mut self) {
+        if !self.was_panicking && std::thread::panicking() {
+            self.m.state_panicked();
         }
     }
 }
@@ -764,12 +804,12 @@ struct StateHooks(std::sync::Weak<Manager>);
 impl video::Hooks for StateHooks {
     fn keyframe(&self, share: u32, layer: usize) {
         if let Some(m) = self.0.upgrade() {
-            m.state.lock().unwrap().video_keyframe(share, layer);
+            m.lock().video_keyframe(share, layer);
         }
     }
     fn struck_out(&self, share: u32) {
         if let Some(m) = self.0.upgrade() {
-            m.state.lock().unwrap().video_struck_out(share);
+            m.lock().video_struck_out(share);
         }
     }
 }
@@ -793,9 +833,40 @@ pub struct Manager {
     /// Server-wide blob upload state.
     blobs: blobs::BlobLimits,
     pacing: UploadPacing,
+    state_panic: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Manager {
+    /// Locks the state. A panic while it is locked (a bug in a request
+    /// handler, say) may have left it half changed, in memory or against
+    /// the store, so the process ends (exit 2, through
+    /// [`Options::state_panic`]) and restarts from the store, as Go's server
+    /// does when its state actor panics. Without that, every later lock
+    /// would find the mutex poisoned: the server would stay up, answer
+    /// `/healthz`, and admit no one. A panic elsewhere in a session (not
+    /// holding the lock) only ends that session, with close code 2.
+    pub fn lock(&self) -> StateGuard<'_> {
+        let was_panicking = std::thread::panicking();
+        let guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                // Only reached when the hook returned (tests).
+                self.state_panicked();
+                poisoned.into_inner()
+            }
+        };
+        StateGuard {
+            guard,
+            m: self,
+            was_panicking,
+        }
+    }
+
+    fn state_panicked(&self) {
+        self.log("state: panic while the state was locked; exiting so the server restarts from the store");
+        (self.state_panic)();
+    }
+
     /// Loads the state (channels, ACLs, bans, the bootstrap token) from the
     /// store and reads the installation id.
     pub fn start(opts: Options) -> Result<Arc<Manager>, String> {
@@ -830,7 +901,7 @@ impl Manager {
                 rt.spawn(async move {
                     tokio::time::sleep(d).await;
                     if let Some(m) = me.get().and_then(std::sync::Weak::upgrade) {
-                        m.state.lock().unwrap().keyframe_tick();
+                        m.lock().keyframe_tick();
                     }
                 });
             }),
@@ -852,6 +923,7 @@ impl Manager {
             store,
             blobs: blobs::BlobLimits::default(),
             pacing: opts.upload_pacing,
+            state_panic: opts.state_panic,
         });
         let _ = me.set(Arc::downgrade(&m));
         m.video.set_hooks(Arc::new(StateHooks(Arc::downgrade(&m))));
@@ -865,19 +937,19 @@ impl Manager {
 
     /// The admin bootstrap token armed at this start ("" if none).
     pub fn bootstrap_token(&self) -> String {
-        self.state.lock().unwrap().bootstrap_token().to_string()
+        self.lock().bootstrap_token().to_string()
     }
 
     /// Runs `f` on the state (tests, status).
     pub fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        f(&mut self.state.lock().unwrap())
+        f(&mut self.lock())
     }
 
     /// Ends every session with `Shutdown`; later sessions are refused the
     /// same way.
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        self.state.lock().unwrap().shutdown();
+        self.lock().shutdown();
     }
 
     fn log(&self, line: &str) {
@@ -975,7 +1047,7 @@ impl Manager {
                 tokio::spawn(self.clone().accept_bidi(t.clone(), h.clone(), session)),
             ];
             let (reason, msg) = self.read_control(&t, &h, &mut r, session).await;
-            self.state.lock().unwrap().leave(session, reason, &msg);
+            self.lock().leave(session, reason, &msg);
             for m in &media {
                 m.abort();
             }
@@ -1078,13 +1150,7 @@ impl Manager {
 
         let mut challenge = vec![0u8; CHALLENGE_SIZE];
         let _ = getrandom::fill(&mut challenge);
-        let password_required = !self
-            .state
-            .lock()
-            .unwrap()
-            .config()
-            .server_password
-            .is_empty();
+        let password_required = !self.lock().config().server_password.is_empty();
         let sh = pb::ServerMessage {
             msg: Some(pb::server_message::Msg::ServerHello(pb::ServerHello {
                 proto_major: PROTO_MAJOR,
@@ -1166,7 +1232,7 @@ impl Manager {
             bridged: false,
             transport: t.kind(),
         };
-        let result = self.state.lock().unwrap().join(join);
+        let result = self.lock().join(join);
         match result {
             JoinResult::Joined(session) => Some(session),
             JoinResult::Reject(rj) => {
@@ -1189,7 +1255,7 @@ impl Manager {
         r: &mut BoxRead,
         session: u32,
     ) -> (RemoveReason, String) {
-        let cfg = self.state.lock().unwrap().config().clone();
+        let cfg = self.lock().config().clone();
         let mut limits = Limits {
             text: Bucket::new(f64::from(cfg.message_limit), cfg.message_burst),
             plugin: Bucket::new(
@@ -1262,7 +1328,7 @@ impl Manager {
                 Some(Msg::Ping(_)) => limits.ping.allow(now),
                 Some(Msg::Text(_)) => {
                     let (rate, burst) = {
-                        let st = self.state.lock().unwrap();
+                        let st = self.lock();
                         (st.config().message_limit, st.config().message_burst)
                     };
                     if limits.text.limit() != (f64::from(rate), burst) {
@@ -1320,7 +1386,7 @@ impl Manager {
                     );
                 }
                 Some(Msg::KeyLinkCreate(_)) => {
-                    let made = self.state.lock().unwrap().key_link_create(session);
+                    let made = self.lock().key_link_create(session);
                     if m.req == 0 {
                         continue;
                     }
@@ -1340,7 +1406,7 @@ impl Manager {
                     self.reply(h, session, m.req, msg);
                 }
                 Some(msg) if State::serves(&msg) => {
-                    self.state.lock().unwrap().request(session, m.req, msg);
+                    self.lock().request(session, m.req, msg);
                 }
                 Some(_) => {
                     if m.req != 0 {
@@ -1411,7 +1477,7 @@ impl Manager {
         kind: video::Kind,
         mut r: BoxUniRead,
     ) {
-        let on = self.state.lock().unwrap().video_enabled(session, kind);
+        let on = self.lock().video_enabled(session, kind);
         if !on {
             r.stop(video::RESET_ENDED);
             return;
@@ -1481,7 +1547,7 @@ impl Manager {
         let mut tasks = tokio::task::JoinSet::new();
         let slots = Arc::new(tokio::sync::Semaphore::new(neo_wire::MAX_BLOB_STREAMS));
         let quota = {
-            let cfg = self.state.lock().unwrap().config().clone();
+            let cfg = self.lock().config().clone();
             Arc::new(blobs::UploadQuota::new(&cfg))
         };
         while let Some((kind, mut w, mut r)) = t.accept_bidi().await {
@@ -1524,11 +1590,8 @@ impl Manager {
             return;
         };
         if !h.send(frame) {
-            self.state.lock().unwrap().leave(
-                session,
-                RemoveReason::SlowConsumer,
-                "outbound queue full",
-            );
+            self.lock()
+                .leave(session, RemoveReason::SlowConsumer, "outbound queue full");
         }
     }
 }

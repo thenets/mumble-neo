@@ -240,8 +240,29 @@ fn header_has_token(req: &Request, name: &str, token: &str) -> bool {
         .any(|t| t.trim().eq_ignore_ascii_case(token))
 }
 
+/// One `X-Forwarded-For` entry: an IP, tolerating a port (`1.2.3.4:5`,
+/// `[::1]:5`) and an IPv6 zone (`fe80::1%eth0`, `[fe80::1%eth0]:5`), which
+/// Go's `netip` parses and its ban check ignores (`TestBanForZonedAddress`).
+/// The zone is dropped, so a ban on the prefix applies.
 fn parse_hop(h: &str) -> Option<IpAddr> {
     let h = h.trim();
+    let unzoned;
+    let h = match h.split_once('%') {
+        Some((addr, rest)) => {
+            // The zone runs to the closing bracket (with a port) or the end.
+            let (zone, tail) = rest.split_once(']').unwrap_or((rest, ""));
+            if zone.is_empty() || !addr.contains(':') {
+                return None;
+            }
+            unzoned = if tail.is_empty() && !addr.starts_with('[') {
+                addr.to_string()
+            } else {
+                format!("{addr}]{tail}")
+            };
+            unzoned.as_str()
+        }
+        None => h,
+    };
     if let Ok(ip) = h.parse::<IpAddr>() {
         return Some(ip.to_canonical());
     }
@@ -935,6 +956,33 @@ mod tests {
         assert_eq!(trusted.client_addr(peer, &r).ip().to_string(), "192.0.2.61");
         // No header: the peer.
         assert_eq!(trusted.client_addr(peer, &req(&[])), peer);
+    }
+
+    #[test]
+    fn a_zoned_hop_is_its_address_so_a_prefix_ban_still_applies() {
+        // Go: parseHop takes "fe80::1%eth0" (netip keeps the zone) and banFor
+        // matches it against "fe80::/64" (TestBanForZonedAddress). Without
+        // the zone dropped here the walk would stop at the proxy, and the
+        // client would get the proxy's address and escape the ban.
+        let peer: SocketAddr = "192.0.2.50:5000".parse().unwrap();
+        let trusted = relay(&["192.0.2.0/24"]);
+        for (hop, want) in [
+            ("fe80::1%eth0", "fe80::1"),
+            ("[fe80::1%eth0]:5", "fe80::1"),
+            ("FE80::2%25", "fe80::2"),
+        ] {
+            let r = req(&[("X-Forwarded-For", hop)]);
+            let ip = trusted.client_addr(peer, &r).ip();
+            assert_eq!(ip.to_string(), want, "{hop}");
+            assert!(crate::state::prefix_contains("fe80::/64", ip), "{hop}");
+        }
+        // What netip refuses stops the walk, as before: an IPv4 zone, an
+        // empty zone, brackets without a port.
+        for hop in ["192.0.2.9%eth0", "fe80::1%", "[fe80::1%eth0]"] {
+            assert_eq!(parse_hop(hop), None, "{hop}");
+            let r = req(&[("X-Forwarded-For", hop)]);
+            assert_eq!(trusted.client_addr(peer, &r), peer, "{hop}");
+        }
     }
 
     #[test]

@@ -240,3 +240,51 @@ fn the_screen_share_camera_and_share_audio_limits_are_flags_like_go() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn the_retention_flags_are_read_and_checked_like_go() {
+    // Accepted, in Go's duration syntax.
+    let _bin = start(&[
+        "-account-retention",
+        "720h",
+        "-blob-gc-age",
+        "90m",
+        "-guest-avatar-retention",
+        "0.5h0m1800s",
+    ]);
+    // Below the floor: Go's message, exit 2 (the child is killed after 20 s
+    // if it starts anyway).
+    for (flag, value, why) in [
+        (
+            "-account-retention",
+            "30m",
+            "-account-retention must be 0 (never) or at least 1h",
+        ),
+        ("-blob-gc-age", "59s", "-blob-gc-age must be at least 1m"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let err = dir.path().join("stderr");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+            .args(["-listen", "127.0.0.1:0", flag, value, "-data-dir"])
+            .arg(dir.path())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&err).unwrap())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let st = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break st;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{flag} {value}: the server started");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let text = std::fs::read_to_string(&err).unwrap();
+        assert_eq!(st.code(), Some(2), "{flag} {value}: {text}");
+        assert!(text.contains(why), "{flag} {value}: {text}");
+    }
+}

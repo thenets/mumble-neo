@@ -246,14 +246,14 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   guest), the comment or the description (through the `UserStateChange` and
   `ChannelUpdate` paths), or records the attachment; a refused fresh upload
   is deleted again. Uploads of one hash are serialised. The garbage
-  collection runs on its own thread: expired pending uploads every minute,
-  unreferenced blobs unused for `-blob-gc-age` (6 h) every hour, after
+  collection runs on its own thread: expired pending uploads every minute;
+  every hour the account expiry (`-account-retention`, see "Security and
+  recovery"), then unreferenced blobs unused for `-blob-gc-age` (6 h), after
   forgetting guest avatars unused for `-guest-avatar-retention` (30 days).
-  Not ported: Go's account expiry (`-account-retention`), which runs in the
-  same loop; the `-blob-gc-age` and `-guest-avatar-retention` flags (the
-  defaults are used); the per-session blob byte counters of the status page.
-  Tests: `tests/blobs.rs` (15, both transports for the avatar round trip, the
-  refusals and the in-flight cap).
+  The three durations are flags in Go's syntax (`720h`, `1h30m`) with Go's
+  floors. Not ported: the per-session blob byte counters of the status page.
+  Tests: `tests/blobs.rs` (16, both transports for the avatar round trip, the
+  refusals, the in-flight cap and the default collection age).
 
 - **Account administration** (`state/requests/accounts.rs`; Go:
   `handle_registration.go`, `registration_support.go`, `accounts.go`), with
@@ -334,22 +334,186 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   fields stay empty, as Go sends them with no monitor; `estimate_bits` is 0
   (the relay keeps no bandwidth estimate).
 
-Not ported yet: Go's account expiry (`-account-retention`) and the status
-monitor above. Differences from Go in the ported requests: the client
+Not ported yet: the status monitor above. Differences from Go in the
+ported requests: the client
 address in `UserStats` is always the transport's (Go leaves it out when it
 does not parse), and a ban's `start_unix` far outside the representable
 range saturates. One known difference: Go's RE2 `\w` is ASCII,
 and the port compiles the regex with Unicode off to match, but non-ASCII
 literals and `.` over multi-byte characters behave differently.
 
-Tests: `tests/session.rs` (92 tests with the real client transport over the
+Tests: `tests/session.rs` (100 tests with the real client transport over the
 relay: handshake, snapshot contents and versions, every reject code, bans,
 registered users, bootstrap token, replacement, shutdown, ACL edits and
 their effect, `#token` groups matched with Go's case folding, kicks, ban
-lists, ping and user statistics, runtime settings, the status window) and
+lists, ping and user statistics, runtime settings, the status window, and
+the security and recovery cases below) and
 the unit tests in the modules (`state/requests/settings.rs` covers what the
 session tests cannot reach: bridged sessions and the QUIC and classic
 transports in the status and in `UserStats`).
+
+## Security and recovery
+
+Each Go behaviour (its test in `server/internal`) and the Rust test that
+covers it. Unit tests are named `module::tests::name`; the others are in
+`core/neo-server/tests/<file>.rs`.
+
+**Identity and handshake**
+
+- Transcript bytes, fingerprint, WebCrypto vectors (high-s signatures
+  accepted, a changed transcript, DER or another authority refused), P1363
+  shape, every `TestVerifyRejects` and `TestParsePublicKeyRejects` vector
+  (empty, short, long, DER, zero r/s, r or s = n, s + n, swapped, another
+  key; empty, garbage, P-384, off curve, zero point, compressed, trailing,
+  truncated, raw point, wrong prefix), `TestNormalizeAuthority`:
+  `identity.rs` (all six tests). The server calls exactly these
+  `neo_e2ee` functions.
+- Bad signature, the agreement key signed by another key, wrong key type,
+  wrong protocol, Hello / Authenticate timeouts (`TestHelloTimeout`), first
+  message not Hello: `session.rs` `a_bad_signature_is_rejected_and_nothing_joins`,
+  `a_signature_over_the_raw_authority_is_accepted_too`,
+  `the_wrong_protocol_version_is_rejected_at_hello`,
+  `a_silent_client_is_timed_out_at_each_step`,
+  `a_first_message_that_is_not_hello_closes_with_a_protocol_error`.
+- Server password, registered-only, superusers exempt:
+  `the_server_password_is_required_of_guests`,
+  `an_admin_fingerprint_is_a_superuser_and_cannot_be_banned`.
+- Same key again closes the old session with 204 (`TestReplacedClosesOldSession`):
+  `the_server_is_full_at_max_users_and_a_replacement_does_not_count`,
+  `at_capacity_a_replacement_is_admitted_and_everyone_else_is_told_why`
+  (both transports).
+
+**Rate limits and admission**
+
+- Per session (`TestRateLimitedText`, `TestRateLimitedPing`,
+  `TestRateLimitedVoiceTargetSet`, `TestRateLimitedQueryUsers`):
+  `text_is_rate_limited_per_session_and_the_flood_bucket_covers_the_rest`,
+  `ping_voice_targets_and_user_queries_have_their_own_buckets` (a few
+  requests past each burst), and
+  `rate_limited_requests_do_not_keep_a_session_alive_on_either_transport`.
+- Token buckets (`TestBucketBurstAndRefill`, `TestBucketSetLimit`):
+  `ratelimit::tests`. Per-IP buckets evict once full again, so memory does
+  not grow with addresses (`TestKeyedSeparatesAndEvicts`):
+  `origin::tests::limiter_burst_refill_and_sweep`.
+- Origin, per-IP connect rate, the cap of 100 unauthenticated sessions,
+  shared by both transports (`TestOriginRejected`, `TestConnectRateLimit`,
+  `TestUnauthenticatedCap`, `TestRelayRefusals`): `quic.rs`
+  `origin_policy_is_enforced_before_the_upgrade`,
+  `per_ip_rate_limit_answers_429`,
+  `unauthenticated_sessions_are_capped_until_they_authenticate`; `relay.rs`
+  `bad_requests_and_the_origin_policy_get_the_documented_statuses`,
+  `the_rate_limit_and_the_unauthenticated_cap_answer_429_and_503`,
+  `webtransport_and_the_relay_count_against_the_same_cap_and_rate`.
+- Client address behind a proxy (`TestClientAddr`): only a
+  `-trusted-proxies` peer's `X-Forwarded-For` counts, right-most untrusted
+  hop: `relay::tests::the_peer_is_the_client_unless_it_is_a_trusted_proxy`,
+  `relay_bin.rs` `a_bad_trusted_proxies_value_stops_the_start_with_exit_2`.
+  **Fixed in this step:** a hop with an IPv6 zone (`fe80::1%eth0`), which
+  Go parses and bans by prefix (`TestBanForZonedAddress`), stopped the walk
+  here, so the client got the proxy's address and escaped an address ban.
+  The zone is now dropped:
+  `relay::tests::a_zoned_hop_is_its_address_so_a_prefix_ban_still_applies`.
+
+**Moderation and accounts** (`state/security_test.go`)
+
+- `TestSuperuserCannotBeBanned`:
+  `a_moderator_cannot_ban_a_superuser_but_may_keep_an_older_entry`,
+  `kicks_need_kick_or_ban_and_spare_protected_superusers`.
+- `TestSuperuserAccountProtected`:
+  `a_protected_administrators_account_is_left_to_superusers`.
+- `TestKickBanRegisteredBansAccount`:
+  `kick_banning_a_registered_user_bans_every_key_and_drops_its_link_codes`.
+- `TestAclSetBatchedUserLookup` (4096 members in total):
+  `acl_set_input_is_checked_like_go_and_a_refusal_changes_nothing`. The
+  batched lookups themselves (`TestForwardedAttachmentsBatchedExistence`,
+  `TestUserListGetBatchedKeyCounts`) are store query counts; the port uses
+  the same single queries (`use_blobs`, `users_by_ids`, `key_counts`) and has
+  no counting store, so they are not tested as counts.
+- `TestBlobCheck`: `blobs.rs` `bad_uploads_are_refused_with_gos_codes_over_*`,
+  `an_upload_the_state_refuses_is_answered_from_its_header_and_not_stored`,
+  `another_users_avatar_can_only_be_cleared_even_by_an_admin`.
+
+**Input limits**
+
+- A control frame over 256 KiB is refused from its length prefix (close 3),
+  in the handshake and after the join:
+  `a_control_frame_over_256_kib_closes_the_session_with_3`. Malformed and
+  empty messages: `an_empty_message_and_garbage_are_protocol_errors`.
+- Names (control characters, 64 characters):
+  `control_characters_are_stripped_and_the_name_is_cut_to_64`; text, comment,
+  ACL, ban list and settings limits: the request tests named in the sections
+  above.
+- Relay framing (`TestParseFrameRejects`, `TestFrameFixtures`, stream
+  numbers, the 101st stream, flow control): `neo-transport`'s relay tests
+  (`matches_shared_wire_fixtures`,
+  `rejects_frames_for_a_stream_that_was_never_opened`,
+  `server_end_refuses_wrong_stream_numbers_and_a_101st_stream`, ...) and
+  `relay.rs` `bad_stream_kinds_are_reset_and_stream_order_is_enforced`.
+- Session idle timeouts (`TestIdleTimeout`, `TestRelayIdleTimeout`):
+  `an_idle_session_is_removed_with_a_timeout`,
+  `a_transport_that_times_out_is_a_timeout_the_others_see`.
+- **Not covered by a test** (the code is there): an inbound relay datagram
+  over 1200 bytes is dropped (`TestOversizeDatagramDropped`; the client
+  library refuses to send one), a relay message over 70,000 bytes closes
+  with WebSocket 1009, and a peer that does not read is dropped after the
+  15 s write timeout (`TestWriteTimeoutDropsPeer`).
+
+**Recovery**
+
+- Store failures do not leave memory ahead of the database
+  (`TestBootstrapSpendFailureRejects`,
+  `TestChannelCreatorAdminGroupNotAppliedOnStoreFailure`):
+  `a_bootstrap_token_that_cannot_be_spent_grants_nothing_until_the_store_works`,
+  `a_creator_admin_group_the_store_refuses_is_not_applied_in_memory`. The
+  failure is injected with an SQLite trigger the test adds to its own
+  database (`inject_fault` in `session.rs`), so the server has no test hook
+  and the schema is unchanged.
+- Restart: what an admin changed (accounts and keys, channels, ACLs, bans,
+  runtime settings) comes back from `neo.db`; key link codes, in memory
+  only as in Go, do not:
+  `a_restart_keeps_accounts_channels_acls_bans_and_settings_but_not_link_codes`;
+  also `channels_acls_and_runtime_settings_come_from_the_store`,
+  `stored_settings_win_at_start_and_one_that_no_longer_fits_is_ignored_and_kept`,
+  `restart.rs`, and `blobs.rs`
+  `a_guest_keeps_its_avatar_across_sessions_and_gc_keeps_the_blob`.
+- Shutdown closes every session with 205 (`TestShutdownCloseCode`):
+  `shutdown_removes_every_session_with_205`, `quic.rs`
+  `shutdown_closes_sessions_with_the_shutdown_code`, `relay.rs`
+  `session_facts_and_shutdown`, `tls_bin.rs` (SIGTERM). A session that
+  arrives during shutdown is closed with 205 at once (`Manager::serve`);
+  `TestShutdownWhileServeStarts` has no direct counterpart.
+- Panics. A panic in a session's own code closes that session with 2 and
+  nothing else (`quic.rs`
+  `a_handler_that_returns_ends_the_session_normally_and_a_panic_is_internal`,
+  `relay.rs` `a_handler_that_returns_closes_normally_and_one_that_panics_internally`).
+  **Fixed in this step:** a panic while the state was locked poisoned its
+  mutex, and every later session then panicked on the lock: the process
+  stayed up, `/healthz` said ok, and no one could join. Go's state actor
+  does not recover a panic, so its process exits (code 2) and a supervisor
+  restarts it from the store; `Manager::lock` now does the same
+  (`session::Options::state_panic`, default exit 2):
+  `a_panic_with_the_state_locked_ends_the_process_with_exit_code_2` (in a
+  child copy of the test binary). The user of a session that panics outside
+  the lock stays listed until the next message to it fails and removes it
+  as a slow consumer.
+- Blob collection with the default age (`TestPruneBlobsDefaultAge`):
+  `blobs.rs` `unreferenced_blobs_go_after_the_default_gc_age`.
+- **Ported in this step:** account expiry (`-account-retention`, default
+  `8760h`, 0 = never, at least `1h`; Go: `state/accounts.go`). Every hour,
+  before the blob collection, accounts whose last use (key use, last seen,
+  creation) is older than the retention are deleted with `delete_account`
+  (keys, group memberships, user ACL entries, link codes; online sessions
+  become guests), except accounts online, named in any ACL, or holding an
+  `-admin-fingerprints` key; candidates are read without the lock and checked
+  again under it, 64 per turn. `-blob-gc-age` and `-guest-avatar-retention`
+  are flags now too. `TestAccountExpiry`, `TestAccountExpiryDisabled`:
+  `accounts_unused_for_the_retention_are_deleted_and_the_kept_ones_stay`,
+  `an_account_retention_of_zero_never_deletes`; the flags and their floors:
+  `config::tests::durations_parse_like_go_and_the_retention_flags_are_checked`,
+  `relay_bin.rs` `the_retention_flags_are_read_and_checked_like_go`. One
+  difference: a negative duration is refused when parsed (exit 2 with
+  "invalid value ... must not be negative"), where Go parses it and
+  `Validate` refuses it with the floor's message.
 
 ## Offline administration (`admin.rs`)
 

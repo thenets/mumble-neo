@@ -50,6 +50,10 @@ pub struct Config {
     /// A guest's remembered avatar is forgotten after this long without the
     /// guest connecting.
     pub guest_avatar_retention: std::time::Duration,
+    /// A registered account not used for this long is deleted, unless it is
+    /// online, named in an ACL or holds an `-admin-fingerprints` key
+    /// (zero = never).
+    pub account_retention: std::time::Duration,
     pub max_comment_length: u32,
     pub inline_text_threshold: u32,
     pub max_registered_users: u32,
@@ -108,6 +112,7 @@ impl Default for Config {
             blob_store_max_bytes: 1 << 30,
             blob_gc_age: std::time::Duration::from_secs(6 * 3600),
             guest_avatar_retention: std::time::Duration::from_secs(30 * 24 * 3600),
+            account_retention: std::time::Duration::from_secs(365 * 24 * 3600),
             max_comment_length: 5000,
             inline_text_threshold: 128,
             max_registered_users: 1000,
@@ -222,6 +227,9 @@ pub const FLAGS: &[(&str, bool)] = &[
     ("blob-uploads-in-flight-bytes", false),
     ("blob-upload-bytes-per-minute", false),
     ("blob-store-max-bytes", false),
+    ("blob-gc-age", false),
+    ("guest-avatar-retention", false),
+    ("account-retention", false),
     ("inline-text-threshold", false),
     ("max-registered-users", false),
     ("message-limit", false),
@@ -302,6 +310,73 @@ fn parse_u64(v: &str) -> Result<u64, String> {
     v.parse::<u64>().map_err(|_| "parse error".into())
 }
 
+/// Go's `time.ParseDuration` ("1h30m", "1.5h", "300ms", "0"). The flags
+/// that take one must not be negative: Go parses a negative value and
+/// refuses it in `Validate`, this refuses it here.
+pub fn parse_duration(v: &str) -> Result<std::time::Duration, String> {
+    let bad = || Err(format!("invalid duration {v:?}"));
+    let (neg, mut s) = match v.as_bytes().first() {
+        Some(b'-') => (true, &v[1..]),
+        Some(b'+') => (false, &v[1..]),
+        _ => (false, v),
+    };
+    if s == "0" {
+        return Ok(std::time::Duration::ZERO);
+    }
+    if s.is_empty() {
+        return bad();
+    }
+    let mut total: u128 = 0;
+    while !s.is_empty() {
+        let int_len = s.bytes().take_while(u8::is_ascii_digit).count();
+        let (int, rest) = s.split_at(int_len);
+        let (frac, rest) = match rest.strip_prefix('.') {
+            Some(r) => r.split_at(r.bytes().take_while(u8::is_ascii_digit).count()),
+            None => ("", rest),
+        };
+        if int.is_empty() && frac.is_empty() {
+            return bad();
+        }
+        let unit_len = rest
+            .char_indices()
+            .find(|(_, c)| *c == '.' || c.is_ascii_digit())
+            .map_or(rest.len(), |(i, _)| i);
+        let (unit, rest) = rest.split_at(unit_len);
+        let scale: u128 = match unit {
+            "ns" => 1,
+            "us" | "\u{b5}s" | "\u{3bc}s" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "m" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            _ => return bad(),
+        };
+        let int: u128 = if int.is_empty() {
+            0
+        } else {
+            match int.parse() {
+                Ok(n) => n,
+                Err(_) => return bad(),
+            }
+        };
+        total = total.saturating_add(int.saturating_mul(scale));
+        // Up to 18 fraction digits count, as Go's scaled arithmetic keeps.
+        let frac = &frac[..frac.len().min(18)];
+        if !frac.is_empty() {
+            let f: u128 = frac.parse().unwrap_or(0);
+            total = total.saturating_add(f * scale / 10u128.pow(frac.len() as u32));
+        }
+        if total > i64::MAX as u128 {
+            return bad();
+        }
+        s = rest;
+    }
+    if neg && total != 0 {
+        return Err("must not be negative".into());
+    }
+    Ok(std::time::Duration::from_nanos(total as u64))
+}
+
 fn in_range(v: u32, lo: u32, hi: u32) -> Option<String> {
     (v < lo || v > hi).then(|| format!("must be between {lo} and {hi}"))
 }
@@ -337,6 +412,11 @@ impl Config {
                 self.blob_uploads_in_flight_bytes = parse_u64(value).map_err(bad)?
             }
             "blob-store-max-bytes" => self.blob_store_max_bytes = parse_u64(value).map_err(bad)?,
+            "blob-gc-age" => self.blob_gc_age = parse_duration(value).map_err(bad)?,
+            "guest-avatar-retention" => {
+                self.guest_avatar_retention = parse_duration(value).map_err(bad)?
+            }
+            "account-retention" => self.account_retention = parse_duration(value).map_err(bad)?,
             _ => {
                 let slot = match name {
                     "max-users" => &mut self.max_users,
@@ -609,6 +689,16 @@ impl Config {
         if self.channel_count_limit == 0 {
             return Err("-channel-count-limit must be at least 1".into());
         }
+        const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+        if self.blob_gc_age < std::time::Duration::from_secs(60) {
+            return Err("-blob-gc-age must be at least 1m".into());
+        }
+        if self.guest_avatar_retention < HOUR {
+            return Err("-guest-avatar-retention must be at least 1h".into());
+        }
+        if !self.account_retention.is_zero() && self.account_retention < HOUR {
+            return Err("-account-retention must be 0 (never) or at least 1h".into());
+        }
         compile_full(&self.username_regex).map_err(|e| format!("-username-regex: {e}"))?;
         compile_full(&self.channel_name_regex).map_err(|e| format!("-channel-name-regex: {e}"))?;
         for fp in &self.admin_fingerprints {
@@ -769,6 +859,77 @@ mod tests {
         c.set_flag("camera", "false").unwrap();
         c.set_flag("max-camera-bandwidth", "1").unwrap();
         assert!(c.check_settings().is_ok());
+    }
+
+    #[test]
+    fn durations_parse_like_go_and_the_retention_flags_are_checked() {
+        use std::time::Duration;
+        let ok = [
+            ("0", 0),
+            ("+0", 0),
+            ("-0", 0),
+            ("1h", 3_600_000_000_000),
+            ("8760h0m0s", 8760 * 3_600_000_000_000),
+            ("1h30m", 5_400_000_000_000),
+            ("1.5h", 5_400_000_000_000),
+            (".5s", 500_000_000),
+            ("300ms", 300_000_000),
+            ("2us", 2_000),
+            ("2\u{b5}s", 2_000),
+            ("2\u{3bc}s", 2_000),
+            ("7ns", 7),
+        ];
+        for (v, ns) in ok {
+            assert_eq!(parse_duration(v), Ok(Duration::from_nanos(ns)), "{v}");
+        }
+        for v in [
+            "",
+            "1",
+            "h",
+            "1d",
+            "1h 2m",
+            "-1h",
+            "1.h.",
+            ".",
+            "9999999999h",
+            "1H",
+        ] {
+            assert!(parse_duration(v).is_err(), "{v:?}");
+        }
+        assert_eq!(parse_duration("1.h"), Ok(Duration::from_secs(3600)));
+
+        let mut c = Config::default();
+        assert_eq!(c.account_retention, Duration::from_secs(365 * 24 * 3600));
+        assert_eq!(c.blob_gc_age, Duration::from_secs(6 * 3600));
+        assert_eq!(
+            c.guest_avatar_retention,
+            Duration::from_secs(30 * 24 * 3600)
+        );
+        for name in ["account-retention", "blob-gc-age", "guest-avatar-retention"] {
+            assert_eq!(flag_kind(name), Some(false), "{name} is a value flag");
+        }
+        c.set_flag("account-retention", "0").unwrap();
+        assert!(c.account_retention.is_zero() && c.validate().is_ok());
+        c.set_flag("account-retention", "59m").unwrap();
+        assert_eq!(
+            c.validate().unwrap_err(),
+            "-account-retention must be 0 (never) or at least 1h"
+        );
+        c.set_flag("account-retention", "720h").unwrap();
+        c.set_flag("blob-gc-age", "30s").unwrap();
+        assert_eq!(
+            c.validate().unwrap_err(),
+            "-blob-gc-age must be at least 1m"
+        );
+        c.set_flag("blob-gc-age", "1m").unwrap();
+        c.set_flag("guest-avatar-retention", "30m").unwrap();
+        assert_eq!(
+            c.validate().unwrap_err(),
+            "-guest-avatar-retention must be at least 1h"
+        );
+        c.set_flag("guest-avatar-retention", "2h").unwrap();
+        assert!(c.validate().is_ok());
+        assert!(c.set_flag("account-retention", "a year").is_err());
     }
 
     #[test]

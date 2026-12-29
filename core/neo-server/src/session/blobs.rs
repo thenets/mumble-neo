@@ -11,8 +11,9 @@
 //! pending limits, and lets the state apply it. The answer is one `Result`.
 //!
 //! [`Manager::prune_blobs`] and [`Manager::spawn_blob_gc`] are the garbage
-//! collection: expired pending uploads every minute, unreferenced blobs
-//! unused for `-blob-gc-age` every interval.
+//! collection: expired pending uploads every minute, registered accounts
+//! unused for `-account-retention` and then unreferenced blobs unused for
+//! `-blob-gc-age` every interval.
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
@@ -514,7 +515,7 @@ impl Manager {
         put: &pb::BlobPut,
         quota: &UploadQuota,
     ) -> Result<pb::Result, UploadErr> {
-        let cfg = self.state.lock().unwrap().config().clone();
+        let cfg = self.lock().config().clone();
         let (mt, text) = check_put(
             put,
             cfg.max_avatar_bytes,
@@ -525,7 +526,7 @@ impl Manager {
         if self.closed.load(Ordering::SeqCst) {
             return Err(fail(pb::Code::Internal, true, "server shutting down"));
         }
-        let res = self.state.lock().unwrap().blob_check(session, put);
+        let res = self.lock().blob_check(session, put);
         if res.code != pb::Code::Ok as i32 {
             return Err(UploadErr { res, stop: true });
         }
@@ -569,11 +570,7 @@ impl Manager {
             }
             return Err(fail(pb::Code::Internal, false, "server shutting down"));
         }
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .blob_uploaded(session, put, hash, fresh))
+        Ok(self.lock().blob_uploaded(session, put, hash, fresh))
     }
 
     /// Admits new content within the store and pending limits; whether it
@@ -626,7 +623,7 @@ impl Manager {
     /// Returns how many blobs were deleted.
     pub fn prune_blobs(&self, now: i64) -> Result<usize, String> {
         let (mut refs, age, retention, guest_max) = {
-            let st = self.state.lock().unwrap();
+            let st = self.lock();
             let c = st.config();
             (
                 st.referenced_blobs(),
@@ -684,10 +681,50 @@ impl Manager {
         Ok(n)
     }
 
+    /// Deletes the registered accounts not used for `-account-retention` (0:
+    /// none) before `now` (ns), except those online, named in an ACL or
+    /// holding an `-admin-fingerprints` key, and returns how many it deleted
+    /// (Go: `state.PruneAccounts`). The candidates are found without the
+    /// state locked; each is checked again and deleted under the lock, at
+    /// most [`State::PRUNE_ACCOUNTS_BATCH`] per turn. A deleted account's
+    /// avatar and comment are then unreferenced, for [`Manager::prune_blobs`].
+    pub fn prune_accounts(&self, now: i64) -> Result<usize, String> {
+        let (retention, super_fps) = self.lock().account_expiry_inputs();
+        if retention.is_zero() {
+            return Ok(0);
+        }
+        let cutoff = now.saturating_sub(i64::try_from(retention.as_nanos()).unwrap_or(i64::MAX));
+        let s = &self.store;
+        let mut protected = std::collections::BTreeSet::new();
+        for fp in &super_fps {
+            match s.key_by_fingerprint(fp) {
+                Ok(k) => {
+                    protected.insert(k.user_id);
+                }
+                Err(StoreError::NotFound) => {}
+                Err(e) => return Err(format!("admin key: {e}")),
+            }
+        }
+        let users = s.users().map_err(|e| format!("list users: {e}"))?;
+        let stale = State::stale_accounts(&users, cutoff, &protected);
+        let mut deleted = 0;
+        for batch in stale.chunks(State::PRUNE_ACCOUNTS_BATCH) {
+            if self.closed.load(Ordering::SeqCst) {
+                break;
+            }
+            let (n, err) = self.lock().expire_accounts(batch, cutoff);
+            deleted += n;
+            if let Some(e) = err {
+                return Err(e);
+            }
+        }
+        Ok(deleted)
+    }
+
     /// Runs the blob garbage collection on its own thread until the manager
-    /// is shut down or dropped: expired pending uploads every minute,
-    /// [`Manager::prune_blobs`] every `interval` (Go: `RunBlobGC`, which
-    /// also expires unused accounts; that is not ported).
+    /// is shut down or dropped: expired pending uploads every minute, then
+    /// every `interval` [`Manager::prune_accounts`] and
+    /// [`Manager::prune_blobs`] (Go: `RunBlobGC`).
     pub fn spawn_blob_gc(self: &Arc<Self>, interval: Duration) -> std::thread::JoinHandle<()> {
         let me = Arc::downgrade(self);
         std::thread::spawn(move || {
@@ -711,7 +748,15 @@ impl Manager {
                 }
                 if full_in.is_zero() {
                     full_in = interval;
-                    match m.prune_blobs((m.now)()) {
+                    let at = (m.now)();
+                    match m.prune_accounts(at) {
+                        Err(e) => m.log(&format!("account: expiry: {e}")),
+                        Ok(n) if n > 0 => {
+                            m.log(&format!("account: deleted unused registrations count={n}"))
+                        }
+                        Ok(_) => {}
+                    }
+                    match m.prune_blobs(at) {
                         Err(e) => m.log(&format!("blob: garbage collection: {e}")),
                         Ok(n) if n > 0 => m.log(&format!("blob: pruned unused blobs count={n}")),
                         Ok(_) => {}

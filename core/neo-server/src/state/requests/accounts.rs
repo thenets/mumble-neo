@@ -1,14 +1,109 @@
 //! Account administration (Go: `state/handle_registration.go`,
 //! `registration_support.go` and `accounts.go`): `RegisterUser`,
 //! `UserListGet`, `UserListUpdate` (rename and delete), `KeyList` and
-//! `KeyRemove`, with Go's permission checks, codes and messages.
-//!
-//! Not ported: the account expiry of `-account-retention` (Go's
-//! `PruneAccounts`), which would share `delete_account` with a delete.
+//! `KeyRemove`, with Go's permission checks, codes and messages; and the
+//! account expiry of `-account-retention` (Go's `PruneAccounts`), which
+//! shares `delete_account` with a delete.
 
 use super::*;
 
+/// When account `u` was last used: the latest of its key use, last seen and
+/// creation times (0 when none is known; Go: `lastUse`).
+fn last_use(u: &RegisteredUser) -> i64 {
+    u.last_used.max(u.last_seen).max(u.created)
+}
+
 impl State {
+    /// The most accounts one expiry turn deletes while holding the state, so
+    /// a large backlog does not stall it (Go: `pruneAccountsBatch`).
+    pub const PRUNE_ACCOUNTS_BATCH: usize = 64;
+
+    /// The candidates of an expiry run: the accounts of `users` last used
+    /// (and used at all) before `cutoff` (ns), other than `protected` (the
+    /// holders of `-admin-fingerprints` keys). Go: `PruneAccounts`.
+    pub fn stale_accounts(
+        users: &[RegisteredUser],
+        cutoff: i64,
+        protected: &BTreeSet<UserId>,
+    ) -> Vec<UserId> {
+        users
+            .iter()
+            .filter(|u| {
+                let last = last_use(u);
+                last != 0 && last < cutoff && !protected.contains(&u.id)
+            })
+            .map(|u| u.id)
+            .collect()
+    }
+
+    /// The accounts `-account-retention` never deletes, whatever their age:
+    /// those online now and those named in any channel's ACL (a group
+    /// member, the admin group's too, or a user entry), so expiry cannot
+    /// lock an admin out (Go: `keptAccounts`). Accounts holding an
+    /// `-admin-fingerprints` key are kept by the caller.
+    fn kept_accounts(&self) -> BTreeSet<UserId> {
+        let mut kept: BTreeSet<UserId> = self
+            .clients
+            .values()
+            .filter(|c| c.user_id != 0)
+            .map(|c| c.user_id)
+            .collect();
+        for ch in self.chans.0.values() {
+            kept.extend(ch.acl.entries.iter().filter_map(|e| e.user_id));
+            for g in &ch.acl.groups {
+                kept.extend(g.add.iter().chain(&g.remove).copied());
+            }
+        }
+        kept
+    }
+
+    /// `-account-retention` and the `-admin-fingerprints`, for the expiry
+    /// run that works mostly without the state.
+    pub fn account_expiry_inputs(&self) -> (std::time::Duration, Vec<String>) {
+        (
+            self.cfg.account_retention,
+            self.super_fps.iter().cloned().collect(),
+        )
+    }
+
+    /// Deletes those of `ids` that are still unused since before `cutoff`
+    /// (ns) and not kept, re-reading each, since a session may have come and
+    /// gone since the candidates were listed (Go: `expireAccounts`). Returns
+    /// how many were deleted, and the error that stopped it, if any.
+    pub fn expire_accounts(&mut self, ids: &[UserId], cutoff: i64) -> (usize, Option<String>) {
+        let kept = self.kept_accounts();
+        let users = match self.opts.store.users_by_ids(ids) {
+            Ok(u) => u,
+            Err(e) => return (0, Some(format!("re-read users: {e}"))),
+        };
+        let mut n = 0;
+        let mut err = None;
+        for u in users {
+            if kept.contains(&u.id) || last_use(&u) >= cutoff {
+                continue;
+            }
+            match self.delete_account(u.id, 0) {
+                Ok(()) | Err(StoreError::NotFound) => {}
+                Err(e) => {
+                    err = Some(format!("delete user: {e}"));
+                    break;
+                }
+            }
+            self.log(&format!(
+                "registration expired: user_id={} name={:?} last_used={}",
+                u.id,
+                u.name,
+                last_use(&u)
+            ));
+            n += 1;
+        }
+        if n > 0 {
+            self.acl_changed();
+        }
+        (n, err)
+    }
+
+    /// The sessions of registered account `uid`, by session id (none for 0).
     /// The sessions of registered account `uid`, by session id (none for 0).
     pub(super) fn clients_of_user(&self, uid: UserId) -> Vec<u32> {
         if uid == 0 {
