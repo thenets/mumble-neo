@@ -160,7 +160,9 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   server opens odd, uni-only streams, accepts the client's even ones, caps
   each type at 100 live client streams, and uses 256 KiB / 4 MiB windows. A
   text message is a protocol error; a message over 70,000 bytes closes with
-  WebSocket 1009.
+  WebSocket 1009 and Go's reason (`read limited at 70001 bytes`); an inbound
+  datagram over 1200 bytes is dropped; a peer that takes no message for the
+  write timeout (15 s, `RelayTiming::write_timeout`) is dropped.
 - **Admission is shared with WebTransport.** One `origin::Admission` (origin
   policy, per-IP token bucket, unauthenticated-session cap) is built in `main`
   and handed to both listeners, so a client cannot double its budget by
@@ -181,9 +183,11 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   unchanged (the parity tests still pass).
 - **Sessions** use the same `session::Manager` as WebTransport, through
   `relay::Handler` (an adapter over the relay's streams).
-- **Not covered end to end**: the server's 10 s PING / 30 s idle timeout and
-  the stream-kind timeout over the relay (the client library always writes
-  the kind byte at once); they are in the mux and unit-tested only.
+- **Timeouts and limits end to end**: the 10 s PING / 30 s idle timeout, the
+  stream-kind timeout, the write timeout, the datagram limit and 1009 are
+  tested with raw WebSocket peers that speak the relay frames by hand
+  (`tests/relay.rs`, module `timeouts`), the timings shortened through
+  `relay::Options::timing`.
 
 Tests: `tests/relay.rs` (real `neo_transport::dial` in relay mode against an
 in-process server: streams, datagrams, 4 MiB through the windows both ways,
@@ -547,12 +551,20 @@ covers it. Unit tests are named `module::tests::name`; the others are in
   `a_protected_administrators_account_is_left_to_superusers`.
 - `TestKickBanRegisteredBansAccount`:
   `kick_banning_a_registered_user_bans_every_key_and_drops_its_link_codes`.
-- `TestAclSetBatchedUserLookup` (4096 members in total):
-  `acl_set_input_is_checked_like_go_and_a_refusal_changes_nothing`. The
-  batched lookups themselves (`TestForwardedAttachmentsBatchedExistence`,
-  `TestUserListGetBatchedKeyCounts`) are store query counts; the port uses
-  the same single queries (`use_blobs`, `users_by_ids`, `key_counts`) and has
-  no counting store, so they are not tested as counts.
+- Batched store lookups, counted as Go's `countingStore` counts them: the
+  store counts the statements of its per-item and batched lookups
+  (`Store::queries`, `store::Query`, a relaxed atomic per kind; a batched
+  lookup is one statement per 500 items).
+  `TestForwardedAttachmentsBatchedExistence`:
+  `forwarded_attachments_are_checked_with_one_batched_query` (16
+  attachments, one `use_blobs` statement, no `get_blob`);
+  `TestAclSetBatchedUserLookup`:
+  `acl_set_resolves_its_user_ids_with_one_batched_query` (one `users_by_ids`
+  statement, no per-id `user`, 4096 members in total) and
+  `acl_set_input_is_checked_like_go_and_a_refusal_changes_nothing`;
+  `TestUserListGetBatchedKeyCounts`:
+  `user_list_get_counts_keys_with_one_query` (one `key_counts`, no
+  `user_keys`).
 - `TestBlobCheck`: `blobs.rs` `bad_uploads_are_refused_with_gos_codes_over_*`,
   `an_upload_the_state_refuses_is_answered_from_its_header_and_not_stored`,
   `another_users_avatar_can_only_be_cleared_even_by_an_admin`.
@@ -576,11 +588,19 @@ covers it. Unit tests are named `module::tests::name`; the others are in
 - Session idle timeouts (`TestIdleTimeout`, `TestRelayIdleTimeout`):
   `an_idle_session_is_removed_with_a_timeout`,
   `a_transport_that_times_out_is_a_timeout_the_others_see`.
-- **Not covered by a test** (the code is there): an inbound relay datagram
-  over 1200 bytes is dropped (`TestOversizeDatagramDropped`; the client
-  library refuses to send one), a relay message over 70,000 bytes closes
-  with WebSocket 1009, and a peer that does not read is dropped after the
-  15 s write timeout (`TestWriteTimeoutDropsPeer`).
+- Relay transport limits, with raw WebSocket peers (`relay.rs`, module
+  `timeouts`): an inbound datagram over 1200 bytes is dropped and the
+  session goes on (`TestOversizeDatagramDropped`):
+  `a_datagram_over_1200_bytes_is_dropped_and_the_session_goes_on`. A
+  message over 70,000 bytes closes the WebSocket with 1009 and Go's reason
+  (coder/websocket's `read limited at 70001 bytes`, `ws.SetReadLimit` in
+  `transport/relay.go`):
+  `a_message_over_70000_bytes_closes_the_websocket_with_1009_like_go`
+  (**fixed in this step:** the reason was `message too big`). A peer that
+  stops reading is dropped after the write timeout
+  (`TestWriteTimeoutDropsPeer`; 15 s, now injectable as
+  `RelayTiming::write_timeout`, as Go's `Config.WriteTimeout`):
+  `a_peer_that_stops_reading_is_dropped_after_the_write_timeout`.
 
 **Recovery**
 
@@ -604,8 +624,16 @@ covers it. Unit tests are named `module::tests::name`; the others are in
   `shutdown_removes_every_session_with_205`, `quic.rs`
   `shutdown_closes_sessions_with_the_shutdown_code`, `relay.rs`
   `session_facts_and_shutdown`, `tls_bin.rs` (SIGTERM). A session that
-  arrives during shutdown is closed with 205 at once (`Manager::serve`);
-  `TestShutdownWhileServeStarts` has no direct counterpart.
+  arrives during shutdown is closed with 205 at once (`Manager::serve`).
+  `TestShutdownWhileServeStarts`, for the whole binary: `tls_bin.rs`
+  `a_sigterm_while_the_server_is_starting_ends_it_cleanly_like_go` (the
+  start held in its ffmpeg probe, SIGTERM there; the start finishes, the
+  server shuts down, exit 0). **Fixed in this step:** SIGINT and SIGTERM
+  were watched only once everything listened, so a signal during the start
+  killed the process half started (no clean store close); they are now
+  watched right after the command line, as Go's `signal.NotifyContext`, and
+  a signal during the start is kept until each listener serves. SIGHUP
+  (`-tls-cert`) is watched from the certificate setup, as in Go.
 - Panics. A panic in a session's own code closes that session with 2 and
   nothing else (`quic.rs`
   `a_handler_that_returns_ends_the_session_normally_and_a_panic_is_internal`,
@@ -617,9 +645,27 @@ covers it. Unit tests are named `module::tests::name`; the others are in
   restarts it from the store; `Manager::lock` now does the same
   (`session::Options::state_panic`, default exit 2):
   `a_panic_with_the_state_locked_ends_the_process_with_exit_code_2` (in a
-  child copy of the test binary). The user of a session that panics outside
-  the lock stays listed until the next message to it fails and removes it
-  as a slow consumer.
+  child copy of the test binary).
+- A session's end always removes its user. **Fixed in this step:** the user
+  of a session whose task panicked outside the lock stayed listed until a
+  later message to it failed. An admitted session is now a guard
+  (`session::Admitted`): a normal end leaves with its reason, any other (a
+  panic, the future dropped) removes the user at once (`Left`, "internal
+  error", close code 2) and the others get `UserRemoved`. (Go's
+  `conn.serve` defers the connection's close; its `leave` is a plain call
+  after `readControl`, so a recovered panic there leaves the user to the
+  next failed send, as the port did. The port now removes it in every
+  case.) Tests (a test hook, `session::Options::control_hook`, panics the
+  session's own task): `a_session_whose_task_panics_is_removed_at_once_and_the_others_are_told`
+  (both transports); the transport lost under the relay (a proxy drops the
+  TCP connection, no close): `a_session_whose_transport_drops_abruptly_is_removed_at_once`.
+  The classic gateway: a connection is closed and untracked however its
+  task ends (Go: `serveConn`'s deferred `c.close` and `g.untrack`), and the
+  pipe's control stream fails a read once either end closed (Go's pipe is
+  two relay multiplexers), so the bridged session ends at once
+  (`classic::tests::a_classic_connection_whose_task_panics_is_removed_at_once`,
+  with `classic::gateway::Options::message_hook`;
+  `classic::tests::a_classic_connection_dropped_abruptly_is_removed_at_once`).
 - Blob collection with the default age (`TestPruneBlobsDefaultAge`):
   `blobs.rs` `unreferenced_blobs_go_after_the_default_gc_age`.
 - **Ported in this step:** account expiry (`-account-retention`, default

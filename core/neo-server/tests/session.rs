@@ -7551,3 +7551,296 @@ fn a_panic_with_the_state_locked_ends_the_process_with_exit_code_2() {
     );
     assert!(!err.contains("still running"), "{err}");
 }
+
+// --- a session's end always removes it ---------------------------------------
+
+/// The Ping the panic hook below reacts to.
+const PANIC_PING: u64 = 0xDEAD;
+
+/// Reads until `session`'s `UserRemoved`; it must come well before any
+/// idle timeout (30 s) could have removed it.
+async fn removed_at_once(c: &mut Client, session: u32) -> pb::UserRemoved {
+    let started = std::time::Instant::now();
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(5), c.hear())
+            .await
+            .expect("the user was not removed at once");
+        if let Some(Rsp::UserRemoved(r)) = m.msg
+            && r.session == session
+        {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            return r;
+        }
+    }
+}
+
+/// A panic in a session's own code, outside the state lock (the hook runs
+/// on the session's task): the session ends with close code 2 as before,
+/// and now its user is removed at once, the others told with
+/// `UserRemoved`, as Go's deferred cleanup does; before, the user stayed
+/// listed until a later message to it failed. Both transports.
+#[test]
+fn a_session_whose_task_panics_is_removed_at_once_and_the_others_are_told() {
+    for quic in [false, true] {
+        let f = Fixture::with(Setup {
+            quic,
+            options: Some(Box::new(|o| {
+                o.control_hook = Some(Arc::new(|_, m: &pb::ClientMessage| {
+                    if let Some(Req::Ping(p)) = &m.msg
+                        && p.client_time_us == PANIC_PING
+                    {
+                        panic!("injected panic in a session task");
+                    }
+                }));
+            })),
+            ..Default::default()
+        });
+        rt().block_on(async {
+            let (mut bob, _) = join_as(&f, "bob").await;
+            let (mut alice, alice_id) = join_as(&f, "alice").await;
+            bob.hear().await; // alice's arrival
+            assert_eq!(f.mgr.sessions(), 2);
+
+            alice
+                .say(
+                    0,
+                    Req::Ping(pb::Ping {
+                        client_time_us: PANIC_PING,
+                        ..Default::default()
+                    }),
+                )
+                .await;
+            let r = removed_at_once(&mut bob, alice_id).await;
+            assert_eq!(r.reason, pb::RemoveReason::Left as i32, "quic={quic}");
+            assert_eq!(r.message, "internal error");
+            assert_eq!(alice.closed_code().await, 2, "an internal error");
+            assert_eq!(f.mgr.sessions(), 1, "quic={quic}");
+
+            // The server goes on: someone else joins, without alice in the
+            // snapshot, and bob sees them.
+            let mut carol = Client::open(&f).await;
+            let snap = carol.join("carol").await;
+            let carol_id = sync(&snap).0.session;
+            assert!(
+                !users(&snap).iter().any(|u| u.session == alice_id),
+                "alice is no longer listed"
+            );
+            match bob.hear().await.msg {
+                Some(Rsp::UserState(u)) => assert_eq!(u.session, carol_id),
+                other => panic!("{other:?}"),
+            }
+        });
+    }
+}
+
+/// A TCP proxy in front of the server whose connections can be cut at once:
+/// the server's side sees its socket end with no WebSocket close and no
+/// relay CLOSE, as when a client's network goes away.
+struct Cutter {
+    port: u16,
+    conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Cutter {
+    async fn start(target: u16) -> Cutter {
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = ln.local_addr().unwrap().port();
+        let conns = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let c = conns.clone();
+        let accept = tokio::spawn(async move {
+            while let Ok((mut down, _)) = ln.accept().await {
+                let task = tokio::spawn(async move {
+                    if let Ok(mut up) = tokio::net::TcpStream::connect(("127.0.0.1", target)).await
+                    {
+                        let _ = tokio::io::copy_bidirectional(&mut down, &mut up).await;
+                    }
+                });
+                c.lock().unwrap().push(task);
+            }
+        });
+        Cutter {
+            port,
+            conns,
+            accept,
+        }
+    }
+
+    /// Drops every proxied connection, both sides.
+    fn cut(&self) {
+        for t in self.conns.lock().unwrap().iter() {
+            t.abort();
+        }
+    }
+}
+
+impl Drop for Cutter {
+    fn drop(&mut self) {
+        self.accept.abort();
+        self.cut();
+    }
+}
+
+/// The transport lost abruptly (the TCP connection under the relay drops,
+/// nothing closes it): the user is removed at once with `Left`, not after
+/// the 30 s idle timeout, and the others are told.
+#[test]
+fn a_session_whose_transport_drops_abruptly_is_removed_at_once() {
+    let f = Fixture::start();
+    rt().block_on(async {
+        let (mut bob, _) = join_as(&f, "bob").await;
+        let cutter = Cutter::start(f.port).await;
+        let d = dial_relay(&format!("127.0.0.1:{}", cutter.port)).await;
+        let (send, recv) = d.session.open_bi(CONTROL_STREAM).await.unwrap();
+        let mut alice = Client {
+            session: d.session,
+            send,
+            recv,
+            identity: IdentityKey::generate().unwrap(),
+            agreement: AgreementKey::generate().unwrap(),
+        };
+        let alice_id = sync(&alice.join("alice").await).0.session;
+        bob.hear().await; // alice's arrival
+        assert_eq!(f.mgr.sessions(), 2);
+
+        cutter.cut();
+        let r = removed_at_once(&mut bob, alice_id).await;
+        assert_eq!(r.reason, pb::RemoveReason::Left as i32);
+        assert_eq!(f.mgr.sessions(), 1);
+        drop(alice);
+    });
+}
+
+// --- batched store lookups (state/security_test.go, countingStore) -----------
+
+/// Go `TestForwardedAttachmentsBatchedExistence`: the 16 attachments of a
+/// text are checked for existence with one batched statement, never by
+/// loading their content; an unknown one is NOT_FOUND.
+#[test]
+fn forwarded_attachments_are_checked_with_one_batched_query() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let mut hashes = Vec::new();
+        for i in 0..16u8 {
+            let data = vec![i; 64];
+            let hash = sha2_of(&data);
+            f.store
+                .put_blob(&store::Blob {
+                    hash,
+                    mime: "image/png".into(),
+                    data,
+                    created: 0,
+                })
+                .unwrap();
+            hashes.push(hash.to_vec());
+        }
+        let text = |attachments: Vec<Vec<u8>>| {
+            Req::Text(pb::TextMessageSend {
+                channel_ids: vec![0],
+                message: "x".into(),
+                attachments,
+                ..Default::default()
+            })
+        };
+        f.store.reset_queries();
+        admin.ok(text(hashes.clone())).await;
+        assert_eq!(f.store.queries(store::Query::GetBlob), 0, "no content read");
+        assert_eq!(f.store.queries(store::Query::HasBlobs), 0);
+        assert_eq!(
+            f.store.queries(store::Query::UseBlobs),
+            1,
+            "one statement for all 16"
+        );
+        let missing = vec![hashes[0].clone(), vec![0; 32]];
+        assert_eq!(admin.code(text(missing)).await, code(pb::Code::NotFound));
+    });
+}
+
+/// Go `TestAclSetBatchedUserLookup`: AclSet resolves the user ids of its
+/// groups and entries (duplicates, unknown ones) with one batched
+/// statement, never one per id, and drops the unknown ones; 4096 group
+/// members in the whole request is the limit.
+#[test]
+fn acl_set_resolves_its_user_ids_with_one_batched_query() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            seed_account(s, 104, "carol");
+        },
+    );
+    let carol = f.store.user_by_name("carol").unwrap().id;
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let add = vec![carol as u32, 9999, carol as u32];
+        f.store.reset_queries();
+        admin
+            .ok(acl_set(
+                0,
+                true,
+                vec![
+                    pb::Group {
+                        name: "g1".into(),
+                        add: add.clone(),
+                        inherit: true,
+                        inheritable: true,
+                        ..Default::default()
+                    },
+                    pb::Group {
+                        name: "g2".into(),
+                        remove: add,
+                        ..Default::default()
+                    },
+                ],
+                vec![
+                    uentry(carol, true, false, acl::PERM_SPEAK, 0),
+                    uentry(4242, true, false, acl::PERM_SPEAK, 0),
+                ],
+            ))
+            .await;
+        assert_eq!(f.store.queries(store::Query::User), 0, "per-id lookups");
+        assert_eq!(f.store.queries(store::Query::UsersByIds), 1);
+        let got = stored_acl(&f.store, 0);
+        assert_eq!(got.groups.len(), 2, "{got:?}");
+        assert_eq!(got.groups[0].add, [carol]);
+        assert_eq!(got.groups[1].remove, [carol]);
+        assert_eq!(got.entries.len(), 1, "{got:?}");
+
+        let big = |i: usize| pb::Group {
+            name: format!("big{i}"),
+            add: vec![0; 1500],
+            ..Default::default()
+        };
+        let r = admin
+            .result(acl_set(0, true, (0..3).map(big).collect(), vec![]))
+            .await;
+        assert_eq!(r.code, code(pb::Code::InvalidArgument), "4500 members");
+    });
+}
+
+/// Go `TestUserListGetBatchedKeyCounts`: UserListGet counts every account's
+/// keys with one statement, not one lookup per account.
+#[test]
+fn user_list_get_counts_keys_with_one_query() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            for (seed, name) in [(111, "a"), (112, "b"), (113, "c"), (114, "d")] {
+                seed_account(s, seed, name);
+            }
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        f.store.reset_queries();
+        let users = admin.user_list().await;
+        assert_eq!(users.len(), 4, "{users:?}");
+        assert!(users.iter().all(|u| u.key_count == 1), "{users:?}");
+        assert_eq!(
+            f.store.queries(store::Query::UserKeys),
+            0,
+            "per-user lookups"
+        );
+        assert_eq!(f.store.queries(store::Query::KeyCounts), 1);
+    });
+}

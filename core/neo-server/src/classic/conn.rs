@@ -164,6 +164,8 @@ pub struct Conn {
     pub(crate) neo: OnceLock<Neo>,
     pub(crate) tcp_in: AtomicU32,
     pub(crate) udp_in: AtomicU32,
+    /// The gateway's test hook ([`super::gateway::Options::message_hook`]).
+    message_hook: OnceLock<super::gateway::MessageHook>,
 }
 
 impl Conn {
@@ -201,6 +203,7 @@ impl Conn {
             neo: OnceLock::new(),
             tcp_in: AtomicU32::new(0),
             udp_in: AtomicU32::new(0),
+            message_hook: OnceLock::new(),
         });
         (c, out_rx)
     }
@@ -353,6 +356,9 @@ impl Conn {
     ) where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
+        if let Some(hook) = &g.opts.message_hook {
+            let _ = self.message_hook.set(hook.clone());
+        }
         let (r, w) = tokio::io::split(tls);
         let writer = tokio::spawn(writer(self.clone(), w, out_rx));
         let mut reader = wire::Reader::new(r);
@@ -696,7 +702,12 @@ impl Conn {
                     return;
                 }
                 Ok(Ok((_, None))) => continue, // a type this server does not know
-                Ok(Ok((t, Some(m)))) => self.from_classic(t, m).await,
+                Ok(Ok((t, Some(m)))) => {
+                    if let Some(hook) = self.message_hook.get() {
+                        hook(&m);
+                    }
+                    self.from_classic(t, m).await
+                }
             }
             if self.is_closed() {
                 return;

@@ -389,3 +389,211 @@ fn rx_sender_frame_numbers_only_increase() {
     // A jump over 1000 units: +2.
     assert_eq!(s.advance(5000), 10);
 }
+
+// ─── a connection's end always removes its user ─────────────────────────
+
+/// Accepts the gateway's development certificate.
+#[derive(Debug)]
+struct AcceptAny(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAny {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &rustls::pki_types::CertificateDer<'_>,
+        s: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(m, c, s, &self.0.signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &rustls::pki_types::CertificateDer<'_>,
+        s: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(m, c, s, &self.0.signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// A gateway on loopback in front of `m`, on the test's runtime; it stops
+/// when the returned `Notify` is notified.
+async fn gateway(
+    m: &Arc<Manager>,
+    hook: Option<super::gateway::MessageHook>,
+) -> (Arc<super::gateway::Gateway>, u16, Arc<tokio::sync::Notify>) {
+    let certs = crate::certs::Rotating::new(crate::certs::RotatingOptions::default()).unwrap();
+    let mut o = super::gateway::Options::new(m.clone(), certs);
+    o.message_hook = hook;
+    let g = super::gateway::Gateway::new(o).unwrap();
+    let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = ln.local_addr().unwrap().port();
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let (g2, s) = (g.clone(), stop.clone());
+    tokio::spawn(async move {
+        let _ = g2.serve(ln, udp, s).await;
+    });
+    (g, port, stop)
+}
+
+type ClassicTls = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+/// A classic client (Mumble 1.5, no certificate) joined as `name`: its
+/// reader and writer, up to and including ServerSync.
+async fn classic_join(
+    port: u16,
+    name: &str,
+) -> (
+    wire::Reader<tokio::io::ReadHalf<ClassicTls>>,
+    wire::Writer<tokio::io::WriteHalf<ClassicTls>>,
+) {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
+    let (r, w) = tokio::io::split(tls);
+    let mut r = wire::Reader::new(r);
+    let w = wire::Writer::new(w);
+    w.write_message(
+        &wire::version_message(wire::Version::new(1, 5, 735), "tests", "test", "").into(),
+    )
+    .await
+    .unwrap();
+    w.write_message(
+        &super::pb::Authenticate {
+            username: Some(name.into()),
+            opus: Some(true),
+            ..Default::default()
+        }
+        .into(),
+    )
+    .await
+    .unwrap();
+    loop {
+        let (_, m) = tokio::time::timeout(STEP, r.read_message())
+            .await
+            .expect("timed out")
+            .unwrap();
+        match m {
+            Some(wire::Message::Reject(rj)) => panic!("rejected: {rj:?}"),
+            Some(wire::Message::ServerSync(_)) => return (r, w),
+            _ => {}
+        }
+    }
+}
+
+/// Reads until `session`'s `UserRemoved`, which must come at once (well
+/// before any idle timeout).
+async fn removed_at_once(j: &mut Joined, session: u32) -> npb::UserRemoved {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let m = tokio::time::timeout_at(deadline, read_frame::<npb::ServerMessage, _>(&mut j.r))
+            .await
+            .expect("the classic user was not removed at once")
+            .expect("read");
+        if let Some(Sm::UserRemoved(r)) = m.msg
+            && r.session == session
+        {
+            return r;
+        }
+    }
+}
+
+/// The ping timestamp the panic hook reacts to.
+const PANIC_PING: u64 = 0xDEAD;
+
+/// A panic in a classic connection's own task (after its join): the
+/// connection is closed and untracked, and its neo session ends with it, so
+/// its user is removed at once and the others are told (Go: the deferred
+/// `c.close` and `g.untrack` of `serveConn`).
+#[test]
+fn a_classic_connection_whose_task_panics_is_removed_at_once() {
+    rt().block_on(async {
+        let (m, _dir) = manager(|_| {});
+        let hook: super::gateway::MessageHook = Arc::new(|msg: &wire::Message| {
+            if let wire::Message::Ping(p) = msg
+                && p.timestamp == Some(PANIC_PING)
+            {
+                panic!("injected panic in a classic connection");
+            }
+        });
+        let (g, port, stop) = gateway(&m, Some(hook)).await;
+        let mut watcher = test_neo(&m, "watcher", false).await.unwrap();
+        let (_r, w) = classic_join(port, "classic-alice").await;
+        let alice = wait_user(&mut watcher, "classic-alice").await.session;
+        assert_eq!(m.sessions(), 2);
+
+        w.write_message(
+            &super::pb::Ping {
+                timestamp: Some(PANIC_PING),
+                ..Default::default()
+            }
+            .into(),
+        )
+        .await
+        .unwrap();
+        let r = removed_at_once(&mut watcher, alice).await;
+        assert_eq!(r.reason, npb::RemoveReason::Left as i32);
+        for _ in 0..200 {
+            if g.connections() == 0 && m.sessions() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(g.connections(), 0, "untracked");
+        assert_eq!(m.sessions(), 1);
+        stop.notify_one();
+    });
+}
+
+/// A classic client whose TCP connection simply goes away (no TLS close,
+/// no Mumble message): its user is removed at once and the others are told.
+#[test]
+fn a_classic_connection_dropped_abruptly_is_removed_at_once() {
+    rt().block_on(async {
+        let (m, _dir) = manager(|_| {});
+        let (g, port, stop) = gateway(&m, None).await;
+        let mut watcher = test_neo(&m, "watcher", false).await.unwrap();
+        let (r, w) = classic_join(port, "classic-bob").await;
+        let bob = wait_user(&mut watcher, "classic-bob").await.session;
+
+        drop((r, w));
+        let removed = removed_at_once(&mut watcher, bob).await;
+        assert_eq!(removed.reason, npb::RemoveReason::Left as i32);
+        for _ in 0..200 {
+            if g.connections() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(g.connections(), 0);
+        stop.notify_one();
+    });
+}

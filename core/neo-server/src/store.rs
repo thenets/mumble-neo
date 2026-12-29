@@ -489,6 +489,33 @@ fn schema_version_of(c: &Connection) -> Result<i64> {
 pub struct Store {
     w: Mutex<Option<Connection>>,
     r: Mutex<Option<Connection>>,
+    queries: [std::sync::atomic::AtomicU64; Query::COUNT],
+}
+
+/// SQL statements of the store that tests count (Go's `countingStore` in
+/// `state/security_test.go`): the per-item lookups a request must not make
+/// once per item, and the batched ones it makes instead. A batched lookup
+/// runs one statement per 500 items ([`Store::queries`] counts each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Query {
+    /// `get_blob`: one blob's content.
+    GetBlob,
+    /// `use_blobs`: whether blobs exist (and their publication), batched.
+    UseBlobs,
+    /// `has_blobs`: which blobs exist, batched.
+    HasBlobs,
+    /// `user`: one account by id.
+    User,
+    /// `users_by_ids`, batched.
+    UsersByIds,
+    /// `user_keys`: one account's keys.
+    UserKeys,
+    /// `key_counts`: every account's number of keys, in one statement.
+    KeyCounts,
+}
+
+impl Query {
+    const COUNT: usize = Query::KeyCounts as usize + 1;
 }
 
 impl Store {
@@ -533,7 +560,25 @@ impl Store {
         Ok(Store {
             w: Mutex::new(Some(w)),
             r: Mutex::new(Some(r)),
+            queries: Default::default(),
         })
+    }
+
+    /// How many statements of kind `q` this store ran since it was opened
+    /// (or since [`Store::reset_queries`]). For tests: a relaxed counter.
+    pub fn queries(&self, q: Query) -> u64 {
+        self.queries[q as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Sets every [`Store::queries`] counter back to 0.
+    pub fn reset_queries(&self) {
+        for c in &self.queries {
+            c.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn count(&self, q: Query) {
+        self.queries[q as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Releases the store; further calls return `Closed`. The WAL is
@@ -983,6 +1028,7 @@ impl Store {
     }
 
     pub fn user(&self, id: UserId) -> Result<RegisteredUser> {
+        self.count(Query::User);
         self.read(|c| {
             Ok(c.query_row(
                 &format!("SELECT {USER_COLS} FROM users WHERE id=?"),
@@ -1017,7 +1063,11 @@ impl Store {
 
     /// The users among `ids`, ordered by id; unknown ids are skipped.
     pub fn users_by_ids(&self, ids: &[UserId]) -> Result<Vec<RegisteredUser>> {
-        self.query_users_in("id", ids.iter().map(|i| Value::Integer(*i)).collect())
+        self.query_users_in(
+            "id",
+            ids.iter().map(|i| Value::Integer(*i)).collect(),
+            Some(Query::UsersByIds),
+        )
     }
 
     /// The users whose names match one of `names` (case-insensitive).
@@ -1025,14 +1075,23 @@ impl Store {
         self.query_users_in(
             "name_fold",
             names.iter().map(|n| Value::Text(fold_name(n))).collect(),
+            None,
         )
     }
 
-    fn query_users_in(&self, col: &str, args: Vec<Value>) -> Result<Vec<RegisteredUser>> {
+    fn query_users_in(
+        &self,
+        col: &str,
+        args: Vec<Value>,
+        counted: Option<Query>,
+    ) -> Result<Vec<RegisteredUser>> {
         self.read(|c| {
             let mut seen = std::collections::BTreeSet::new();
             let mut out = Vec::new();
             for chunk in args.chunks(IN_CHUNK) {
+                if let Some(q) = counted {
+                    self.count(q);
+                }
                 let mut st = c.prepare(&format!(
                     "SELECT {USER_COLS} FROM users WHERE {col} IN ({})",
                     placeholders(chunk.len())
@@ -1127,6 +1186,7 @@ impl Store {
     }
 
     pub fn user_keys(&self, id: UserId) -> Result<Vec<UserKey>> {
+        self.count(Query::UserKeys);
         self.read(|c| {
             let mut st = c.prepare(
                 "SELECT fingerprint, user_id, spki, added, last_used FROM user_keys
@@ -1139,6 +1199,7 @@ impl Store {
 
     /// The number of keys of every user that has any.
     pub fn key_counts(&self) -> Result<std::collections::BTreeMap<UserId, i64>> {
+        self.count(Query::KeyCounts);
         self.read(|c| {
             let mut st = c.prepare("SELECT user_id, count(*) FROM user_keys GROUP BY user_id")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1353,6 +1414,7 @@ impl Store {
         unique.dedup();
         self.write(|tx| {
             for chunk in unique.chunks(IN_CHUNK) {
+                self.count(Query::UseBlobs);
                 let wh = format!(
                     " WHERE (pending_until = 0 OR pending_until > ?) AND hash IN ({})",
                     placeholders(chunk.len())
@@ -1403,6 +1465,7 @@ impl Store {
     /// A stored, unexpired blob; refreshes `last_used` when older than
     /// `BLOB_TOUCH_INTERVAL_NS`.
     pub fn get_blob(&self, h: &Hash) -> Result<Blob> {
+        self.count(Query::GetBlob);
         let now = now_ns();
         let (blob, used, pending) = self.read(|c| {
             Ok(c.query_row(
@@ -1442,6 +1505,7 @@ impl Store {
         self.read(|c| {
             let mut out = std::collections::BTreeSet::new();
             for chunk in hashes.chunks(IN_CHUNK) {
+                self.count(Query::HasBlobs);
                 let mut st = c.prepare(&format!(
                     "SELECT hash FROM blobs WHERE hash IN ({})",
                     placeholders(chunk.len())

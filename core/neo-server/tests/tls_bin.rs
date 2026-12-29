@@ -166,6 +166,26 @@ fn command(data: &Path, port: u16, extra: &[&str]) -> Command {
 }
 
 fn start(data: &Path, extra: &[&str]) -> Bin {
+    let mut bin = spawn(data, extra);
+    let port = bin.port;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(st) = bin.child.try_wait().unwrap() {
+            panic!("server exited early: {st}: {}", bin.stderr.lock().unwrap());
+        }
+        if matches!(
+            server::get_healthz("127.0.0.1", &port.to_string()),
+            Ok((200, _))
+        ) {
+            return bin;
+        }
+        assert!(Instant::now() < deadline, "server did not come up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Starts the binary with its stderr collected, without waiting for it.
+fn spawn(data: &Path, extra: &[&str]) -> Bin {
     let port = free_port();
     let mut child = command(data, port, extra)
         .stdout(Stdio::null())
@@ -183,24 +203,10 @@ fn start(data: &Path, extra: &[&str]) -> Bin {
             s.push('\n');
         }
     });
-    let mut bin = Bin {
+    Bin {
         child,
         port,
         stderr,
-    };
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(st) = bin.child.try_wait().unwrap() {
-            panic!("server exited early: {st}: {}", bin.stderr.lock().unwrap());
-        }
-        if matches!(
-            server::get_healthz("127.0.0.1", &port.to_string()),
-            Ok((200, _))
-        ) {
-            return bin;
-        }
-        assert!(Instant::now() < deadline, "server did not come up");
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -393,4 +399,75 @@ fn the_development_certificate_lives_in_data_tls_like_go() {
     drop(bin);
     let bin = start(&data, &[]);
     assert_eq!(tcp_leaf(bin.port), on_disk, "the same pair after a restart");
+}
+
+/// Go `TestShutdownWhileServeStarts`, for the whole binary: Go watches
+/// SIGINT and SIGTERM (`signal.NotifyContext`) from right after the command
+/// line, so a signal while the server is still starting lets the start
+/// finish and then shuts down as usual (the "shutting down" line, every
+/// listener stopped, the store closed), exit status 0, with no hang. The
+/// start is held at a known point by an `-ffmpeg` that does not answer its
+/// probe until the test lets it (the probe is a start step in both
+/// servers); the signal arrives there, before anything listens.
+#[test]
+fn a_sigterm_while_the_server_is_starting_ends_it_cleanly_like_go() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let ffmpeg = dir.path().join("ffmpeg-stalls");
+    let (started, release) = (
+        dir.path().join("ffmpeg-stalls.started"),
+        dir.path().join("ffmpeg-stalls.release"),
+    );
+    // Gives up on its own after 10 s, so a failed test leaves nothing behind.
+    std::fs::write(
+        &ffmpeg,
+        "#!/bin/sh\n: > \"$0.started\"\ni=0\nwhile [ ! -e \"$0.release\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut bin = spawn(
+        &dir.path().join("data"),
+        &[
+            "-video-transcode",
+            "auto",
+            "-ffmpeg",
+            ffmpeg.to_str().unwrap(),
+        ],
+    );
+    wait_for("the ffmpeg probe", 20, || started.exists());
+    assert!(!bin.logged("mumble-neo listening"), "still starting");
+    bin.signal(libc::SIGTERM);
+    // Let the signal land while the start is held, then let it go on.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        bin.child.try_wait().unwrap().is_none(),
+        "killed by the signal"
+    );
+    std::fs::write(&release, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(st) = bin.child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no exit after a SIGTERM during the start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "{status}: {}",
+        bin.stderr.lock().unwrap()
+    );
+    wait_for("the shutdown log line", 5, || bin.logged("shutting down"));
+    let log = bin.stderr.lock().unwrap().clone();
+    let (up, down) = (
+        log.find("mumble-neo listening")
+            .expect("the start finished"),
+        log.find("shutting down").unwrap(),
+    );
+    assert!(up < down, "{log}");
+    assert!(log.contains("screen share transcoding off"), "{log}");
 }

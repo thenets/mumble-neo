@@ -61,6 +61,36 @@ impl Closed {
     }
 }
 
+/// The server's end of the control stream: once either end closed the
+/// pipe, a read that finds nothing buffered fails, as a stream of a closed
+/// WebTransport or relay session does (Go's pipe is two relay
+/// multiplexers). So the session sees the end at once, even while the
+/// client's writing half is still held somewhere (a classic connection
+/// whose task panicked), and its user is removed.
+struct ClosingRead {
+    inner: DuplexStream,
+    closed: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+}
+
+impl tokio::io::AsyncRead for ClosingRead {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if let std::task::Poll::Ready(r) = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf) {
+            return std::task::Poll::Ready(r);
+        }
+        match self.closed.as_mut().poll(cx) {
+            std::task::Poll::Ready(()) => std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "pipe closed",
+            ))),
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
 /// Options of [`new_pipe`].
 #[derive(Clone, Debug)]
 pub struct PipeOptions {
@@ -109,8 +139,13 @@ pub fn new_pipe(opts: PipeOptions) -> (Arc<Pipe>, PipeClient) {
         tx,
         code: Mutex::new(None),
     });
+    let c = closed.clone();
+    let control_read = ClosingRead {
+        inner: c2s_r,
+        closed: Box::pin(async move { c.wait().await }),
+    };
     let server = Arc::new(Pipe {
-        control: Mutex::new(Some((Box::new(s2c_w), Box::new(c2s_r)))),
+        control: Mutex::new(Some((Box::new(s2c_w), Box::new(control_read)))),
         opts,
         closed: closed.clone(),
         dgram_in: tokio::sync::Mutex::new(up_rx),

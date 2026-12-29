@@ -791,6 +791,11 @@ pub struct Options {
     /// Called after a panic while the state was locked (see
     /// [`Manager::lock`]). The default ends the process with exit code 2.
     pub state_panic: Arc<dyn Fn() + Send + Sync>,
+    /// A test hook that sees each control message an admitted session sent
+    /// (its session id and the message), before it is served and outside
+    /// the state lock. `None` (no cost) except in tests, which use it to
+    /// make a session's own task panic.
+    pub control_hook: Option<ControlHook>,
     /// Collects the server status (`ServerStatusGet`). `None`: `start` makes
     /// one (version from `version`, data directory from the configuration,
     /// the clock `now`). `start` runs its sampler either way.
@@ -799,6 +804,9 @@ pub struct Options {
     /// for the status window's "transcoding off" note.
     pub transcode_off: Option<String>,
 }
+
+/// The type of [`Options::control_hook`].
+pub type ControlHook = Arc<dyn Fn(u32, &pb::ClientMessage) + Send + Sync>;
 
 /// The default of [`Options::state_panic`]: exit 2, as Go's runtime does
 /// for a panic nothing recovers.
@@ -821,6 +829,7 @@ impl Options {
             voice_tap: None,
             upload_pacing: UploadPacing::default(),
             state_panic: Arc::new(exit_on_state_panic),
+            control_hook: None,
             monitor: None,
             transcode_off: None,
         }
@@ -893,8 +902,55 @@ pub struct Manager {
     blobs: blobs::BlobLimits,
     pacing: UploadPacing,
     state_panic: Arc<dyn Fn() + Send + Sync>,
+    control_hook: Option<ControlHook>,
     /// The status window's measurements.
     mon: Arc<Monitor>,
+}
+
+/// An admitted session, from the join to its end: the tasks that serve its
+/// media, its place in the admitted count, and its user in the state. A
+/// normal end calls [`Admitted::leave`]; any other (a panic in the
+/// session's own code, or the future dropped) still removes the user at
+/// once when this is dropped, so the others are told (`UserRemoved`) and
+/// nothing is left listed until a later message to it fails. (Go's
+/// `conn.serve` defers only the connection's close; its `leave` runs on a
+/// normal return.)
+struct Admitted<'a> {
+    m: &'a Manager,
+    h: Arc<Handle>,
+    session: u32,
+    media: Vec<tokio::task::JoinHandle<()>>,
+    left: bool,
+}
+
+impl Admitted<'_> {
+    fn leave(mut self, reason: RemoveReason, msg: &str) {
+        self.m.lock().leave(self.session, reason, msg);
+        self.left = true;
+    }
+}
+
+impl Drop for Admitted<'_> {
+    fn drop(&mut self) {
+        if !self.left {
+            self.m.log(&format!(
+                "{}session ended without leaving; removing it session={} panicking={}",
+                crate::slog::ERROR,
+                self.session,
+                std::thread::panicking()
+            ));
+            // The close code the client gets: an internal error, as the
+            // transports close a session whose handler panicked.
+            self.h.close(CLOSE_INTERNAL, "internal error");
+            self.m
+                .lock()
+                .leave(self.session, RemoveReason::Left, "internal error");
+        }
+        for t in &self.media {
+            t.abort();
+        }
+        self.m.admitted.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Manager {
@@ -993,6 +1049,7 @@ impl Manager {
             blobs: blobs::BlobLimits::default(),
             pacing: opts.upload_pacing,
             state_panic: opts.state_panic,
+            control_hook: opts.control_hook,
             mon,
         });
         let _ = me.set(Arc::downgrade(&m));
@@ -1148,8 +1205,15 @@ impl Manager {
         if let Some(session) = admitted {
             let registered = self.mon.register(session, ctr.clone(), t.kind());
             self.admitted.fetch_add(1, Ordering::SeqCst);
+            let mut admitted = Admitted {
+                m: self,
+                h: h.clone(),
+                session,
+                media: Vec::new(),
+                left: false,
+            };
             t.authenticated();
-            let media = [
+            admitted.media = vec![
                 tokio::spawn(self.clone().read_datagrams(
                     t.clone(),
                     link.clone(),
@@ -1169,11 +1233,7 @@ impl Manager {
                 ),
             ];
             let (reason, msg) = self.read_control(&t, &h, &mut r, session).await;
-            self.lock().leave(session, reason, &msg);
-            for m in &media {
-                m.abort();
-            }
-            self.admitted.fetch_sub(1, Ordering::SeqCst);
+            admitted.leave(reason, &msg);
             drop(registered);
         }
         // Whatever happened, the session ends here.
@@ -1455,6 +1515,9 @@ impl Manager {
                     return (RemoveReason::Left, String::new());
                 }
             };
+            if let Some(hook) = &self.control_hook {
+                hook(session, &m);
+            }
             use pb::client_message::Msg;
             // The per-session limits (Go: `readControl`): Ping, text and plugin
             // data have their own buckets, everything else shares the flood one.

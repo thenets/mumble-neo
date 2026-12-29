@@ -910,8 +910,12 @@ mod timeouts {
     type Raw = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 
     /// Upgrades a connection by hand and hands back the WebSocket.
-    #[allow(deprecated)]
     async fn raw_ws(port: u16) -> Raw {
+        raw_ws_over(TcpStream::connect(("127.0.0.1", port)).await.unwrap(), port).await
+    }
+
+    #[allow(deprecated)]
+    async fn raw_ws_over(tcp: TcpStream, port: u16) -> Raw {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let cfg = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
@@ -919,7 +923,6 @@ mod timeouts {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
             .with_no_client_auth();
-        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let mut tls = TlsConnector::from(Arc::new(cfg))
             .connect(ServerName::try_from("localhost").unwrap(), tcp)
             .await
@@ -990,6 +993,7 @@ mod timeouts {
         RelayTiming {
             ping_interval: Duration::from_millis(ping_ms),
             idle_timeout: Duration::from_millis(idle_ms),
+            ..RelayTiming::default()
         }
     }
 
@@ -1179,6 +1183,165 @@ mod timeouts {
             assert_eq!(close[1], CLOSE_PROTOCOL_ERROR.0 as u8);
             assert_eq!(&close[2..], b"control stream did not start");
             wait_until(|| f.relay.sessions() == 0).await;
+        });
+    }
+
+    const DATAGRAM_TYPE: u8 = 0x00;
+
+    /// Keeps every datagram the session receives.
+    fn datagram_sink(got: Arc<Mutex<Vec<Vec<u8>>>>) -> relay::Handler {
+        Arc::new(move |s: Arc<relay::Session>| {
+            let got = got.clone();
+            Box::pin(async move {
+                while let Ok(d) = s.receive_datagram().await {
+                    got.lock().unwrap().push(d);
+                }
+            })
+        })
+    }
+
+    /// A PING answered with its PONG: the session is up and reading.
+    async fn alive(ws: &mut Raw, token: u8) {
+        send(ws, &[PING_TYPE, 0, 0, 0, 0, 0, 0, 0, token]).await;
+        let pong = frame_where(ws, Duration::from_secs(5), |f| {
+            f[0] == PONG_TYPE || f[0] == CLOSE_TYPE
+        })
+        .await
+        .expect("an answer to the PING");
+        assert_eq!(
+            pong,
+            [PONG_TYPE, 0, 0, 0, 0, 0, 0, 0, token],
+            "PONG, not CLOSE"
+        );
+    }
+
+    /// Go `TestOversizeDatagramDropped` (relaymux `handle`): an inbound
+    /// datagram over 1200 bytes is not something a conforming peer sends;
+    /// it is dropped and the session goes on. Exactly 1200 bytes is
+    /// delivered, as is a later small one; a datagram as large as a whole
+    /// relay message (70 000 bytes with its type byte) is dropped too.
+    #[test]
+    fn a_datagram_over_1200_bytes_is_dropped_and_the_session_goes_on() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let f = Fixture::start(datagram_sink(got.clone()));
+        rt().block_on(async {
+            let mut ws = raw_ws(f.port).await;
+            wait_until(|| f.relay.sessions() == 1).await;
+            let datagram = |len: usize, fill: u8| {
+                let mut b = vec![fill; 1 + len];
+                b[0] = DATAGRAM_TYPE;
+                b
+            };
+            send(&mut ws, &datagram(1201, 1)).await;
+            send(&mut ws, &datagram(1200, 2)).await;
+            send(&mut ws, &datagram(69_999, 3)).await;
+            send(&mut ws, b"\x00ok").await;
+            alive(&mut ws, 1).await;
+            wait_until(|| got.lock().unwrap().len() >= 2).await;
+            let got = got.lock().unwrap().clone();
+            assert_eq!(got.len(), 2, "only the two within the limit");
+            assert_eq!(got[0], vec![2; 1200]);
+            assert_eq!(got[1], b"ok");
+            assert_eq!(f.relay.sessions(), 1, "the session is still up");
+        });
+    }
+
+    /// Go: `ws.SetReadLimit(relaymux.MaxMessage)` in `transport/relay.go`.
+    /// coder/websocket reads one byte past the limit, so a 70 000-byte
+    /// message passes and a 70 001-byte one is refused: the WebSocket is
+    /// closed with 1009 and the reason "read limited at 70001 bytes", before
+    /// any relay CLOSE frame, and the session ends.
+    #[test]
+    fn a_message_over_70000_bytes_closes_the_websocket_with_1009_like_go() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let f = Fixture::start(held(seen.clone()));
+        rt().block_on(async {
+            let mut ws = raw_ws(f.port).await;
+            wait_until(|| f.relay.sessions() == 1).await;
+            // The largest message (a datagram, dropped for its size).
+            let mut message = vec![0u8; 70_000];
+            send(&mut ws, &message).await;
+            alive(&mut ws, 1).await;
+
+            message.push(0);
+            send(&mut ws, &message).await;
+            let close = loop {
+                match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+                    Ok(Some(Ok(Message::Close(frame)))) => break frame,
+                    Ok(Some(Ok(Message::Binary(b)))) => {
+                        assert_ne!(b[0], CLOSE_TYPE, "a relay CLOSE before the 1009: {b:?}");
+                    }
+                    Ok(Some(Ok(_))) => {}
+                    other => panic!("no WebSocket close: {other:?}"),
+                }
+            };
+            let close = close.expect("a close code");
+            assert_eq!(u16::from(close.code), 1009);
+            assert_eq!(close.reason.as_str(), "read limited at 70001 bytes");
+            assert_eq!(close.reason.as_str(), relay::TOO_BIG_REASON);
+            wait_until(|| f.relay.sessions() == 0).await;
+        });
+    }
+
+    /// Go `TestWriteTimeoutDropsPeer`: a peer that stops reading (its TCP
+    /// window shut) is dropped once one message write has waited the write
+    /// timeout (15 s in production, 300 ms here through `RelayTiming`),
+    /// instead of holding its session and everything queued for it. The
+    /// idle timeout stays 30 s, so only the write timeout can end it.
+    #[test]
+    fn a_peer_that_stops_reading_is_dropped_after_the_write_timeout() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let adm = Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100));
+        let sessions = seen.clone();
+        // Sends datagrams until the session ends: they are not flow
+        // controlled, so they fill the socket of a peer that does not read.
+        let flood: relay::Handler = Arc::new(move |s: Arc<relay::Session>| {
+            let sessions = sessions.clone();
+            Box::pin(async move {
+                sessions.lock().unwrap().push(s.clone());
+                let payload = vec![7u8; 1200];
+                loop {
+                    tokio::select! {
+                        _ = s.closed() => return,
+                        _ = tokio::time::sleep(Duration::from_millis(1)) => {
+                            for _ in 0..8 {
+                                if s.send_datagram(&payload).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        });
+        let write_timeout = Duration::from_millis(300);
+        let f = Fixture::start_with(flood, adm.clone(), |o| {
+            o.timing = RelayTiming {
+                write_timeout,
+                ..RelayTiming::default()
+            }
+        });
+        rt().block_on(async {
+            let t0 = Instant::now();
+            // A small receive window, so a few hundred KiB fill both ends.
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_recv_buffer_size(8 << 10).unwrap();
+            let tcp = socket
+                .connect(([127, 0, 0, 1], f.port).into())
+                .await
+                .unwrap();
+            let ws = raw_ws_over(tcp, f.port).await;
+            wait_until(|| !seen.lock().unwrap().is_empty()).await;
+            // Never read again.
+            wait_until(|| f.relay.sessions() == 0).await;
+            let took = t0.elapsed();
+            assert!(
+                took >= write_timeout,
+                "not before the write timeout: {took:?}"
+            );
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            wait_until(|| adm.unauthenticated() == 0).await;
+            drop(ws);
         });
     }
 }

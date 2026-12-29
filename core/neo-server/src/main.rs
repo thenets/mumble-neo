@@ -265,14 +265,39 @@ fn cert_info(tls: &Tls) -> std::sync::Arc<dyn Fn() -> Vec<monitor::CertInfo> + S
     })
 }
 
+/// What SIGINT and SIGTERM stop: every listener registered, before the
+/// signal or after it. A signal that arrives while the server is still
+/// starting is kept, as Go's `signal.NotifyContext` keeps it: the start
+/// finishes, and each listener stops as soon as it serves (a `Notify`
+/// permit), so the server shuts down cleanly and exits 0 instead of dying of
+/// the signal half started.
+#[derive(Default)]
+struct Stops(std::sync::Mutex<(bool, Vec<std::sync::Arc<tokio::sync::Notify>>)>);
+
+impl Stops {
+    fn add(&self, stop: std::sync::Arc<tokio::sync::Notify>) {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if s.0 {
+            stop.notify_one();
+        }
+        s.1.push(stop);
+    }
+
+    fn fire(&self) {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.0 = true;
+        for stop in &s.1 {
+            stop.notify_one();
+        }
+    }
+}
+
 /// SIGINT and SIGTERM stop the listeners (the caller then closes the
-/// sessions and the store); with `-tls-cert`, SIGHUP reloads the files, a
-/// failed reload keeping the previous certificate (Go: `run.go`).
-fn watch_signals(
-    stops: Vec<std::sync::Arc<tokio::sync::Notify>>,
-    files: Option<std::sync::Arc<certs::FileSource>>,
-    log: Log,
-) {
+/// sessions and the store). Watched from right after the command line is
+/// read, as in Go (`run` in `cmd/mumble-neo`); returns once the handlers are
+/// installed.
+fn watch_stop_signals(stops: std::sync::Arc<Stops>) {
+    let (ready, installed) = std::sync::mpsc::channel::<()>();
     let _ = std::thread::Builder::new()
         .name("neo-signals".into())
         .spawn(move || {
@@ -292,48 +317,66 @@ fn watch_signals(
                     ) else {
                         return;
                     };
-                    // Without -tls-cert SIGHUP keeps its default action, as
-                    // in Go.
-                    let mut hup = match &files {
-                        Some(_) => signal(SignalKind::hangup()).ok(),
-                        None => None,
-                    };
-                    loop {
-                        tokio::select! {
-                            _ = term.recv() => break,
-                            _ = int.recv() => break,
-                            Some(()) = async {
-                                match hup.as_mut() {
-                                    Some(h) => h.recv().await,
-                                    None => std::future::pending().await,
-                                }
-                            } => {
-                                if let Some(f) = &files {
-                                    match f.reload() {
-                                        Ok(()) => log(&format!(
-                                            "SIGHUP: tls certificate reloaded not_after={}",
-                                            certs::rfc3339(f.not_after_time())
-                                        )),
-                                        Err(e) => log(&format!(
-                                            "{}SIGHUP: tls certificate reload failed; keeping the previous one err={e:?}",
-                                            slog::WARN
-                                        )),
-                                    }
-                                }
-                            }
-                        }
+                    let _ = ready.send(());
+                    tokio::select! {
+                        _ = term.recv() => {}
+                        _ = int.recv() => {}
                     }
                 }
                 #[cfg(not(unix))]
                 {
-                    let _ = files;
-                    let _ = tokio::signal::ctrl_c().await;
+                    let ctrl_c = tokio::signal::ctrl_c();
+                    let _ = ready.send(());
+                    let _ = ctrl_c.await;
                 }
-                for s in &stops {
-                    s.notify_one();
-                }
+                stops.fire();
             });
         });
+    // An error means the thread could not start or register: go on without
+    // (the signals keep their default action).
+    let _ = installed.recv();
+}
+
+/// With `-tls-cert`, SIGHUP reloads the files, a failed reload keeping the
+/// previous certificate (Go: `setupCerts` in `run.go`). Without it SIGHUP
+/// keeps its default action, as in Go.
+fn watch_hup(files: Option<std::sync::Arc<certs::FileSource>>, log: Log) {
+    #[cfg(unix)]
+    {
+        let Some(f) = files else { return };
+        let _ = std::thread::Builder::new()
+            .name("neo-sighup".into())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                rt.block_on(async move {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    let Ok(mut hup) = signal(SignalKind::hangup()) else {
+                        return;
+                    };
+                    while hup.recv().await.is_some() {
+                        match f.reload() {
+                            Ok(()) => log(&format!(
+                                "SIGHUP: tls certificate reloaded not_after={}",
+                                certs::rfc3339(f.not_after_time())
+                            )),
+                            Err(e) => log(&format!(
+                                "{}SIGHUP: tls certificate reload failed; keeping the previous one err={e:?}",
+                                slog::WARN
+                            )),
+                        }
+                    }
+                });
+            });
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (files, log);
+    }
 }
 
 /// The configuration the session layer reads (`cli::session_config`),
@@ -401,6 +444,10 @@ fn main() -> ExitCode {
             }
         };
     }
+    // Go: signal.NotifyContext before app.Run, so a SIGINT or SIGTERM during
+    // the start ends the server cleanly once it has started.
+    let stops = std::sync::Arc::new(Stops::default());
+    watch_stop_signals(stops.clone());
     // Go's app.Run: the configuration is checked (every problem reported,
     // exit 1), then the log is set up from -log-level and -log-format.
     let cfg = match session_config(&a) {
@@ -490,6 +537,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    watch_hup(tls.files.clone(), log.clone());
     mon.set_certs(cert_info(&tls));
     let listener = match server::bind(&a.listen) {
         Ok(l) => l,
@@ -591,10 +639,10 @@ fn main() -> ExitCode {
         }
     };
     let tcp_stop = std::sync::Arc::new(tokio::sync::Notify::new());
-    let mut stops = vec![tcp_stop.clone()];
+    stops.add(tcp_stop.clone());
     if let Some(l) = plain {
         let stop = std::sync::Arc::new(tokio::sync::Notify::new());
-        stops.push(stop.clone());
+        stops.add(stop.clone());
         if let Ok(addr) = l.local_addr() {
             log(&format!("plain HTTP for a reverse proxy listen={addr}"));
         }
@@ -619,7 +667,7 @@ fn main() -> ExitCode {
                 }
             };
             let stop = std::sync::Arc::new(tokio::sync::Notify::new());
-            stops.push(stop.clone());
+            stops.add(stop.clone());
             let (h, lg) = (std::sync::Arc::new(acme.http01()), log.clone());
             std::thread::spawn(move || {
                 if let Err(e) = server::serve_plain_until(l, h, None, stop) {
@@ -646,7 +694,7 @@ fn main() -> ExitCode {
         };
         let port = cln.local_addr().map(|x| x.port()).unwrap_or(0);
         let stop = std::sync::Arc::new(tokio::sync::Notify::new());
-        stops.push(stop.clone());
+        stops.add(stop.clone());
         let tcp = tcp_stop.clone();
         let s = stop.clone();
         let lg = log.clone();
@@ -669,7 +717,6 @@ fn main() -> ExitCode {
             a.classic_listen
         ));
     }
-    watch_signals(stops, tls.files.clone(), log.clone());
     // Go's logListening.
     log(&format!(
         "mumble-neo listening (HTTPS on tcp, HTTP/3 + WebTransport on udp) listen={:?} port={} tls={} urls={:?}",

@@ -85,7 +85,14 @@ pub struct Options {
     pub connect_burst: u32,
     pub max_unauthenticated: usize,
     pub log: Log,
+    /// A test hook that sees each control message a joined classic client
+    /// sent, before it is translated. `None` (no cost) except in tests,
+    /// which use it to make a connection's own task panic.
+    pub message_hook: Option<MessageHook>,
 }
+
+/// The type of [`Options::message_hook`].
+pub type MessageHook = Arc<dyn Fn(&super::wire::Message) + Send + Sync>;
 
 impl Options {
     pub fn new(manager: Arc<Manager>, certs: Arc<dyn crate::certs::Source>) -> Options {
@@ -107,6 +114,7 @@ impl Options {
             connect_burst: DEFAULT_CONNECT_BURST,
             max_unauthenticated: DEFAULT_MAX_UNAUTHENTICATED,
             log: Arc::new(|_| {}),
+            message_hook: None,
         }
     }
 }
@@ -305,12 +313,15 @@ impl Gateway {
             self.unauth.fetch_sub(1, Ordering::SeqCst);
             return;
         }
+        let _tracked = Tracked {
+            g: &self,
+            c: c.clone(),
+        };
         let acceptor = tokio_rustls::TlsAcceptor::from(self.tls.clone());
         let tls = tokio::select! {
             t = tokio::time::timeout(TLS_TIMEOUT, acceptor.accept(tcp)) => t,
             () = c.wait_closed() => {
                 self.unauth.fetch_sub(1, Ordering::SeqCst);
-                self.untrack(&c);
                 return;
             }
         };
@@ -328,8 +339,6 @@ impl Gateway {
                     crate::slog::DEBUG
                 ));
                 self.unauth.fetch_sub(1, Ordering::SeqCst);
-                c.close("");
-                self.untrack(&c);
                 return;
             }
         };
@@ -340,7 +349,27 @@ impl Gateway {
             .and_then(|certs| certs.first())
             .map(|leaf| leaf.as_ref().to_vec());
         c.serve(&self, tls, cert, out_rx).await;
-        self.untrack(&c);
+    }
+}
+
+/// A tracked connection, closed and untracked however its task ends: at
+/// the end of `serve`, or by a panic in the connection's own code (Go: the
+/// deferred cleanup of `serveConn`). Closing it closes its neo session's
+/// pipe, so the session layer removes its user at once and tells the
+/// others, instead of keeping it listed.
+struct Tracked<'a> {
+    g: &'a Gateway,
+    c: Arc<Conn>,
+}
+
+impl Drop for Tracked<'_> {
+    fn drop(&mut self) {
+        self.c.close(if std::thread::panicking() {
+            "internal error"
+        } else {
+            ""
+        });
+        self.g.untrack(&self.c);
     }
 }
 

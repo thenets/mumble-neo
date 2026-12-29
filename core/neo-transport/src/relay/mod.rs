@@ -34,13 +34,16 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How often the relay pings a quiet peer, and how long it waits for any
-/// frame before it ends the session with a timeout (docs/protocol.md section
-/// 10: 10 s and 30 s). Only tests shorten them.
+/// How often the relay pings a quiet peer, how long it waits for any frame
+/// before it ends the session with a timeout (docs/protocol.md section 10:
+/// 10 s and 30 s), and how long one message write may take before a peer
+/// that does not read is dropped (15 s, Go's `DefaultWriteTimeout`). Only
+/// tests shorten them.
 #[derive(Clone, Copy, Debug)]
 pub struct RelayTiming {
     pub ping_interval: Duration,
     pub idle_timeout: Duration,
+    pub write_timeout: Duration,
 }
 
 impl Default for RelayTiming {
@@ -48,6 +51,7 @@ impl Default for RelayTiming {
         Self {
             ping_interval: PING_INTERVAL,
             idle_timeout: IDLE_TIMEOUT,
+            write_timeout: WRITE_TIMEOUT,
         }
     }
 }
@@ -198,7 +202,7 @@ impl Relay {
         });
         let socket = Arc::new(socket);
         tokio::spawn(read_loop(shared.clone(), socket.clone(), timing));
-        tokio::spawn(write_loop(shared.clone(), socket));
+        tokio::spawn(write_loop(shared.clone(), socket, timing.write_timeout));
         Self(shared)
     }
 
@@ -764,7 +768,7 @@ async fn read_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>, timing: R
     }
 }
 
-async fn write_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>) {
+async fn write_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>, write_timeout: Duration) {
     let mut close_deadline = None;
     loop {
         let notified = shared.writer.notified();
@@ -799,7 +803,7 @@ async fn write_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>) {
             _ => None,
         };
         let ending = matches!(frame, Frame::Close { .. });
-        let timeout = if ended { CLOSE_TIMEOUT } else { WRITE_TIMEOUT };
+        let timeout = if ended { CLOSE_TIMEOUT } else { write_timeout };
         match tokio::time::timeout(timeout, socket.send(frame.encode())).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {

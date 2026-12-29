@@ -49,6 +49,8 @@ pub const RELAY_PATH: &str = "/neo/v1/ws";
 pub const RELAY_SUBPROTOCOL: &str = "neo.v1";
 /// A relay message is at most this many bytes (larger: WebSocket status 1009).
 pub const MAX_MESSAGE: usize = 70_000;
+/// The 1009 close reason, word for word Go's (coder/websocket's read limit).
+pub const TOO_BIG_REASON: &str = "read limited at 70001 bytes";
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const SHUTDOWN_FLUSH: Duration = Duration::from_millis(150);
 const MAX_CLOSE_MESSAGE: usize = 1024;
@@ -554,14 +556,16 @@ impl<IO: AsyncRead + AsyncWrite + Unpin + Send + 'static> RelaySocket for WsSock
                 Ok(Message::Close(_)) => break,
                 Ok(_) => {}
                 Err(tokio_tungstenite::tungstenite::Error::Capacity(_)) => {
-                    // Larger than 70 000 bytes: status 1009.
+                    // Larger than 70 000 bytes: status 1009 with the reason
+                    // Go's WebSocket library gives (`SetReadLimit` reads one
+                    // byte past the limit, hence 70001).
                     let _ = self
                         .writer
                         .lock()
                         .await
                         .send(Message::Close(Some(CloseFrame {
                             code: WsCloseCode::Size,
-                            reason: "message too big".into(),
+                            reason: TOO_BIG_REASON.into(),
                         })))
                         .await;
                     return Err(TransportError::Protocol("relay message too big".into()));
