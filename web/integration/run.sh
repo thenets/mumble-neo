@@ -2,9 +2,9 @@
 # Run one browser suite against a mumble-neo server this script owns.
 #
 # It builds nothing: run `make server` first. It starts the server binary
-# (server/bin/mumble-neo, or NEO_SERVER_BIN=<path> / SERVER_IMPL=rust, see
-# scripts/rust-port/server-bin.sh; a wrong NEO_SERVER_BIN fails, it never falls
-# back to Go) on 0.0.0.0:<free port> (TCP for the page, UDP for HTTP/3 + WebTransport) with a
+# (core/target/release/mumble-neo by default, or NEO_SERVER_BIN=<path> /
+# SERVER_IMPL=go for the comparison; see scripts/rust-port/server-bin.sh)
+# on 0.0.0.0:<free port> (TCP for the page, UDP for HTTP/3 + WebTransport) with a
 # fresh data directory, waits for /healthz, runs the suite, and tears the server
 # down whatever happens.
 #
@@ -124,7 +124,9 @@ cleanup() {
 	"$ctl" kill 2>/dev/null
 	rm -rf "$workdir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # With suites running side by side (make gate), the port picked above can
 # still be taken before the server binds it: pick another and try again.

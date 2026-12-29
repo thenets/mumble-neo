@@ -55,6 +55,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          sparse-checkout: |
+            android
+            core
+            proto
+            licenses
+            scripts
+            design
       - name: Verify the Gradle wrapper
         run: |
           # https://gradle.org/release-checksums/ (Gradle 9.8.2)

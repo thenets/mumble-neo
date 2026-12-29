@@ -2,6 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
+root="$PWD"
+. "$root/scripts/lib/neo-server-bin.sh"
+neo_resolve_server_bin
+neo_announce_server
 run_test() (
     work="$(mktemp -d)"
     pid=""
@@ -16,10 +20,10 @@ run_test() (
     trap cleanup EXIT
     export NEO_TEST_SERVER
     NEO_TEST_SERVER="127.0.0.1:$(scripts/free-port.sh)"
-    server/bin/mumble-neo -listen "$NEO_TEST_SERVER" -data-dir "$work" >"$work/server.log" 2>&1 &
+    "$NEO_SERVER_BIN" -listen "$NEO_TEST_SERVER" -mumble-classic=false -data-dir "$work" >"$work/server.log" 2>&1 &
     pid=$!
     for _ in {1..100}; do
-        kill -0 "$pid" || { echo 'Go server exited during startup' >&2; exit 1; }
+        kill -0 "$pid" || { echo 'server exited during startup' >&2; exit 1; }
         if curl -kfsS "https://$NEO_TEST_SERVER/healthz" >/dev/null 2>&1; then break; fi
         sleep .1
     done

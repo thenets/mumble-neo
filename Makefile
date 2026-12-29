@@ -1,19 +1,21 @@
 # mumble-neo: development tasks. `make help` lists them.
 #
-# One Go binary (server/) serves the web client (web/, embedded at build time)
+# One Rust binary (core/neo-server) serves the embedded web client
 # over HTTPS on TCP and the WebTransport session over HTTP/3 on UDP, both on
 # port 8443.
 
 SHELL  := /usr/bin/env bash
 GO     ?= go
 NPM    ?= npm
+CARGO  ?= cargo
 # protoc 3.21.12 and protoc-gen-go v1.36.11, the versions the committed code
 # was generated with: the ones on PATH when they are those versions (CI),
 # else pinned copies scripts/tools/ fetches into .tools/. Recursive variables:
 # only the targets that use them run the scripts.
 PROTOC        ?= $(shell scripts/tools/protoc.sh)
 PROTOC_GEN_GO ?= $(shell scripts/tools/protoc-gen-go.sh)
-BIN    := server/bin/mumble-neo
+CARGO_TARGET_DIR ?= $(CURDIR)/core/target
+BIN    := $(CARGO_TARGET_DIR)/release/mumble-neo
 
 # Where `make run` / `make dev` listen, and the data directory they use.
 LISTEN   ?= 0.0.0.0:8443
@@ -46,10 +48,9 @@ STATUS_UI_PORT ?= 5337
 # passes, not from this Makefile.
 DOCKER    ?= docker
 IMAGE     ?= dist.thenets.org/mumble-neo
-COMMIT    ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+COMMIT    ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
-# BuildKit skips the `test` stage unless it is the target.
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
 
 # Generated code locations (committed; `make proto-check` fails on drift).
@@ -157,29 +158,36 @@ web-dev: web/node_modules ## Vite with hot reload on 0.0.0.0:WEB_PORT (5174), pr
 web-test: web/node_modules ## Typecheck and unit-test the web client (vitest)
 	cd web && $(NPM) run typecheck && $(NPM) test
 
-server: web ## Build server/bin/mumble-neo (static, CGO_ENABLED=0) with the web client embedded
-	@# go:embed resolves relative to the Go package, so the built assets have to
-	@# live in server/web/dist. Copying keeps web/dist as the web client's own output.
-	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
-	cp -r web/dist/. server/web/dist/
+.PHONY: rust-server go-server
+server: web ## Build the Rust server with the web client embedded
+	$(MAKE) --no-print-directory rust-server
+
+rust-server: ## Build the locked Rust server, embedding web/dist when present
+	MUMBLE_NEO_VERSION="$(VERSION)" MUMBLE_NEO_COMMIT="$(COMMIT)" CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" \
+		$(CARGO) build --locked --release --manifest-path core/Cargo.toml -p neo-server
+	@"$(BIN)" -version
+
+go-server: web ## Build the Go reference with the web client embedded
+	find server/internal/app/webassets/dist -mindepth 1 ! -name .gitkeep -delete
+	cp -r web/dist/. server/internal/app/webassets/dist/
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/mumble-neo ./cmd/mumble-neo
-	@echo "==> $(BIN) $$(./$(BIN) -version)"
+	@server/bin/mumble-neo -version
 
 run: server ## Build, then run the server in the foreground on 0.0.0.0:8443 with server/data
-	./$(BIN) -listen $(LISTEN) -data-dir $(DATA_DIR)
+	"$(BIN)" -listen $(LISTEN) -data-dir $(DATA_DIR)
 
 dev: ## Rebuild + restart the server in the background on 0.0.0.0:8443; prints LAN URL and admin token
 	@LISTEN=$(LISTEN) DATA_DIR=$(DATA_DIR) ./scripts/dev-restart.sh
 
 # --- tests -----------------------------------------------------------------------
 
-test: ## go vet + Go unit tests (without the integration suite) + web-test
-	cd server && $(GO) vet ./... && $(GO) test $$($(GO) list ./... | grep -v /test/integration)
+test: ## Run the Rust server and web client tests
+	$(MAKE) integration
 	$(MAKE) web-test
 
 .PHONY: go-test test-changed
-go-test: ## go vet + Go unit tests (the Go half of `make test`; cached packages are not re-run)
-	cd server && $(GO) vet ./... && $(GO) test $$($(GO) list ./... | grep -v /test/integration)
+go-test: ## Vet and test the permitted Go reference packages
+	cd server && $(GO) vet ./internal/... ./cmd/mumble-neo && $(GO) test ./internal/... ./cmd/mumble-neo
 
 # What test-changed compares with: the merge base of BASE and HEAD, plus the
 # working tree (staged, unstaged, untracked).
@@ -200,26 +208,26 @@ parity: ## One recorded client scenario against two server binaries, transcripts
 	scripts/rust-port/parity-case.sh "$(CASE)" "$(GO_SERVER)" "$(RUST_SERVER)"
 
 .PHONY: notices notices-check
-# docs/licensing.md. Both read the Go module cache (go list may download a
-# module, as a build would) and web/node_modules.
-notices: web/node_modules ## Regenerate the third-party notices in licenses/ (from licenses/THIRD_PARTY.json, the Go modules in the server binary, the web bundle's npm packages)
-	node scripts/notices.mjs
+# docs/licensing.md. The server notices read the Cargo and npm lockfiles.
+notices: web/node_modules ## Regenerate the server and embedded web notices
+	node scripts/notices.mjs write server
+	python3 scripts/rust-notices.py server
 
-notices-check: web/node_modules ## Fail if `make notices` would change the committed notices in licenses/
-	node scripts/notices.mjs --check
+notices-check: web/node_modules ## Check the server and embedded web notices
+	node scripts/notices.mjs --check server
+	python3 scripts/rust-notices.py server --check
 
 hooks: ## Turn on the git hooks in .githooks/ (the public guard on commit and push) for this clone and its worktrees
 	git config core.hooksPath .githooks
 	@echo "hooks: core.hooksPath=.githooks (pre-commit, commit-msg, pre-push)"
 
-test-race: ## Every Go test, integration suite included, under the race detector
-	cd server && CGO_ENABLED=1 $(GO) test -race ./...
+test-race: ## Run the Go reference tests under the race detector
+	cd server && CGO_ENABLED=1 $(GO) test -race ./internal/... ./cmd/mumble-neo
 
-integration: ## Go integration suite: the real server in-process against neoclient peers
-	cd server && $(GO) test -count=1 ./test/integration/...
+integration: ## Build and test the Rust server, including its executable integration tests
+	$(CARGO) test --locked --no-fail-fast --manifest-path core/Cargo.toml -p neo-server
 
-integration-race: ## The integration suite under the race detector
-	cd server && CGO_ENABLED=1 $(GO) test -race -count=1 ./test/integration/...
+integration-race: test-race ## Run the Go reference tests under the race detector
 
 # --- the shared app art (design/icons/) ------------------------------------------------
 #
@@ -300,11 +308,11 @@ LIBNEO_BUILD = macos/scripts/libneo-rs.sh
 rust-core: ## Format, lint, test and verify the Rust ABI and license inventory
 	core/scripts/test.sh
 
-rust-interop: ## Exercise the Rust client against the Go reference library and Go servers (reads the Go reference in server/cmd/libneo)
-	@test -x server/bin/mumble-neo || $(MAKE) server
-	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/run.sh
-	core/interop/live.sh
-	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/web/run.sh
+rust-interop: ## Run admission, post-join and voice with the Rust client against the selected server
+	scripts/rust-port/ensure-server.sh
+	core/interop/web/admission.sh
+	core/interop/web/post-join.sh
+	core/interop/web/run.sh
 
 MACOS_APP := macos/build/Mumble Neo.app
 
@@ -526,7 +534,8 @@ dotnet-test: ## Native clients: the host's libraries, then dotnet test of the po
 	if [ -n "$${NEO_SERVER_BIN:-}$${SERVER_IMPL:-}" ]; then \
 		NEO_SERVER_BIN="$$(scripts/rust-port/server-bin.sh)"; export NEO_SERVER_BIN; \
 	else \
-		(cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../dotnet/native/mumble-neo-server ./cmd/mumble-neo); \
+		$(MAKE) --no-print-directory rust-server; \
+		NEO_SERVER_BIN="$(BIN)"; export NEO_SERVER_BIN; \
 	fi; \
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test dotnet/Neo.sln
 	@# The VM suites' driver, host-side (no VM): its wait windows, the platform flags.
@@ -810,8 +819,8 @@ android-icons: ## Regenerate the Android launcher icon from the app art (design/
 image: ## Build the container image for this machine, tagged IMAGE:dev
 	$(DOCKER_BUILD) -t $(IMAGE):dev .
 
-image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (what CI's go job runs)
-	$(DOCKER_BUILD) --progress=plain --target test .
+image-test: image ## Build and smoke-test the Rust image
+	DOCKER="$(DOCKER)" python3 scripts/rust-port/image-smoke.py "$(IMAGE):dev" "$(VERSION)" "$(COMMIT)"
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop-tauri/out \

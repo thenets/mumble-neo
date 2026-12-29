@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "BSD-3-Clause"
 publish = false
-description = "The Rust port of the mumble-neo server (first step: -version and /healthz, same output as the Go server)"
+description = "The Mumble Neo voice server"
 
 [[bin]]
 name = "mumble-neo"

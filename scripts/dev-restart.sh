@@ -19,11 +19,6 @@ LISTEN="${LISTEN:-0.0.0.0:8443}"
 DATA_DIR="${DATA_DIR:-server/data}"
 root="$ROOT"
 . "$ROOT/scripts/lib/neo-server-bin.sh"
-rc=0; neo_resolve_server_bin || rc=$?
-# 2 only means the default Go binary is not built yet: make server below builds it.
-[ "$rc" != 1 ] || exit 1
-# make server below rebuilds the Go binary; with NEO_SERVER_BIN set, that file is what runs.
-BIN="${NEO_SERVER_BIN:-$ROOT/server/bin/mumble-neo}"
 PORT="${LISTEN##*:}"
 HOST="${LISTEN%:*}"
 
@@ -37,10 +32,14 @@ if [ "$PORT" = 4096 ]; then
 	exit 1
 fi
 
-if [ -z "${SKIP_BUILD:-}" ]; then
-	echo "==> build (make server)"
-	make --no-print-directory server
+if [ -z "${SKIP_BUILD:-}${NEO_SERVER_BIN:-}" ]; then
+	case "${SERVER_IMPL:-rust}" in
+		rust) make --no-print-directory server ;;
+		go) make --no-print-directory go-server ;;
+	esac
 fi
+neo_resolve_server_bin
+BIN="$NEO_SERVER_BIN"
 
 # Stop the previous instance: the one in the pid file, if it is still ours.
 if [ -f "$PIDFILE" ]; then

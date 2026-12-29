@@ -278,7 +278,7 @@ function build(manifest, name, art) {
   let text = lines.join('\n')
   text += section(self, 'this project; the components below are under their own licences')
   for (const g of groups) for (const e of g.entries) text += section(e, e.where ?? g.where)
-  return { text, groups }
+  return { text: name === 'server' ? `${text.trimEnd()}\n` : text, groups }
 }
 
 function wrap(s, width = 78) {
@@ -330,12 +330,19 @@ function checkRustReports() {
 // --- main ---------------------------------------------------------------------------------
 
 const mode = process.argv[2] ?? 'write'
+const selected = process.argv[3]
 if (!['write', '--check', '--list'].includes(mode)) die(`unknown argument ${mode} (--check, --list)`)
 const manifest = JSON.parse(read(path.join(ROOT, MANIFEST)))
-checkClaims(manifest)
-if (mode === '--check') checkRustReports()
+if (selected && !Object.hasOwn(manifest.artefacts, selected)) die(`unknown artefact ${selected}`)
+if (!selected) {
+  checkClaims(manifest)
+  if (mode === '--check') checkRustReports()
+} else if (selected === 'server') {
+  checkClaims({ ...manifest, components: manifest.components.filter((c) => c.ships_in.includes('server')) })
+}
 let stale = 0
 for (const [name, art] of Object.entries(manifest.artefacts).sort(([a], [b]) => byName(a, b))) {
+  if (selected && name !== selected) continue
   const { text, groups } = build(manifest, name, art)
   const out = path.join(ROOT, art.output)
   if (mode === '--list') {

@@ -28,8 +28,8 @@ CRATE = re.compile(r"^([\w-]+) v(\S+)")
 
 
 def workspace_report(project):
-    workspace = ROOT / project
-    cargo = shutil.which("cargo") or str(Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "bin" / "cargo")
+    workspace = ROOT / ("core" if project == "server" else project)
+    cargo = os.environ.get("CARGO") or shutil.which("cargo") or str(Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "bin" / "cargo")
 
     def run(*args):
         return subprocess.check_output([cargo, *args, "--locked"], cwd=workspace, encoding="utf-8")
@@ -43,6 +43,8 @@ def workspace_report(project):
     if project == "core":
         targets.extend((*MOBILE_TARGETS, *WATCH_TARGETS, *ANDROID_TARGETS))
         package = ["-p", "neo-ffi"]
+    elif project == "server":
+        package = ["-p", "neo-server"]
     for target in targets:
         options = ["--no-default-features"] if target in WATCH_TARGETS else []
         target_package = ["-p", "neo-android"] if target in ANDROID_TARGETS else package
@@ -85,6 +87,8 @@ def workspace_report(project):
             continue
         package_dir = Path(crate["manifest_path"]).parent
         files = [file for file in package_dir.iterdir() if file.is_file() and LEGAL.fullmatch(file.name)]
+        if name == "opusic-sys":
+            files.append(package_dir / "opus" / "COPYING")
         if (name, version) == ("cesu8", "1.1.0"):
             files.append(package_dir / "COPYRIGHT-RUST.txt")
         if crate["license_file"]:
@@ -117,7 +121,7 @@ def workspace_report(project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", choices=("core", "desktop-tauri"))
+    parser.add_argument("project", choices=("core", "desktop-tauri", "server"))
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
     path = ROOT / "licenses" / options.project / "RUST_NOTICES.txt"

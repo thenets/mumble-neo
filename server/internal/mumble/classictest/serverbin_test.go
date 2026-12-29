@@ -82,6 +82,8 @@ func freeBothPort(t *testing.T) int {
 type binServer struct {
 	https, classic string
 	log            *lockedBuffer
+	stop           func() error
+	wait           func() error
 }
 
 // startBinary runs the server binary, with extra flags after the usual ones,
@@ -109,7 +111,17 @@ func startBinary(t *testing.T, bin string, extra ...string) *binServer {
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
+	var waitErr error
+	go func() { waitErr = cmd.Wait(); close(exited) }()
+	s.stop = func() error { return cmd.Process.Signal(os.Interrupt) }
+	s.wait = func() error {
+		select {
+		case <-exited:
+			return waitErr
+		case <-time.After(crossWait):
+			return fmt.Errorf("server did not exit after the shutdown signal")
+		}
+	}
 	t.Cleanup(func() {
 		cancel() // kills the process
 		<-exited

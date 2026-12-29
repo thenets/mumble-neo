@@ -9,7 +9,7 @@ on:
       - "proto/**"
       - "server/go.mod"
       - "server/go.sum"
-      - "server/cmd/libneo/**"
+      - "server/cmd/mumble-neo/**"
       - "server/internal/wire/**"
       - "server/internal/e2ee/**"
       - "server/internal/transport/**"
@@ -19,6 +19,8 @@ on:
       - "server/internal/netimpair/**"
       - "web/package-lock.json"
       - "web/integration/run.sh"
+      - "Dockerfile"
+      - "scripts/rust-port/**"
       - "docs/protocol.md"
       - "scripts/gate.sh"
       - "scripts/affected.mjs"
@@ -43,6 +45,7 @@ concurrency:
 
 env:
   CARGO_BUILD_JOBS: "2"
+  RUST_TEST_THREADS: "2"
   GOFLAGS: "-p=2"
   GOTOOLCHAIN: local
 
@@ -55,6 +58,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            scripts
+            web
+            licenses
+            dotnet/scripts
+            server/internal
+            server/cmd/mumble-neo
       - name: Install Rust and Android targets
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -71,11 +83,27 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
-      - name: Test against the Go server and Chromium
+      - name: Build both server binaries and install Chromium
         run: |
-          make server
+          make server VERSION="ci-$GITHUB_RUN_NUMBER" COMMIT="$GITHUB_SHA"
+          make go-server VERSION="ci-$GITHUB_RUN_NUMBER" COMMIT="$GITHUB_SHA"
           (cd web && npx playwright install --with-deps chromium)
+      - name: Rust client against the production Rust server
+        env:
+          NEO_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        run: |
+          sha256sum "$NEO_SERVER_BIN"
           make rust-interop
+          core/interop/live.sh
+      - name: Rust client against the Go reference
+        env:
+          NEO_SERVER_BIN: ${{ github.workspace }}/server/bin/mumble-neo
+        run: |
+          sha256sum "$NEO_SERVER_BIN"
+          make rust-interop
+          core/interop/live.sh
+      - name: Compare the selected servers with the same protocol clients
+        run: bash scripts/rust-port/server-parity-gate.sh server/bin/mumble-neo core/target/release/mumble-neo
       - name: Stage the Linux x64 .NET library
         run: dotnet/scripts/libneo-rs.sh linux-x64
       - name: Install the Android NDK
@@ -110,6 +138,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            dotnet/scripts
       - name: Build the Rust shared library
         shell: bash
         run: |
@@ -143,6 +175,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            macos
+            ios
+            scripts
+            licenses
+            design
       - name: Install Rust targets and the pinned watchOS toolchain
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -152,6 +192,10 @@ jobs:
           rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src --no-self-update
       - name: Build the XCFramework (macOS universal, iOS and watchOS)
         run: UNIVERSAL=1 IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
+      - name: Build and test the iOS and watchOS simulator apps
+        run: |
+          xcodegen --version
+          make ios-test watch-test watch-companion
       # Reuse the Apple archives in this job. Keep this development image
       # outside native-release, with no signing secrets or release permissions.
       - name: Package and verify the Rust macOS trial

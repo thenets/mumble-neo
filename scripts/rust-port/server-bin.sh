@@ -10,9 +10,10 @@
 #   NEO_SERVER_BIN=<path>   exactly that file. It must exist and be
 #                           executable, else this fails (exit 1), never falls
 #                           back to another binary.
-#   SERVER_IMPL=rust        core/target/release/mumble-neo (the neo-server crate),
+#   SERVER_IMPL=rust, or nothing set (the default)
+#                           core/target/release/mumble-neo (the neo-server crate),
 #                           or $CARGO_TARGET_DIR/release/mumble-neo when that is set
-#   SERVER_IMPL=go, or nothing set (the default)   server/bin/mumble-neo
+#   SERVER_IMPL=go          server/bin/mumble-neo (Go reference)
 #
 # NEO_SERVER_BIN together with SERVER_IMPL is allowed only when they name the
 # same file. The old names SERVER_BIN and MUMBLE_NEO_BIN are an error (exit 1)
@@ -24,11 +25,11 @@
 #
 # `--build` for rust stamps the version and commit the way the Makefile stamps
 # the Go binary: `git describe --tags --always --dirty` and `git rev-parse
-# --short=7 HEAD` of this tree (VERSION / COMMIT, or MUMBLE_NEO_VERSION /
+# HEAD` of this tree (VERSION / COMMIT, or MUMBLE_NEO_VERSION /
 # MUMBLE_NEO_COMMIT, override them; `dev` / `unknown` without git). So a Go
 # and a Rust binary built from one tree print the same, and a stale Go
 # binary can no longer lend the Rust one a wrong version.
-# `--build` for go is `make server`.
+# `--build` for go is `make go-server`.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PATH="$HOME/.cargo/bin:$PATH"
@@ -43,7 +44,7 @@ for old in SERVER_BIN MUMBLE_NEO_BIN; do
 	[ -z "${!old:-}" ] || die "$old is retired: use NEO_SERVER_BIN=<path to the server binary>"
 done
 
-impl="${SERVER_IMPL:-go}"
+impl="${SERVER_IMPL:-rust}"
 case "$impl" in go) impl_bin="$go_bin" ;; rust) impl_bin="$rust_bin" ;; *) die "SERVER_IMPL must be go or rust, not '$impl'" ;; esac
 
 abs() { printf '%s/%s\n' "$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" "$(basename "$1")"; }
@@ -61,13 +62,13 @@ fi
 bin="$impl_bin"
 if [ "${1:-}" = "--build" ]; then
 	if [ "$impl" = go ]; then
-		make -C "$root" server >&2
+		make -C "$root" go-server >&2
 	else
 		version="${MUMBLE_NEO_VERSION:-${VERSION:-$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)}}"
-		commit="${MUMBLE_NEO_COMMIT:-${COMMIT:-$(git -C "$root" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)}}"
+		commit="${MUMBLE_NEO_COMMIT:-${COMMIT:-$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)}}"
 		echo "server-bin: building the Rust server as mumble-neo $version ($commit)" >&2
 		MUMBLE_NEO_VERSION="$version" MUMBLE_NEO_COMMIT="$commit" \
-			cargo build --release --manifest-path "$root/core/Cargo.toml" -p neo-server >&2
+			"${CARGO:-cargo}" build --locked --release --manifest-path "$root/core/Cargo.toml" -p neo-server >&2
 	fi
 fi
 if ! { [ -f "$bin" ] && [ -x "$bin" ]; }; then

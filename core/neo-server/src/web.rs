@@ -1280,9 +1280,8 @@ const NOT_BUILT_PAGE: &str = "<!doctype html>
 <body>
 <h1>mumble-neo</h1>
 <p>The server is running, but this binary was built without the web client.
-Build it with <code>make web</code> (or <code>npm run build</code> in <code>web/</code>),
-copy <code>web/dist</code> to <code>server/web/dist</code> and rebuild, or start
-the server with <code>-web-dir web/dist</code>.</p>
+Rebuild with <code>make server</code>, or build the web client with <code>make web</code>
+and start the server with <code>-web-dir web/dist</code>.</p>
 </body>
 </html>
 ";

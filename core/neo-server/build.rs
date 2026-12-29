@@ -1,9 +1,6 @@
-//! Embeds the built web client, as `//go:embed all:dist` does for the Go
-//! server (server/web/embed.go): every file under `server/web/dist` (what
-//! `make server` copies there from `web/dist`), or under the directory
-//! `NEO_WEB_DIST` names. A checkout that has not built the frontend has only
-//! `.gitkeep` there, nothing is embedded, and the server serves its "not
-//! built" page, as Go does.
+//! Embeds the built web client from `web/dist` or the directory named by
+//! `NEO_WEB_DIST`. Without an index.html the server serves its "not built"
+//! page. The production build requires the frontend before running Cargo.
 //!
 //! Writes `$OUT_DIR/embedded_dist.rs`: `pub static FILES: &[(&str, &[u8])]`,
 //! names relative to the directory with `/` separators, sorted.
@@ -41,7 +38,7 @@ fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let dir = match std::env::var_os("NEO_WEB_DIST") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => manifest.join("../../server/web/dist"),
+        _ => manifest.join("../../web/dist"),
     };
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files = Vec::new();

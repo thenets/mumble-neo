@@ -1,19 +1,20 @@
-# The image only needs the server module, the web client sources and the
-# licence files.
+# Allowlist the Rust workspace, protocols, web client and shipped notices.
 *
-!server/
+!core/
+!proto/
 !web/
-# The licence and the third-party notices, shipped in the image.
 !LICENSE
-!licenses/
+!licenses/server/THIRD_PARTY_NOTICES.txt
+!licenses/server/RUST_NOTICES.txt
 
 # Build output, state and dependencies are rebuilt inside the image.
 **/node_modules
-server/bin
-server/data
-server/web/dist/*
-!server/web/dist/.gitkeep
+**/target
+core/interop
+core/scripts
+core/watch
 web/dist
+web/integration
 web/test-results
 web/playwright-report
 

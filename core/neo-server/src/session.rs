@@ -1116,10 +1116,9 @@ impl Manager {
     /// The first step of the binary's shutdown, at the stop signal: every
     /// session's connection is closed with `Shutdown` at once and later
     /// sessions are refused, but nobody is removed yet (that is
-    /// [`Manager::shutdown`]). Go's `app.run` closes its transports (every
-    /// QUIC and relay session with 205, together) before the actor removes
-    /// anyone, so no client hears the others leave before its own session
-    /// ends; a web viewer would take that for the sharer leaving.
+    /// [`Manager::shutdown`]). A client sees shutdown before any other
+    /// departures, so a viewer does not mistake shutdown for the sharer
+    /// leaving. See the classic shutdown comparison in the release gate.
     pub fn close_connections(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.lock().close_connections();

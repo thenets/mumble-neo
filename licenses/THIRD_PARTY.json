@@ -30,25 +30,9 @@
       "output": "licenses/server/THIRD_PARTY_NOTICES.txt",
       "title": "Mumble Neo server, web client and container image",
       "intro": [
-        "This file lists the third-party software in the mumble-neo server binary, in the web client it embeds and serves to every browser (also at /THIRD_PARTY_NOTICES.txt on any mumble-neo server), and in the mumble-neo container image (as /usr/share/doc/mumble-neo/THIRD_PARTY_NOTICES.txt), with each component's licence and notices reproduced in full.",
+        "This file lists the third-party software in the embedded web client and vendored server assets. The server's locked Rust dependencies are listed in RUST_NOTICES.txt. The embedded client serves both at /THIRD_PARTY_NOTICES.txt, and both files are installed in /usr/share/doc/mumble-neo/ in the container image.",
         "The container image also carries a statically linked ffmpeg (LGPL-2.1-or-later, with libvpx and the GNU C Library linked in) as a separate program, /usr/local/bin/ffmpeg. Its licence texts, the matching source archive and build configuration are in /usr/share/doc/ffmpeg/ in the image. The packages of the distroless base image carry their own copyright files in /usr/share/doc/<package>/."
       ],
-      "go": {
-        "module": "server",
-        "packages": [
-          "./cmd/mumble-neo"
-        ],
-        "cgo": false,
-        "platforms": [
-          "linux/amd64",
-          "linux/arm64",
-          "darwin/amd64",
-          "darwin/arm64",
-          "windows/amd64",
-          "windows/arm64"
-        ],
-        "where": "compiled into the server binary"
-      },
       "npm": {
         "dir": "web",
         "where": "bundled into the web client"
@@ -106,22 +90,6 @@
   },
   "components": [
     {
-      "name": "libopus (in opus.wasm)",
-      "version": "1.5.2",
-      "url": "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz",
-      "licence": "BSD-3-Clause",
-      "files": [
-        "server/internal/opusnorm/libopus/COPYING"
-      ],
-      "paths": [
-        "server/internal/opusnorm/libopus/"
-      ],
-      "ships_in": [
-        "server"
-      ],
-      "where": "compiled to WebAssembly by scripts/build-opus-wasm.sh and embedded in the server binary (Opus normalisation for classic Mumble clients)"
-    },
-    {
       "name": "libopus (native copy)",
       "version": "1.5.2",
       "url": "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz",
@@ -154,7 +122,7 @@
       "ships_in": [
         "server"
       ],
-      "where": "the emsdk 4.0.8 toolchain that builds opus.wasm and rnnoise.wasm links parts of its C library (musl, MIT) into them, and rnnoise.js is its JavaScript runtime. The second text is musl's COPYRIGHT as Emscripten 4.0.8 ships it (system/lib/libc/musl/COPYRIGHT)"
+      "where": "the emsdk 4.0.8 toolchain that builds rnnoise.wasm links parts of its C library (musl, MIT) into it, and rnnoise.js is its JavaScript runtime. The second text is musl's COPYRIGHT as Emscripten 4.0.8 ships it (system/lib/libc/musl/COPYRIGHT)"
     },
     {
       "name": "RNNoise",
@@ -229,13 +197,13 @@
       ],
       "paths": [
         "proto/mumble/",
-        "server/internal/acl/acl.go",
-        "server/internal/mumble/cryptstate/"
+        "core/neo-server/src/acl.rs",
+        "core/neo-server/src/classic/crypt.rs"
       ],
       "ships_in": [
         "server"
       ],
-      "where": "Mumble.proto and MumbleUDP.proto (code generated from them is compiled into the server binary for classic Mumble clients); the permission engine (server/internal/acl, ported from src/ACL.cpp and src/Group.cpp) and the classic clients' OCB2 encryption (server/internal/mumble/cryptstate, ported from src/crypto/CryptStateOCB2.cpp)"
+      "where": "Mumble.proto and MumbleUDP.proto (code generated from them is compiled into the Rust server); the permission engine and the classic gateway's encryption are ports of Mumble's upstream code"
     },
     {
       "name": "libvpx (native copy)",

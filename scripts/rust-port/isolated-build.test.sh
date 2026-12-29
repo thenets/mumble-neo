@@ -4,7 +4,7 @@
 # target directory (CARGO_TARGET_DIR) must leave the usual outputs alone:
 #
 #   core/target/release/mumble-neo   (mtime, size and checksum unchanged)
-#   server/web/dist                  (every file's size and mtime unchanged)
+#   web/dist                         (every file's size and mtime unchanged)
 #
 # It also checks that the scratch binary was built, where server-bin.sh says,
 # and that nothing of the real web build was embedded in it. Needs cargo; the
@@ -22,7 +22,7 @@ target="$tmp/target"
 emptydist="$tmp/empty-dist"
 mkdir -p "$emptydist"
 real_bin="$root/core/target/release/mumble-neo"
-real_dist="$root/server/web/dist"
+real_dist="$root/web/dist"
 
 fingerprint() { # a stable description of the production outputs
 	if [ -e "$real_bin" ]; then
@@ -74,8 +74,8 @@ else
 	check "control build with a fixture dist embeds it" "marker not embedded or build failed"
 fi
 
-[ "$(fingerprint)" = "$before" ] && check "core/target/release/mumble-neo and server/web/dist unchanged" ok ||
-	check "core/target/release/mumble-neo and server/web/dist unchanged" "changed"
+[ "$(fingerprint)" = "$before" ] && check "core/target/release/mumble-neo and web/dist unchanged" ok ||
+	check "core/target/release/mumble-neo and web/dist unchanged" "changed"
 
 [ "$fails" -eq 0 ] || { echo "isolated-build.test: $fails failed"; exit 1; }
 echo "isolated-build.test: all passed"

@@ -62,6 +62,10 @@ on:
         default: false
   pull_request:
     paths:
+      - Dockerfile
+      - Makefile
+      - core/**
+      - proto/**
       - .github/workflows/native-release.yml
       - .github/scripts/release-upload.sh
       - macos/scripts/**
@@ -123,6 +127,7 @@ jobs:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+          sparse-checkout: .github
       - name: Version, build number, commit
         id: v
         env:
@@ -168,6 +173,13 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            macos
+            design
+            scripts
+            licenses
       - name: Rust (libneo, the client core) for both macOS architectures
         run: |
           set -euo pipefail
@@ -314,6 +326,11 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            dotnet/scripts
+            macos/Sources/COpus
       - name: Rust (libneo, the client core) for the Windows targets
         run: |
           set -euo pipefail
@@ -373,6 +390,11 @@ jobs:
         with:
           ref: ${{ needs.meta.outputs.commit }}
           persist-credentials: false
+          sparse-checkout: |
+            dotnet
+            windows
+            licenses
+            design
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
@@ -431,6 +453,15 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            dotnet
+            linux
+            macos/Sources/COpus
+            licenses
+            design
+            scripts
       - name: Rust (libneo, the client core) for this runner's architecture
         run: |
           set -euo pipefail

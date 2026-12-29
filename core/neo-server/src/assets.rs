@@ -1,5 +1,5 @@
 //! The web client's files: embedded in the binary (what `build.rs` found in
-//! `server/web/dist`; Go: `server/web/embed.go`) or read from a directory
+//! `web/dist` by default) or read from a directory
 //! (`-web-dir`; Go: `os.DirFS`).
 
 use std::borrow::Cow;

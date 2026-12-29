@@ -24,13 +24,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thenets/mumble-neo/server/internal/app/webassets"
 	"github.com/thenets/mumble-neo/server/internal/certs"
 	"github.com/thenets/mumble-neo/server/internal/config"
 	"github.com/thenets/mumble-neo/server/internal/monitor"
 	"github.com/thenets/mumble-neo/server/internal/mumble/bridge"
 	"github.com/thenets/mumble-neo/server/internal/transport"
 	"github.com/thenets/mumble-neo/server/internal/web"
-	webdist "github.com/thenets/mumble-neo/server/web"
 )
 
 // RunOptions are the inputs to Run that are not server configuration.
@@ -389,7 +389,7 @@ func listenBoth(flag, addr string) (net.Listener, *net.UDPConn, error) {
 
 func staticFS(dir string) (fs.FS, error) {
 	if dir == "" {
-		return webdist.Dist(), nil
+		return webassets.Dist(), nil
 	}
 	if _, err := os.Stat(filepath.Join(dir, "index.html")); err != nil {
 		return nil, fmt.Errorf("-web-dir: %w", err)

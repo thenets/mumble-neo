@@ -705,10 +705,10 @@ fn stored_settings_win_when_they_fit() {
 
 #[test]
 fn the_embedded_build_is_served_as_it_is_on_disk() {
-    // Whatever the build embedded: the files of server/web/dist when it is
+    // Whatever the build embedded: the files of web/dist when it is
     // built, nothing (the "not built" page) when it is not.
     let h = Handler::new(Options::new("v", "c", Assets::Embedded));
-    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/web/dist");
+    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist");
     let r = get(&h, "/");
     match std::fs::read(dist.join("index.html")) {
         Ok(index) if std::env::var_os("NEO_WEB_DIST").is_none() => {

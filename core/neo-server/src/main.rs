@@ -584,10 +584,10 @@ fn main() -> ExitCode {
         }
     };
     // At the stop signal, before any listener stops: every QUIC and relay
-    // session is closed with 205 at once, nobody removed yet, as Go's
-    // tsrv.Shutdown runs before the actor removes anyone. No client then
-    // hears the others leave (a web viewer would close on the sharer's
-    // UserRemoved instead of following the share after a restart).
+    // session is closed with 205 at once, before any roster removals. Go
+    // closes the classic gateway first, so a classic departure may race
+    // ahead of transport closure. Keep full shutdown distinct from a
+    // member leaving: a web viewer can then follow a share after restart.
     {
         let s = sessions.clone();
         stops.on_fire(Box::new(move || s.close_connections()));
