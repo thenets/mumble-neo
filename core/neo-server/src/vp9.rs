@@ -292,7 +292,10 @@ mod tests {
         assert_eq!(gop.check(KEY, true, 0), Err(GopError::UnexpectedKeyframe));
 
         let mut first_delta = Gop::new(320, 180, 1);
-        assert_eq!(first_delta.check(DELTA, true, 0), Err(GopError::MissingKeyframe));
+        assert_eq!(
+            first_delta.check(DELTA, true, 0),
+            Err(GopError::MissingKeyframe)
+        );
 
         let mut wrong_size = Gop::new(640, 360, 1);
         assert_eq!(wrong_size.check(KEY, true, 0), Err(GopError::InvalidFrame));

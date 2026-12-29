@@ -336,19 +336,22 @@ fn a_connect_is_refused_like_go_403_429_and_503_at_the_cap() {
         let mut b = Vec::new();
         h.generate_frame().write(&mut b).unwrap();
         send.write_all(&b).await.unwrap();
-        // Its 200 arrives and the stream stays open: a live session.
-        let mut buf = [0u8; 256];
-        let n = tokio::time::timeout(Duration::from_secs(5), recv.read(&mut buf))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let mut rest = &buf[..n];
-        let frame = Frame::read(&mut rest).unwrap().unwrap();
-        assert_eq!(
-            Headers::with_frame(&frame).unwrap().get(":status"),
-            Some("200")
-        );
+        // Read one complete HEADERS frame. QUIC may deliver the frame in
+        // pieces, and the session stream stays open after this response.
+        let headers = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut bytes = Vec::new();
+            loop {
+                let chunk = recv.read_chunk(256, true).await.unwrap().unwrap();
+                bytes.extend_from_slice(&chunk.bytes);
+                if let Some(frame) = Frame::read(&mut bytes.as_slice()).unwrap() {
+                    break Headers::with_frame(&frame).unwrap();
+                }
+                assert!(bytes.len() < 1024, "oversized CONNECT response");
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(headers.get(":status"), Some("200"));
 
         let second = h3(f.addr).await;
         let a = second.connect(&authority, &origin).await;

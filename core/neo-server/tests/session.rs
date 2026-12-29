@@ -52,13 +52,16 @@ struct Fixture {
     dir: Option<tempfile::TempDir>,
 }
 
+type Configure<T> = Box<dyn FnOnce(&mut T)>;
+type SeedStore = Box<dyn FnOnce(&Store)>;
+
 #[derive(Default)]
 struct Setup {
     /// Start on this data directory (a restart) instead of a fresh one.
     dir: Option<tempfile::TempDir>,
-    config: Option<Box<dyn FnOnce(&mut Config)>>,
-    store: Option<Box<dyn FnOnce(&Store)>>,
-    options: Option<Box<dyn FnOnce(&mut session::Options)>>,
+    config: Option<Configure<Config>>,
+    store: Option<SeedStore>,
+    options: Option<Configure<session::Options>>,
     /// Serve WebTransport too, and have clients use it (default: the relay).
     quic: bool,
     /// The transports' own idle timeouts (QUIC, and the relay's no-frame one).
@@ -589,7 +592,10 @@ fn the_snapshot_is_ordered_full_and_versioned_like_go() {
                 d.max_comment_length
             )
         );
-        assert!(cfg.screen_share.is_some() && cfg.camera.is_some(), "{cfg:?}");
+        assert!(
+            cfg.screen_share.is_some() && cfg.camera.is_some(),
+            "{cfg:?}"
+        );
 
         // The channels, parents first, each one full.
         let mut i = 1;
@@ -629,8 +635,14 @@ fn the_snapshot_is_ordered_full_and_versioned_like_go() {
         assert_eq!(u.channel_id, Some(0));
         // Self-deafen is independent of self-mute, as in Go.
         assert_eq!((u.self_deaf, u.self_mute), (Some(true), Some(false)));
-        assert_eq!((u.mute, u.deaf, u.suppress), (Some(false), Some(false), Some(false)));
-        assert_eq!((u.recording, u.priority_speaker), (Some(false), Some(false)));
+        assert_eq!(
+            (u.mute, u.deaf, u.suppress),
+            (Some(false), Some(false), Some(false))
+        );
+        assert_eq!(
+            (u.recording, u.priority_speaker),
+            (Some(false), Some(false))
+        );
         assert_eq!(u.plugin_identity.as_deref(), Some(""));
         assert_eq!(u.comment.as_deref(), Some(""));
         assert_eq!(u.avatar_hash.as_deref(), Some(&[][..]));
@@ -2632,8 +2644,14 @@ fn plugin_data_goes_to_listed_sessions_within_murmurs_limits_like_go() {
                 other => panic!("{other:?}"),
             }
         }
-        assert!(plugin_msgs(&alice.quiet().await).is_empty(), "echoed to the sender");
-        assert!(plugin_msgs(&dave.quiet().await).is_empty(), "a non-receiver got it");
+        assert!(
+            plugin_msgs(&alice.quiet().await).is_empty(),
+            "echoed to the sender"
+        );
+        assert!(
+            plugin_msgs(&dave.quiet().await).is_empty(),
+            "a non-receiver got it"
+        );
 
         // Limits.
         let cases = [
@@ -3334,27 +3352,30 @@ fn at_sigterm_no_client_hears_the_others_removed_before_its_own_close_like_go() 
         .find_map(|_| {
             let t = TcpListener::bind("127.0.0.1:0").unwrap();
             let p = t.local_addr().unwrap().port();
-            std::net::UdpSocket::bind(("127.0.0.1", p)).is_ok().then_some(p)
+            std::net::UdpSocket::bind(("127.0.0.1", p))
+                .is_ok()
+                .then_some(p)
         })
         .expect("no port free for TCP and UDP");
-    let mut bin = Bin(
-        std::process::Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
-            .args(["-listen", &format!("127.0.0.1:{port}"), "-data-dir"])
-            .arg(dir.path())
-            .arg("-mumble-classic=false")
-            .env_remove("NEO_TEST_KNOBS")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+    let mut bin = Bin(std::process::Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+        .args(["-listen", &format!("127.0.0.1:{port}"), "-data-dir"])
+        .arg(dir.path())
+        .arg("-mumble-classic=false")
+        .env_remove("NEO_TEST_KNOBS")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap());
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !matches!(
         server::get_healthz("127.0.0.1", &port.to_string()),
         Ok((200, _))
     ) {
         assert!(bin.0.try_wait().unwrap().is_none(), "server exited early");
-        assert!(std::time::Instant::now() < deadline, "server did not come up");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "server did not come up"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     rt().block_on(async {
@@ -3404,7 +3425,10 @@ fn at_sigterm_no_client_hears_the_others_removed_before_its_own_close_like_go() 
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while bin.0.try_wait().unwrap().is_none() {
-        assert!(std::time::Instant::now() < deadline, "no exit after SIGTERM");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no exit after SIGTERM"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -3484,29 +3508,43 @@ async fn voice_between_users(f: &Fixture) {
     let body: Vec<u8> = (0..60u8).collect();
 
     // A frame reaches the other user, tagged with the sender, and not the sender.
-    a.session.send_datagram(voice_datagram(0, 1, &body)).unwrap();
+    a.session
+        .send_datagram(voice_datagram(0, 1, &body))
+        .unwrap();
     assert_eq!(voice_in(&b, 3000).await, Some((sa, 1, body.clone())));
     assert_eq!(voice_in(&a, 300).await, None);
 
     // A body below the minimum is not an encrypted frame: dropped.
-    a.session.send_datagram(voice_datagram(0, 2, &[7; 10])).unwrap();
+    a.session
+        .send_datagram(voice_datagram(0, 2, &[7; 10]))
+        .unwrap();
     assert_eq!(voice_in(&b, 300).await, None);
 
     // A target nobody defined is dropped.
-    a.session.send_datagram(voice_datagram(5, 3, &body)).unwrap();
+    a.session
+        .send_datagram(voice_datagram(5, 3, &body))
+        .unwrap();
     assert_eq!(voice_in(&b, 300).await, None);
 
     // A muted user is not relayed, an unmuted one is again.
     admin.ok(mute_req(sa, true)).await;
-    a.session.send_datagram(voice_datagram(0, 4, &body)).unwrap();
+    a.session
+        .send_datagram(voice_datagram(0, 4, &body))
+        .unwrap();
     assert_eq!(voice_in(&b, 400).await, None);
     admin.ok(mute_req(sa, false)).await;
-    a.session.send_datagram(voice_datagram(0, 5, &body)).unwrap();
+    a.session
+        .send_datagram(voice_datagram(0, 5, &body))
+        .unwrap();
     assert_eq!(voice_in(&b, 3000).await.map(|v| v.1), Some(5));
 
     // A body too big for a datagram goes up and down by the fallback streams.
     let big: Vec<u8> = (0..1200u32).map(|i| i as u8).collect();
-    let mut up = a.session.open_uni(neo_wire::StreamKind::VoiceUp as u8).await.unwrap();
+    let mut up = a
+        .session
+        .open_uni(neo_wire::StreamKind::VoiceUp as u8)
+        .await
+        .unwrap();
     let mut framed = Vec::new();
     neo_wire::append_voice_stream_body(
         &mut framed,
@@ -3518,14 +3556,18 @@ async fn voice_between_users(f: &Fixture) {
             body: &big,
         }),
     );
-    tokio::io::AsyncWriteExt::write_all(&mut up, &framed).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut up, &framed)
+        .await
+        .unwrap();
     tokio::io::AsyncWriteExt::flush(&mut up).await.unwrap();
     let (kind, mut down) = within(b.session.accept_uni()).await.unwrap();
     assert_eq!(kind, neo_wire::StreamKind::VoiceDown as u8);
     let mut got = Vec::new();
     let mut buf = [0u8; 2048];
     let v = loop {
-        let n = within(tokio::io::AsyncReadExt::read(&mut down, &mut buf)).await.unwrap();
+        let n = within(tokio::io::AsyncReadExt::read(&mut down, &mut buf))
+            .await
+            .unwrap();
         assert!(n > 0, "the fallback stream ended before a frame");
         got.extend_from_slice(&buf[..n]);
         if let Ok((one, _)) = neo_wire::read_voice_stream_body(&got) {
@@ -3559,7 +3601,9 @@ fn a_user_denied_speak_is_not_relayed() {
         let (a, _) = join_as(&f, "a").await;
         let (b, _) = join_as(&f, "b").await;
         let body = vec![1u8; 40];
-        a.session.send_datagram(voice_datagram(0, 1, &body)).unwrap();
+        a.session
+            .send_datagram(voice_datagram(0, 1, &body))
+            .unwrap();
         assert_eq!(voice_in(&b, 500).await, None);
     });
 }
@@ -3578,12 +3622,13 @@ fn voice_targets_are_checked_and_whispers_need_the_permission() {
                     sessions,
                     ..Default::default()
                 }],
-                ..Default::default()
             })
         };
         a.ok(set(vec![sb])).await;
         // Whisper is denied: nothing arrives.
-        a.session.send_datagram(voice_datagram(1, 1, &body)).unwrap();
+        a.session
+            .send_datagram(voice_datagram(1, 1, &body))
+            .unwrap();
         assert_eq!(voice_in(&b, 500).await, None);
         // An id outside 1..=30 is refused.
         let bad = Req::VoiceTarget(pb::VoiceTargetSet {
@@ -3637,10 +3682,11 @@ fn a_token_change_reroutes_voice_at_once() {
                 sessions: vec![sb],
                 ..Default::default()
             }],
-            ..Default::default()
         }))
         .await;
-        a.session.send_datagram(voice_datagram(1, 1, &body)).unwrap();
+        a.session
+            .send_datagram(voice_datagram(1, 1, &body))
+            .unwrap();
         assert_eq!(voice_in(&b, 500).await, None, "no token, no whisper");
 
         let toks = |t: &[&str]| {
@@ -3649,7 +3695,9 @@ fn a_token_change_reroutes_voice_at_once() {
             })
         };
         a.ok(toks(&["Secret"])).await;
-        a.session.send_datagram(voice_datagram(1, 2, &body)).unwrap();
+        a.session
+            .send_datagram(voice_datagram(1, 2, &body))
+            .unwrap();
         assert_eq!(
             voice_in(&b, 3000).await.map(|v| v.1),
             Some(2),
@@ -3657,7 +3705,9 @@ fn a_token_change_reroutes_voice_at_once() {
         );
 
         a.ok(toks(&[])).await;
-        a.session.send_datagram(voice_datagram(1, 3, &body)).unwrap();
+        a.session
+            .send_datagram(voice_datagram(1, 3, &body))
+            .unwrap();
         assert_eq!(voice_in(&b, 500).await, None, "the token is gone again");
     });
 }
@@ -4106,7 +4156,11 @@ async fn camera_caps_and_unwatch(f: &Fixture) {
     assert_eq!(d.next().await, Some((0, 3)));
     assert_eq!(d.next().await, Some((0, 6)));
     fin(up).await;
-    assert_eq!(d.next().await, None, "the GOP's end ends the viewer's stream");
+    assert_eq!(
+        d.next().await,
+        None,
+        "the GOP's end ends the viewer's stream"
+    );
 
     // A frame rate cap of 15 fps instead: temporal layers 0 and 1, from the
     // next keyframe.
@@ -4659,7 +4713,12 @@ async fn custom_media_limits(f: &Fixture) {
     );
     let cc = cfg.camera.as_ref().unwrap();
     assert_eq!(
-        (cc.max_bitrate, cc.max_frame_bytes, cc.max_width, cc.max_height),
+        (
+            cc.max_bitrate,
+            cc.max_frame_bytes,
+            cc.max_width,
+            cc.max_height
+        ),
         (100_000, 16384, 1920, 1080)
     );
 
@@ -4737,7 +4796,10 @@ async fn custom_media_limits(f: &Fixture) {
             got += 1;
         }
     }
-    assert!((5..=12).contains(&got), "{got} of 30 share audio packets relayed");
+    assert!(
+        (5..=12).contains(&got),
+        "{got} of 30 share audio packets relayed"
+    );
 }
 
 #[test]
@@ -4795,16 +4857,20 @@ fn share_audio_switched_off_is_dropped_by_the_server_even_if_sent() {
         };
         send(1);
         assert_eq!(share_audio_in(&b, 3000).await, Some(1));
-        a.ok(Req::ScreenShareUpdate(pb::ScreenShareUpdate { has_audio: false }))
-            .await;
+        a.ok(Req::ScreenShareUpdate(pb::ScreenShareUpdate {
+            has_audio: false,
+        }))
+        .await;
         // Sent after the server applied it (its Result came back): none may
         // be relayed.
         for seq in 2..=11 {
             send(seq);
         }
         assert_eq!(share_audio_in(&b, 700).await, None);
-        a.ok(Req::ScreenShareUpdate(pb::ScreenShareUpdate { has_audio: true }))
-            .await;
+        a.ok(Req::ScreenShareUpdate(pb::ScreenShareUpdate {
+            has_audio: true,
+        }))
+        .await;
         send(12);
         assert_eq!(share_audio_in(&b, 3000).await, Some(12));
     });
@@ -5851,7 +5917,7 @@ fn acl_requests_need_write_and_the_root_admin_group_edits_every_channel() {
             .ok(acl_set(0, root.inherit_acls, root.groups, root.acls))
             .await;
         let heard = dave.quiet().await;
-        let flush = the_flush(&heard).clone();
+        let flush = *the_flush(&heard);
         assert_eq!(flush.channel_id, 0);
         let mask = dave.perms(0).await;
         assert_eq!(
@@ -6937,7 +7003,7 @@ impl Client {
     }
 
     async fn pong(&mut self, p: &pb::Ping) -> pb::Pong {
-        match self.exchange(Req::Ping(p.clone())).await.pop().unwrap().msg {
+        match self.exchange(Req::Ping(*p)).await.pop().unwrap().msg {
             Some(Rsp::Pong(p)) => p,
             other => panic!("expected Pong, got {other:?}"),
         }
@@ -7889,7 +7955,6 @@ fn ping_voice_targets_and_user_queries_have_their_own_buckets() {
                         channel_id: Some(0),
                         ..Default::default()
                     }],
-                    ..Default::default()
                 })
             })
             .collect();

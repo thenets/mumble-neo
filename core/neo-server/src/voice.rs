@@ -30,8 +30,11 @@ pub const MAX_BODY: usize = BODY_HEADER_SIZE + MAX_PACKET_BYTES + TAG_SIZE;
 pub const TAP_ENV: &str = "NEO_E2E_VOICE_TAP";
 pub const TAP_MAX: usize = 20_000;
 
+/// Receives a relayed body and its sender's session ID.
+pub type VoiceTap = Arc<dyn Fn(u32, &[u8]) + Send + Sync>;
+
 /// The tap [`TAP_ENV`] asks for (`None` when unset).
-pub fn tap_from_env() -> Result<Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>, String> {
+pub fn tap_from_env() -> Result<Option<VoiceTap>, String> {
     use std::io::Write;
     let path = std::env::var(TAP_ENV).unwrap_or_default();
     if path.is_empty() {
@@ -111,7 +114,7 @@ pub struct Bucket {
 }
 
 struct BucketState {
-    rate: f64, // bytes per second; 0 = unlimited
+    rate: f64,   // bytes per second; 0 = unlimited
     window: f64, // seconds of burst
     tokens: f64,
     last: Option<Instant>,
@@ -290,7 +293,7 @@ pub struct Router {
     snap: RwLock<Arc<Snapshot>>,
     n: Counters,
     /// Seen by tests: every body the router accepted, with its sender.
-    tap: Mutex<Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>>,
+    tap: Mutex<Option<VoiceTap>>,
 }
 
 impl Default for Router {
@@ -318,7 +321,7 @@ impl Router {
 
     /// Sets the hook that sees every body the router (or the share audio
     /// relay) accepted: a test hook for what the server relays.
-    pub fn set_tap(&self, tap: Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>) {
+    pub fn set_tap(&self, tap: Option<VoiceTap>) {
         *self.tap.lock().unwrap() = tap;
     }
 
@@ -413,8 +416,8 @@ impl Router {
                 let Some(sink) = &d.sink else { continue };
                 let keep = e.pctx != 0 && d.pctx == e.pctx && v.position.is_some();
                 let slot = variant(rc.ctx, keep);
-                let out = built[slot]
-                    .get_or_insert_with(|| wire::append_relay(&v, rc.ctx, from, keep));
+                let out =
+                    built[slot].get_or_insert_with(|| wire::append_relay(&v, rc.ctx, from, keep));
                 tally(deliver(sink.as_ref(), out));
             }
         }
@@ -727,7 +730,7 @@ impl Builder {
             if u.targets.is_empty() || !snap.entries[i].can_transmit {
                 continue;
             }
-            let mut table: Box<[Target; 30]> = Box::new(Default::default());
+            let mut table: Box<[Target; 30]> = Box::default();
             for (&id, entries) in &u.targets {
                 if !(wire::TARGET_FIRST_VOICE..=wire::TARGET_LAST_VOICE).contains(&id) {
                     continue;
@@ -901,7 +904,9 @@ mod tests {
         assert!(a.got.lock().unwrap().is_empty());
         assert_eq!(b.got.lock().unwrap().len(), 1);
         assert!(c.got.lock().unwrap().is_empty());
-        let out = wire::parse_server_voice(&b.got.lock().unwrap()[0]).unwrap().sender;
+        let out = wire::parse_server_voice(&b.got.lock().unwrap()[0])
+            .unwrap()
+            .sender;
         assert_eq!(out, 1);
     }
 

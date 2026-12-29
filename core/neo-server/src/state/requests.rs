@@ -1618,7 +1618,7 @@ const STREAM_SHARE_AUDIO: u32 = 32;
 impl State {
     /// `VoiceTargetSet` (Go: `handleVoiceTargetSet`): id 1..30; stores the
     /// target (an empty list clears it). The routing table resolves it.
-    pub(super) fn voice_target_set(&mut self, call: &Call, m: pb::VoiceTargetSet) -> Res {
+    fn voice_target_set(&mut self, call: &Call, m: pb::VoiceTargetSet) -> Res {
         use crate::voice::{
             MAX_TARGET_ENTRIES, MAX_TARGET_GROUPS, MAX_TARGET_SESSIONS, TargetEntry,
         };
@@ -1722,10 +1722,13 @@ impl State {
     /// `E2eeSenderKeys` (Go: `handleSenderKeys`): each listed, connected
     /// recipient gets its own wrapped copy as `E2eeSenderKey`. The server
     /// only carries keys it cannot read.
-    pub(super) fn sender_keys(&mut self, call: &Call, m: pb::E2eeSenderKeys) -> Res {
+    fn sender_keys(&mut self, call: &Call, m: pb::E2eeSenderKeys) -> Res {
         let invalid = |m: String| status(pb::Code::InvalidArgument, m);
         if !(m.stream <= 30 || m.stream == STREAM_SHARE_AUDIO) {
-            return Err(invalid(format!("stream {} cannot be distributed", m.stream)));
+            return Err(invalid(format!(
+                "stream {} cannot be distributed",
+                m.stream
+            )));
         }
         if m.key_id == 0 {
             return Err(invalid("key_id 0".into()));
@@ -1769,12 +1772,18 @@ impl State {
 
     /// `E2eeKeyRequest` (Go: `handleKeyRequest`): relays a request for a
     /// sender's current keys to that sender, naming the requester.
-    pub(super) fn key_request(&mut self, call: &Call, m: pb::E2eeKeyRequest) -> Res {
+    fn key_request(&mut self, call: &Call, m: pb::E2eeKeyRequest) -> Res {
         if m.session == call.session {
-            return Err(status(pb::Code::InvalidArgument, "a key request to yourself"));
+            return Err(status(
+                pb::Code::InvalidArgument,
+                "a key request to yourself",
+            ));
         }
         if !self.clients.contains_key(&m.session) {
-            return Err(status(pb::Code::NotFound, format!("no session {}", m.session)));
+            return Err(status(
+                pb::Code::NotFound,
+                format!("no session {}", m.session),
+            ));
         }
         let frame = encode_frame(&pb::ServerMessage {
             msg: Some(Out::KeyRequest(pb::E2eeKeyRequest {

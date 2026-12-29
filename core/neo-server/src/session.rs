@@ -784,7 +784,7 @@ pub struct Options {
     pub outbound_queue: usize,
     /// A test hook that sees every voice body the server accepted (see
     /// [`crate::voice::Router::set_tap`]).
-    pub voice_tap: Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>,
+    pub voice_tap: Option<crate::voice::VoiceTap>,
     /// The blob upload throughput floor (Go: `Options.UploadGrace`,
     /// `UploadCheckEvery`, `UploadMinRate`).
     pub upload_pacing: UploadPacing,
@@ -1704,7 +1704,10 @@ impl Manager {
     /// Routes one c->s body (a datagram, or read off a 0x03 stream) by its
     /// type: voice to the router, share audio to the video relay.
     fn route_voice(&self, session: u32, body: &[u8]) {
-        let ok = if body.first().is_some_and(|b| b >> 4 == neo_wire::TYPE_SHARE_AUDIO) {
+        let ok = if body
+            .first()
+            .is_some_and(|b| b >> 4 == neo_wire::TYPE_SHARE_AUDIO)
+        {
             self.video.route_share_audio(session, body).is_ok()
         } else {
             let r = self.router.route(session, body);
@@ -1874,7 +1877,7 @@ impl Manager {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
     (0..s.len())

@@ -202,10 +202,8 @@ pub fn reject_to_mumble(r: &npb::Reject, has_cert: bool) -> pb::Reject {
                 reason = "This server only admits registered users.".into();
             }
         }
-        npb::RejectReason::RateLimited => {
-            if reason.is_empty() {
-                reason = "Too many connection attempts; try again later.".into();
-            }
+        npb::RejectReason::RateLimited if reason.is_empty() => {
+            reason = "Too many connection attempts; try again later.".into();
         }
         _ => {}
     }

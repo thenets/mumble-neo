@@ -81,7 +81,7 @@ pub fn duration(packet: &[u8]) -> Result<Duration, OpusError> {
     let frames = match toc & 0x3 {
         0 => 1,
         // Two frames of equal size: the remaining bytes must split evenly (R3).
-        1 if (packet.len() - 1) % 2 != 0 => return Err(OpusError::Malformed),
+        1 if !(packet.len() - 1).is_multiple_of(2) => return Err(OpusError::Malformed),
         1 => 2,
         // Two frames, the first one's length coded after the TOC (R4).
         2 if packet.len() < 2 => return Err(OpusError::Malformed),

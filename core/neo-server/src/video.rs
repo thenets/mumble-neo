@@ -3690,7 +3690,7 @@ mod tests {
                         ts: 0,
                         data: S320[0].to_vec(),
                     })
-                } else if st.0 % 3 == 0 {
+                } else if st.0.is_multiple_of(3) {
                     st.2 += 1;
                     Some(TcFrame {
                         key: false,

@@ -617,7 +617,7 @@ fn malformed_keys_are_refused_with_the_go_messages() {
 fn several_faults_at_once_are_answered_in_gos_order() {
     let f = Fixture::start(echo());
     let evil = "Origin: https://evil.example\r\n";
-    let bad_key = format!("Sec-WebSocket-Key: abc\r\n");
+    let bad_key = "Sec-WebSocket-Key: abc\r\n".to_owned();
     let bad_version = "Sec-WebSocket-Version: 8\r\n";
     let status = |extra: String| answer(f.port, &extra).0;
 

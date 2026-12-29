@@ -589,10 +589,10 @@ impl Config {
         let c = self;
         if c.max_video_width < 16
             || c.max_video_width > 7680
-            || c.max_video_width % 2 != 0
+            || !c.max_video_width.is_multiple_of(2)
             || c.max_video_height < 16
             || c.max_video_height > 4320
-            || c.max_video_height % 2 != 0
+            || !c.max_video_height.is_multiple_of(2)
         {
             Some("needs -max-video-width (16..7680) and -max-video-height (16..4320) even and in range".into())
         } else if c.max_video_fps == 0 || c.max_video_fps > 60 {
@@ -623,10 +623,10 @@ impl Config {
         let c = self;
         if c.max_camera_width < 16
             || c.max_camera_width > 3840
-            || c.max_camera_width % 2 != 0
+            || !c.max_camera_width.is_multiple_of(2)
             || c.max_camera_height < 16
             || c.max_camera_height > c.max_camera_width
-            || c.max_camera_height % 2 != 0
+            || !c.max_camera_height.is_multiple_of(2)
         {
             Some(format!(
                 "needs an even -max-camera-width of 16..3840 and an even -max-camera-height of 16..-max-camera-width ({}x{})",
@@ -1032,8 +1032,10 @@ mod tests {
     #[test]
     fn a_stored_value_that_breaks_a_flag_limit_is_skipped() {
         // The in-flight upload budget (a flag) is smaller than the new size.
-        let mut base = Config::default();
-        base.blob_uploads_in_flight_bytes = 1 << 20;
+        let base = Config {
+            blob_uploads_in_flight_bytes: 1 << 20,
+            ..Config::default()
+        };
         let stored: BTreeMap<String, String> =
             [("max-attachment-bytes".to_string(), "8388608".to_string())].into();
         let (c, skipped) = base.with_stored(&stored);

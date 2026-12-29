@@ -706,7 +706,7 @@ impl Conn {
                     if let Some(hook) = self.message_hook.get() {
                         hook(&m);
                     }
-                    self.from_classic(t, m).await
+                    self.handle_classic(t, m).await
                 }
             }
             if self.is_closed() {
@@ -732,7 +732,7 @@ impl Conn {
             for o in opened {
                 self.deliver(o).await;
             }
-            self.from_neo(sm).await;
+            self.handle_neo(sm).await;
         }
     }
 
@@ -766,7 +766,7 @@ impl Conn {
 
     // ─── neo → classic ──────────────────────────────────────────────────
 
-    async fn from_neo(&self, sm: npb::ServerMessage) {
+    async fn handle_neo(&self, sm: npb::ServerMessage) {
         match sm.msg {
             Some(Sm::ChannelState(ch)) => {
                 {
@@ -853,7 +853,7 @@ impl Conn {
 
     // ─── classic → neo ──────────────────────────────────────────────────
 
-    async fn from_classic(&self, t: MessageType, m: Message) {
+    async fn handle_classic(&self, t: MessageType, m: Message) {
         let _ = t;
         match m {
             Message::UdpTunnel(m) => {
@@ -964,7 +964,7 @@ impl Conn {
                 }
             }
             Message::PermissionQuery(m) => {
-                // The reply, PermissionInfo, is translated in from_neo.
+                // The reply, PermissionInfo, is translated in handle_neo.
                 self.neo_request(Cm::PermissionQuery(npb::PermissionQuery {
                     channel_id: m.channel_id.unwrap_or(0),
                 }))

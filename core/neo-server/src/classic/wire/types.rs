@@ -147,10 +147,10 @@ impl fmt::Display for DecodeError {
 
 pub(super) fn decode(t: MessageType, b: &[u8]) -> Result<Option<Message>, DecodeError> {
     let m = Message::decode_payload(t, b).map_err(|e| DecodeError::Proto(e.to_string()))?;
-    if m.is_some() {
-        if let Some(req) = required_of(t) {
-            check_required(b, req)?;
-        }
+    if m.is_some()
+        && let Some(req) = required_of(t)
+    {
+        check_required(b, req)?;
     }
     Ok(m)
 }

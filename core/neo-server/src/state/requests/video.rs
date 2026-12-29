@@ -265,10 +265,10 @@ impl State {
         }
         if m.coded_width < 16
             || m.coded_width > cfg.max_video_width
-            || m.coded_width % 2 != 0
+            || !m.coded_width.is_multiple_of(2)
             || m.coded_height < 16
             || m.coded_height > cfg.max_video_height
-            || m.coded_height % 2 != 0
+            || !m.coded_height.is_multiple_of(2)
         {
             return Err(status(
                 pb::Code::InvalidArgument,
@@ -507,8 +507,8 @@ impl State {
         if short < 16
             || long > cfg.max_camera_width
             || short > cfg.max_camera_height
-            || m.coded_width % 2 != 0
-            || m.coded_height % 2 != 0
+            || !m.coded_width.is_multiple_of(2)
+            || !m.coded_height.is_multiple_of(2)
         {
             return Err(status(
                 pb::Code::InvalidArgument,

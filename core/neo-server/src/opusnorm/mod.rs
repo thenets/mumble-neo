@@ -258,10 +258,10 @@ impl Normaliser {
         self.started = true;
         self.expect = frame_number.wrapping_add(units);
 
-        if gap > 0 {
-            if let Err(e) = self.conceal(out, packet, gap) {
-                return Err(self.fail(e));
-            }
+        if gap > 0
+            && let Err(e) = self.conceal(out, packet, gap)
+        {
+            return Err(self.fail(e));
         }
 
         // Stereo packets always go through the decoder (decoding to mono is
@@ -281,7 +281,7 @@ impl Normaliser {
         if mono
             && self.pcm.is_empty()
             && p.per_samples == FRAME_SAMPLES_20
-            && p.frames.iter().all(|f| 1 + f.len() <= MAX_OUTPUT_BYTES)
+            && p.frames.iter().all(|f| f.len() < MAX_OUTPUT_BYTES)
         {
             self.stats.split += 1;
             for f in &p.frames {
@@ -412,10 +412,10 @@ impl Normaliser {
         self.last = None;
         self.warm = false;
         self.enc_stale = true;
-        if let Some(c) = self.codecs.as_mut() {
-            if let Err(e) = c.dec.reset() {
-                let _ = self.fail(e);
-            }
+        if let Some(c) = self.codecs.as_mut()
+            && let Err(e) = c.dec.reset()
+        {
+            let _ = self.fail(e);
         }
     }
 

@@ -542,9 +542,11 @@ fn tokenize(s: &str) -> Vec<Token> {
     out
 }
 
+type StartTag = (String, Vec<(String, String)>, usize);
+
 /// Reads a tag from its name (at `at`) to its `>`: the lower-case name, the
 /// attributes and the index after the tag; `None` when the input ends first.
-fn start_tag(s: &str, at: usize) -> Option<(String, Vec<(String, String)>, usize)> {
+fn start_tag(s: &str, at: usize) -> Option<StartTag> {
     let b = s.as_bytes();
     let mut i = at;
     while i < b.len() && !is_ws(b[i]) && b[i] != b'/' && b[i] != b'>' {

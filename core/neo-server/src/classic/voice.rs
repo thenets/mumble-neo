@@ -295,7 +295,7 @@ impl Conn {
         }
         let frame = {
             let mut rx = self.rx.lock().unwrap();
-            let s = rx.entry(o.sender).or_insert_with(RxSender::default);
+            let s = rx.entry(o.sender).or_default();
             if o.terminator && s.ended_at(o.seq) {
                 return; // the terminator's second copy
             }

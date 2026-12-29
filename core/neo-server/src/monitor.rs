@@ -490,6 +490,8 @@ struct Inner {
     problems: BTreeMap<&'static str, Problem>,
 }
 
+type SystemSampler = Box<dyn FnMut(&str) -> SysSample + Send>;
+
 /// Collects the server's status (Go `monitor.Monitor`). Create one with
 /// [`Monitor::new`]; it samples once [`Monitor::run`] is called (or when
 /// [`Monitor::sample`] is).
@@ -499,7 +501,7 @@ pub struct Monitor {
     mono: Clock,
     start: Ns,
     book: Arc<Mutex<LogBook>>,
-    sys: Mutex<Box<dyn FnMut(&str) -> SysSample + Send>>,
+    sys: Mutex<SystemSampler>,
     /// Bumped by the session layer.
     pub events: Events,
     hooks: Mutex<(Backend, Option<CertsFn>)>,
@@ -541,7 +543,7 @@ impl Monitor {
             long_heap: Ring::new(LONG_LEN),
             long_threads: Ring::new(LONG_LEN),
         };
-        let mut reader = sys::Reader::default();
+        let mut reader = sys::Reader;
         Monitor {
             opts,
             now,

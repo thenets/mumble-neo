@@ -103,7 +103,7 @@ impl Encoder {
     /// Encodes `pcm` (interleaved, `pcm.len() / channels` samples per
     /// channel) and appends the packet to `dst`.
     pub fn encode(&mut self, pcm: &[i16], dst: &mut Vec<u8>) -> Result<(), LibopusError> {
-        if pcm.len() > MAX_FRAME_SAMPLES * 2 || pcm.len() % self.channels != 0 {
+        if pcm.len() > MAX_FRAME_SAMPLES * 2 || !pcm.len().is_multiple_of(self.channels) {
             return Err(LibopusError(format!(
                 "{} samples cannot be encoded",
                 pcm.len()

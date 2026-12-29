@@ -227,7 +227,10 @@ fn the_origin_flags_decide_who_may_open_a_session() {
     let (i, _) = info(&bin);
     rt().block_on(async {
         let same = format!("https://127.0.0.1:{}", bin.port);
-        assert_eq!(closed_unimplemented(dial(&i, Some(&same)).await).await.0, 101);
+        assert_eq!(
+            closed_unimplemented(dial(&i, Some(&same)).await).await.0,
+            101
+        );
         let e = dial(&i, Some("https://evil.example")).await.err();
         assert!(matches!(e, Some(ConnectingError::SessionRejected)), "{e:?}");
     });

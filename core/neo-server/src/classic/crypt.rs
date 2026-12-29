@@ -416,7 +416,7 @@ pub(crate) fn times2(b: &mut Block) {
     for i in 0..BLOCK_SIZE - 1 {
         b[i] = b[i] << 1 | b[i + 1] >> 7;
     }
-    b[BLOCK_SIZE - 1] = b[BLOCK_SIZE - 1] << 1 ^ carry * 0x87;
+    b[BLOCK_SIZE - 1] = (b[BLOCK_SIZE - 1] << 1) ^ (carry * 0x87);
 }
 
 /// Sets `b` to 3·b (upstream S3).

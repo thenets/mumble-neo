@@ -73,7 +73,7 @@ impl LinkStats {
             if d > SEQ_PER_FRAME && d <= MAX_SEQ_GAP {
                 v.lost += ((d - 1) / SEQ_PER_FRAME) as u32;
                 v.last = seq;
-            } else if d > 0 || d < -MAX_SEQ_GAP {
+            } else if !(-MAX_SEQ_GAP..=0).contains(&d) {
                 v.last = seq;
             }
         } else {

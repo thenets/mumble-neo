@@ -477,17 +477,15 @@ impl State {
                 self.next_channel = id + 1;
             }
         }
-        if !self.chans.0.contains_key(&store::ROOT_CHANNEL) {
-            self.chans.0.insert(
-                store::ROOT_CHANNEL,
-                Chan {
-                    ch: store::default_root(),
-                    acl: ChannelAcl::default(),
-                    children: Vec::new(),
-                    links: BTreeSet::new(),
-                },
-            );
-        }
+        self.chans
+            .0
+            .entry(store::ROOT_CHANNEL)
+            .or_insert_with(|| Chan {
+                ch: store::default_root(),
+                acl: ChannelAcl::default(),
+                children: Vec::new(),
+                links: BTreeSet::new(),
+            });
         if self.next_channel == 0 {
             self.next_channel = 1;
         }
@@ -851,7 +849,6 @@ impl State {
                     .is_some_and(|c| acl::is_member(&st.chans, ch, ch, group, c))
             },
         });
-        drop(me);
         self.builder = builder;
         self.opts.router.publish(snapshot);
     }
@@ -904,10 +901,10 @@ impl State {
         }
 
         // 3. Link code / bootstrap token.
-        if !j.auth.key_link_code.is_empty() || !j.auth.admin_bootstrap_token.is_empty() {
-            if let Some(rj) = self.credentials(&j, &fp, &mut user) {
-                return JoinResult::Reject(rj);
-            }
+        if (!j.auth.key_link_code.is_empty() || !j.auth.admin_bootstrap_token.is_empty())
+            && let Some(rj) = self.credentials(&j, &fp, &mut user)
+        {
+            return JoinResult::Reject(rj);
         }
 
         let registered = user.is_some();
@@ -1134,7 +1131,6 @@ impl State {
                         spki: j.public_key.clone(),
                         added: now,
                         last_used: now,
-                        ..Default::default()
                     });
                     if let Err(e) = added {
                         self.log(&format!("state: link key: user={uid}: {e}"));
@@ -1395,10 +1391,11 @@ impl State {
         {
             self.log(&format!("state: last-seen write failed: {e}"));
         }
-        if c.user_id == 0 && c.avatar_hash != [0; 32] {
-            if let Err(e) = self.opts.store.touch_guest_avatar(&c.fingerprint, now) {
-                self.log(&format!("state: touch guest avatar: {e}"));
-            }
+        if c.user_id == 0
+            && c.avatar_hash != [0; 32]
+            && let Err(e) = self.opts.store.touch_guest_avatar(&c.fingerprint, now)
+        {
+            self.log(&format!("state: touch guest avatar: {e}"));
         }
         // The channel the user left may be an empty temporary one.
         self.cleanup_temp(c.channel);

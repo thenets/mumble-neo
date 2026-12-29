@@ -418,7 +418,8 @@ fn multi_frame_packets() {
     let ten = TestCodec::new(audio(false)).stream(10, 2 * TEST_RATE);
 
     type Pack = fn(&[Vec<u8>]) -> Vec<u8>;
-    let cases: [(&str, &Vec<Vec<u8>>, usize, Pack, bool); 6] = [
+    type Case<'a> = (&'a str, &'a [Vec<u8>], usize, Pack, bool);
+    let cases: [Case<'_>; 6] = [
         ("code1_2x20", &cbr, 2, |f| code1(&f[0], &f[1]), true),
         ("code2_2x20", &vbr, 2, |f| code2(&f[0], &f[1]), true),
         ("code3_cbr_3x20", &cbr, 3, |f| code3(f, false, 0), true),

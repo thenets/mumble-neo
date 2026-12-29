@@ -117,7 +117,7 @@ impl State {
             us.bandwidth = cs.bytes_per_sec.wrapping_mul(8);
             us.transport = tc.transport as i32;
             us.from_server = Some(self.server_view(&cs));
-            us.from_client = tc.last_ping.clone();
+            us.from_client = tc.last_ping;
         }
         if details {
             us.fingerprint = tc.fingerprint.clone();

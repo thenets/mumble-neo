@@ -108,7 +108,7 @@ fn underscore_ok(s: &str) -> bool {
     let s = s.as_bytes();
     let (mut saw, mut i, mut hex) = (b'^', 0, false);
     if s.len() >= 2 && s[0] == b'0' && matches!(s[1].to_ascii_lowercase(), b'b' | b'o' | b'x') {
-        (i, saw, hex) = (2, b'0', s[1].to_ascii_lowercase() == b'x');
+        (i, saw, hex) = (2, b'0', s[1].eq_ignore_ascii_case(&b'x'));
     }
     while i < s.len() {
         let c = s[i];

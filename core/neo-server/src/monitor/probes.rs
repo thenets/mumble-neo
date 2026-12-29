@@ -160,6 +160,10 @@ pub(super) fn problem_list<'a>(problems: &'a BTreeMap<&'static str, Problem>) ->
 }
 
 /// Fires while a counter's events over `span` reach `warn_at`, with `sev`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keeps the complete probe declaration together"
+)]
 fn event_probe(
     id: &'static str,
     title: &'static str,

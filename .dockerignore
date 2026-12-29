@@ -14,7 +14,10 @@ core/interop
 core/scripts
 core/watch
 web/dist
-web/integration
+web/integration/*
+# The web build typechecks the unit test that imports the synthetic WAV fixture.
+!web/integration/wav.d.mts
+!web/integration/wav.mjs
 web/test-results
 web/playwright-report
 
