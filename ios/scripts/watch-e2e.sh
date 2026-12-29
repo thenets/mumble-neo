@@ -43,7 +43,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 \
 pin="$(openssl x509 -in "$work/cert.pem" -outform der | shasum -a 256 | cut -d' ' -f1)"
 test_password="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
 start_server() {
-    NEO_E2E_VOICE_TAP="$work/tap" "$NEO_SERVER_BIN" -listen "$address" -server-password "$test_password" -data-dir "$work/data" \
+    # The Rust server records the voice tap only in explicit test mode, as
+    # web/integration/run.sh starts it; without NEO_TEST_KNOBS the tap stays off.
+    NEO_TEST_KNOBS=1 NEO_E2E_VOICE_TAP="$work/tap" "$NEO_SERVER_BIN" -listen "$address" -server-password "$test_password" -data-dir "$work/data" \
         -tls-cert "$work/cert.pem" -tls-key "$work/key.pem" >"$work/server.log" 2>&1 &
     pid=$!
     for _ in {1..50}; do
