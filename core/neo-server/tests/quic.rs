@@ -14,6 +14,7 @@ use neo_server::certs::{Clock, Rotating, RotatingOptions};
 use neo_server::origin::OriginPolicy;
 use neo_server::quic::{
     Handler, Options, STREAM_CODE_BAD_KIND, STREAM_CODE_KIND_TIMEOUT, Server, Session,
+    stream_error_code,
 };
 use neo_wire::{CLOSE_INTERNAL, CloseCode, RemoveReason, StreamKind};
 use tokio::runtime::Runtime;
@@ -408,6 +409,9 @@ fn streams_with_a_wrong_kind_are_reset_and_never_reach_the_handler() {
         let c = f.connect("/neo/v1", None).await.unwrap();
 
         // Unknown, and a kind that is not for a client-opened bidi stream.
+        // The codes are on the wire as webtransport-go and browsers expect
+        // them: in HTTP/3's WebTransport range (this raw client does not
+        // map them back).
         for bad in [
             0x7fu8,
             StreamKind::VoiceUp as u8,
@@ -418,7 +422,7 @@ fn streams_with_a_wrong_kind_are_reset_and_never_reach_the_handler() {
             let e = recv.read(&mut [0u8; 8]).await.unwrap_err();
             assert_eq!(
                 e,
-                StreamReadError::Reset(STREAM_CODE_BAD_KIND.into()),
+                StreamReadError::Reset(stream_error_code(STREAM_CODE_BAD_KIND)),
                 "bidi kind {bad:#x}"
             );
         }
@@ -427,13 +431,19 @@ fn streams_with_a_wrong_kind_are_reset_and_never_reach_the_handler() {
         let mut up = c.open_uni().await.unwrap().await.unwrap();
         up.write_all(&[StreamKind::Control as u8]).await.unwrap();
         let e = up.stopped().await;
-        assert_eq!(e, StreamWriteError::Stopped(STREAM_CODE_BAD_KIND.into()));
+        assert_eq!(
+            e,
+            StreamWriteError::Stopped(stream_error_code(STREAM_CODE_BAD_KIND))
+        );
 
         // A stream whose kind byte never comes is reset by the timeout.
         let (mut send, mut recv) = open_bi(&c).await;
         send.write_all(&[]).await.unwrap();
         let e = recv.read(&mut [0u8; 8]).await.unwrap_err();
-        assert_eq!(e, StreamReadError::Reset(STREAM_CODE_KIND_TIMEOUT.into()));
+        assert_eq!(
+            e,
+            StreamReadError::Reset(stream_error_code(STREAM_CODE_KIND_TIMEOUT))
+        );
 
         // The session still works afterwards.
         let (mut send, mut recv) = open_bi(&c).await;

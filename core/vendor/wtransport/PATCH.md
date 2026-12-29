@@ -30,3 +30,30 @@ A second patch serves plain HTTP/3 as the Go server does (its `serveHTTP`):
   could lose the acknowledged but unread answer to the close.
 
 The tests are `core/neo-server/tests/h3.rs`.
+
+A third patch, in `src/driver/streams/settings.rs`, sends the WebTransport
+SETTINGS of the current drafts that webtransport-go's server sends and that
+`wtransport_proto`'s `SettingsBuilder` cannot write: `SETTINGS_WT_ENABLED`
+(0x2c7cf000), `SETTINGS_WT_MAX_SESSIONS` (0x14e9cd29) and the three
+`SETTINGS_WT_INITIAL_*` limits, after upstream's own settings (draft-06
+`ENABLE_WEBTRANSPORT` included). Without `SETTINGS_WT_ENABLED`
+webtransport-go's client (`neoclient`, the Go integration suite) refuses the
+server with "server didn't enable WebTransport"; Safari wants
+`SETTINGS_WT_MAX_SESSIONS`. With it, `src/driver/mod.rs` takes a CONNECT
+whose `:protocol` is draft 15's `webtransport-h3` (what webtransport-go's
+client sends) as the older `webtransport` that `wtransport_proto` checks
+for, as webtransport-go's server takes both.
+
+`Connection::close_session` (`src/connection.rs`, `Driver::close_session`
+in `src/driver/mod.rs`, `close_capsule` and `run` in
+`src/driver/streams/connect.rs`) closes a session as webtransport-go's
+`CloseWithError` does: a CLOSE_WEBTRANSPORT_SESSION capsule with the code
+and reason on the CONNECT stream and its FIN; the QUIC connection closes
+once the peer ended its side, or after `CLOSE_LINGER` (3 s). Upstream's
+`close` closes the QUIC connection with the code instead, which a browser
+or webtransport-go reports as a connection error, not as the session's
+close code and reason. The server uses `close_session`
+(`neo-server/src/quic.rs`). `Connection::closed` now reports a session
+ended by such a capsule (either side's) as `ApplicationClosed` with its code
+and reason, instead of the QUIC close that follows it. The settings test is
+`cargo test --manifest-path core/vendor/wtransport/Cargo.toml --no-default-features --features ring --lib driver::streams::settings::tests`.

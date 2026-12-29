@@ -2,7 +2,7 @@ use std::process::ExitCode;
 
 use neo_server::{
     acme, admin, assets, certs, classic, cli, config, gopath, meta, monitor, origin, quic, relay,
-    server, session, slog, state, store, web,
+    server, session, slog, state, store, testknobs, web,
 };
 
 /// Counts the heap for the status window (`monitor::alloc`).
@@ -34,6 +34,7 @@ fn classic_gateway(
     tls: &Tls,
     sessions: &std::sync::Arc<session::Manager>,
     store: &std::sync::Arc<store::Store>,
+    knobs: &testknobs::Knobs,
     log: &Log,
 ) -> Result<std::sync::Arc<classic::gateway::Gateway>, String> {
     let certs: std::sync::Arc<dyn certs::Source> = if a.classic_tls_cert.is_empty() {
@@ -89,6 +90,12 @@ fn classic_gateway(
         })),
     };
     o.log = log.clone();
+    if let Some(r) = knobs.classic_connect_rate {
+        o.connect_rate = r;
+    }
+    if let Some(b) = knobs.classic_connect_burst {
+        o.connect_burst = b;
+    }
     classic::gateway::Gateway::new(o)
 }
 
@@ -466,6 +473,31 @@ fn main() -> ExitCode {
         ..Default::default()
     }));
     let log: Log = mon.log_tap(slog::Logger::stderr(&a.log_level, &a.log_format).into_log());
+    // The integration suite's transport knobs: read only with
+    // NEO_TEST_KNOBS=1, and loud then (docs/rust-port/server.md).
+    let knobs = match testknobs::read(&env) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("mumble-neo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !knobs.ignored.is_empty() {
+        log(&format!(
+            "{}test knobs ignored: {} is not 1 vars={:?}",
+            slog::WARN,
+            testknobs::ENABLE,
+            knobs.ignored.join(" ")
+        ));
+    }
+    if !knobs.applied.is_empty() {
+        log(&format!(
+            "{}test knobs in effect: transport limits differ from production; never enable {} on a real server vars={:?}",
+            slog::WARN,
+            testknobs::ENABLE,
+            knobs.applied.join(" ")
+        ));
+    }
     // Like Go's: the data directory is created if needed and neo.db is opened
     // (and migrated) before the server listens, so a bad or too-new database
     // stops the start. The store closes, checkpointing the WAL, on exit.
@@ -613,17 +645,31 @@ fn main() -> ExitCode {
     // the cap on sessions in their handshake count both together.
     let admission = std::sync::Arc::new(origin::Admission::new(
         origin::OriginPolicy::new(&a.allowed_origins, a.allow_any_origin),
-        quic::DEFAULT_CONNECT_RATE,
-        quic::DEFAULT_CONNECT_BURST,
-        quic::DEFAULT_MAX_UNAUTH,
+        knobs.connect_rate.unwrap_or(quic::DEFAULT_CONNECT_RATE),
+        knobs.connect_burst.unwrap_or(quic::DEFAULT_CONNECT_BURST),
+        knobs
+            .max_unauthenticated
+            .unwrap_or(quic::DEFAULT_MAX_UNAUTH),
     ));
     let mut qopts = quic::Options::new(udp, tls.quic.clone(), sessions.quic_handler());
     qopts.admission = Some(admission.clone());
+    if let Some(d) = knobs.idle_timeout {
+        qopts.idle_timeout = d;
+    }
+    if let Some(d) = knobs.keep_alive {
+        qopts.keep_alive = d;
+    }
     qopts.log = log.clone();
     qopts.http = Some(std::sync::Arc::new(quic::WebH3(handler.clone())));
     let mut ropts = relay::Options::new(admission, sessions.relay_handler());
     ropts.log = log.clone();
     ropts.alt_svc = Some(alt_svc);
+    if let Some(d) = knobs.idle_timeout {
+        ropts.timing.idle_timeout = d;
+    }
+    if let Some(d) = knobs.keep_alive {
+        ropts.timing.ping_interval = d;
+    }
     ropts.trusted_proxies = match relay::parse_trusted_proxies(&a.trusted_proxies) {
         Ok(p) => p,
         Err(e) => {
@@ -699,7 +745,7 @@ fn main() -> ExitCode {
     }
     let mut classic_thread = None;
     if let Some((cln, cudp)) = classic_sockets {
-        let gw = match classic_gateway(&a, &tls, &sessions, &store, &log) {
+        let gw = match classic_gateway(&a, &tls, &sessions, &store, &knobs, &log) {
             Ok(g) => g,
             Err(e) => {
                 eprintln!("mumble-neo: {e}");

@@ -87,9 +87,13 @@ Other C in `server/` belongs to the native client library, not the server:
 ## 4. Which server binary each target starts, and how it finds it
 
 Every path below is hard-wired to **`server/bin/mumble-neo`** (the Go binary)
-unless a different variable is listed. Today no harness can be pointed at another
-binary except `scripts/mumble-client-e2e/run.sh` (`MUMBLE_NEO_BIN`) and
-`scripts/shots/scene.mjs` (`--server-bin`).
+unless a different variable is listed. When this inventory was taken no
+harness could be pointed at another binary except
+`scripts/mumble-client-e2e/run.sh` (`MUMBLE_NEO_BIN`) and
+`scripts/shots/scene.mjs` (`--server-bin`); since then
+`scripts/rust-port/server-bin.sh` (`NEO_SERVER_BIN`) selects the binary for
+the browser suites, and `neotest` starts it for the Go integration suite
+(below).
 
 ### Build
 
@@ -113,8 +117,21 @@ binary except `scripts/mumble-client-e2e/run.sh` (`MUMBLE_NEO_BIN`) and
 | `make image-test` | `docker build --target test .`: `go vet ./... && go test -race -count=1 ./...` | in-process |
 | CI job `go` | `go vet ./...` and `go test -race -count=1 ./...` in `server/` | in-process |
 
-An alternative server therefore cannot be reached through these by pointing at
-a binary: `neotest` must gain a backend that spawns one (a later step).
+`neotest` has a second backend for that now: with `NEO_SERVER_BIN` naming a
+binary other than this tree's Go one, `neotest.Start` runs that binary as a
+child process (`server/internal/neotest/binary.go`; the configuration as
+flags, a fresh data directory, free ports, ready at `/healthz`, stopped with
+SIGTERM), so the integration suite runs against the Rust server:
+
+    cd server && NEO_SERVER_BIN=<rust binary> go test -count=1 -p 1 ./test/integration/ -run '^TestVoice'
+
+Unset (or naming `server/bin/mumble-neo`), every target above runs Go
+in-process, unchanged. The transport settings the tests change in-process
+reach the binary as `NEO_TEST_*` variables, read only with `NEO_TEST_KNOBS=1`
+(docs/rust-port/server.md, "Test-only transport knobs"). Four tests that read
+the Go video relay's internals skip against a binary. Against the Rust
+binary every test file passes, with those four skips; Go in-process passes
+the same files.
 
 ### Browser suites (`web/integration/run.sh`)
 
@@ -197,7 +214,10 @@ changed; it knows `server/bin/mumble-neo` as the artifact of `./cmd/mumble-neo`
   `native-e2e.mjs`, `dev-restart.sh`, the `make ... || make server` guards and
   `scripts/shots`. Only `mumble-client-e2e/run.sh` and `shots/scene.mjs` have an
   override today.
-- Go tests (`test/integration`, `neotest`) run the server as a library, so they
-  need a different mechanism to target another implementation.
+- Go tests (`test/integration`, `neotest`) run the server as a library by
+  default; `NEO_SERVER_BIN=<binary>` makes `neotest` start that binary instead
+  (section 4, "Go tests"), which is how the integration suite (rate limits,
+  admission, voice, relay, screen share, camera, settings, classic, e2ee,
+  impairment) covers the Rust server.
 - Behaviour is untouched by this file. The next steps add a server-binary
   selector to the harnesses, with Go as the default.

@@ -64,6 +64,21 @@ pub const STREAM_CODE_BAD_KIND: u32 = 1;
 pub const STREAM_CODE_KIND_TIMEOUT: u32 = 2;
 pub const STREAM_CODE_REFUSED: u32 = 3;
 
+/// The first HTTP/3 error code of WebTransport's application stream codes
+/// (draft-ietf-webtrans-http3, "WT_APPLICATION_ERROR").
+const FIRST_STREAM_ERROR: u64 = 0x52e4_a40f_a8db;
+
+/// The QUIC RESET_STREAM / STOP_SENDING code that carries the WebTransport
+/// stream code `code`: as webtransport-go (Go's server) and browsers map it,
+/// into HTTP/3's range with every 31st (grease) value skipped. A raw code
+/// is outside that range: webtransport-go fails to convert it and a browser
+/// reports no `streamErrorCode`.
+pub fn stream_error_code(code: u32) -> VarInt {
+    let code = u64::from(code);
+    VarInt::try_from_u64(FIRST_STREAM_ERROR + code + code / 30)
+        .expect("a 32-bit stream code maps into the varint range")
+}
+
 pub type HandlerFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// Called once per accepted session, on its own task.
 pub type Handler = Arc<dyn Fn(Arc<Session>) -> HandlerFuture + Send + Sync>;
@@ -510,7 +525,7 @@ async fn classify_bidi(
             },
         },
     };
-    let v = VarInt::from_u32(code);
+    let v = stream_error_code(code);
     let _ = send.reset(v);
     recv.stop(v);
 }
@@ -532,7 +547,7 @@ async fn classify_uni(mut recv: RecvStream, tx: mpsc::Sender<UniItem>, timeout: 
             },
         },
     };
-    recv.stop(VarInt::from_u32(code));
+    recv.stop(stream_error_code(code));
 }
 
 /// One WebTransport session after the CONNECT was accepted.
@@ -547,6 +562,8 @@ pub struct Session {
     uni_rx: AsyncMutex<mpsc::Receiver<UniItem>>,
     unauth_released: AtomicBool,
     close_sent: AtomicBool,
+    /// Woken when this side closes the session (`close_with_error`).
+    closed_locally: Notify,
 }
 
 impl Session {
@@ -571,6 +588,7 @@ impl Session {
             uni_rx: AsyncMutex::new(uni_rx),
             unauth_released: AtomicBool::new(false),
             close_sent: AtomicBool::new(false),
+            closed_locally: Notify::new(),
         });
         (s, DemuxTasks { bidi_tx, uni_tx })
     }
@@ -667,13 +685,28 @@ impl Session {
         while !msg.is_char_boundary(end) {
             end -= 1;
         }
+        // A CLOSE_WEBTRANSPORT_SESSION capsule, as Go's webtransport-go sends
+        // (the client sees a session error with this code and message, not a
+        // QUIC connection error).
         self.conn
-            .close(VarInt::from_u32(code.0), &msg.as_bytes()[..end]);
+            .close_session(VarInt::from_u32(code.0), &msg.as_bytes()[..end]);
+        self.closed_locally.notify_waiters();
     }
 
-    /// Resolves when the session ends.
+    /// Resolves when the session ends: the connection is gone, or this side
+    /// closed the session (at once, as Go's session context ends with
+    /// `CloseWithError`, while the capsule still waits for the peer).
     pub async fn closed(&self) {
-        let _ = self.conn.closed().await;
+        let local = self.closed_locally.notified();
+        tokio::pin!(local);
+        local.as_mut().enable();
+        if self.close_sent.load(Ordering::SeqCst) {
+            return;
+        }
+        tokio::select! {
+            _ = self.conn.closed() => {}
+            () = local => {}
+        }
     }
 
     /// Whether the connection was lost to the QUIC idle timeout. Meant for
@@ -689,4 +722,31 @@ impl Session {
 /// Where the clients dial: the unmapped IP of an address, for logs and tests.
 pub fn ip_of(a: SocketAddr) -> IpAddr {
     unmap(a).ip()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// webtransport-go's `webtransportCodeToHTTPCode`: 0 is the first code,
+    /// and every value whose offset is 30 mod 31 (grease) is skipped.
+    #[test]
+    fn stream_codes_map_into_the_http3_range_like_webtransport_go() {
+        for (code, want) in [
+            (0u32, 0x52e4_a40f_a8db_u64),
+            (1, 0x52e4_a40f_a8dc),
+            (0x13, 0x52e4_a40f_a8db + 0x13),
+            (29, 0x52e4_a40f_a8db + 29),
+            (30, 0x52e4_a40f_a8db + 31),
+            (60, 0x52e4_a40f_a8db + 62),
+            (u32::MAX, 0x52e5_ac98_3162),
+        ] {
+            assert_eq!(stream_error_code(code).into_inner(), want, "code {code}");
+        }
+        // No code lands on a grease value.
+        for code in 0..1000u32 {
+            let off = stream_error_code(code).into_inner() - FIRST_STREAM_ERROR;
+            assert_ne!(off % 31, 30, "code {code}");
+        }
+    }
 }

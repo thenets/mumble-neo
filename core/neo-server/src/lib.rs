@@ -23,6 +23,7 @@ pub mod session;
 pub mod slog;
 pub mod state;
 pub mod store;
+pub mod testknobs;
 pub mod transcode;
 pub mod video;
 pub mod voice;

@@ -884,6 +884,81 @@ The harnesses take the binary from this resolver (`scripts/lib/neo-server-bin.sh
 `NEO_SERVER_BIN=<rust binary> E2E_TARGET=relay-e2e.mjs web/integration/run.sh`
 runs a browser suite against the Rust server.
 
+### The Go integration suite against a binary
+
+`server/test/integration` runs against the binary `NEO_SERVER_BIN` names
+when it is not this tree's Go binary:
+
+    cd server && NEO_SERVER_BIN=<rust binary> go test -count=1 -p 1 ./test/integration/ -run '^TestRelay'
+
+`neotest.Start` (`server/internal/neotest/binary.go`) then starts the binary
+as a child in its own process group, for each test: the test's
+`config.Config` as flags (every field that differs from `config.Default`,
+through `config.RegisterFlags`), a fresh data directory, free 127.0.0.1 TCP
+and UDP ports, `-log-level info`. It is ready when `/healthz` answers 200;
+the URL and the QUIC certificate hashes come from `/api/v1/info`, the relay
+certificate from the TLS handshake, the admin bootstrap token from the log.
+`Restart` and `Kill` send SIGTERM (SIGKILL to the group after 15 s); a
+binary that crashed or did not stop cleanly fails the test. `Sessions` reads
+`/healthz`. Unset, the suite runs Go in-process as before.
+
+Four tests read the Go video relay's internals (`Manager().Video()`) and
+skip against a binary, saying "needs in-process Go internals":
+`TestCameraGrid` and `TestScreenShareSharerLeaves` (the viewer and share
+lists), `TestCameraViewerCap` and `TestScreenShareLayers` (a viewer's layer
+state). What they deliver to clients is covered by the tests that run.
+
+### Test-only transport knobs (`testknobs.rs`)
+
+The Go tests change a few transport settings in-process
+(`transport.Options`, the classic gateway's connect rate) that have no flag,
+in Go or here. Every test client dials from 127.0.0.1, so the per-IP connect
+rates must be lifted, and some tests shorten the idle timeout or tighten the
+rate and the unauthenticated cap. The binary reads them from the
+environment, and only when `NEO_TEST_KNOBS=1` is set too, so that a stray
+variable cannot weaken a production server's limits:
+
+| Variable | Replaces |
+| --- | --- |
+| `NEO_TEST_CONNECT_RATE`, `NEO_TEST_CONNECT_BURST` | new WebTransport and relay sessions per second per IP (2, burst 10) |
+| `NEO_TEST_MAX_UNAUTHENTICATED` | sessions in their handshake (100) |
+| `NEO_TEST_IDLE_TIMEOUT` | the QUIC and relay idle timeout (30 s; a Go duration) |
+| `NEO_TEST_KEEP_ALIVE` | the QUIC keepalive and relay PING interval (10 s) |
+| `NEO_TEST_CLASSIC_CONNECT_RATE`, `NEO_TEST_CLASSIC_CONNECT_BURST` | new classic TLS connections per second per IP (2, burst 10) |
+
+With `NEO_TEST_KNOBS=1` each knob in effect is logged at WARN at the start
+("test knobs in effect: ... never enable NEO_TEST_KNOBS on a real server");
+a value that does not parse (or is 0) stops the start with exit 1. Without
+it, set `NEO_TEST_*` variables change nothing and are named in a WARN line
+("test knobs ignored"). Tests: `testknobs::tests` and
+`relay_bin.rs` `the_test_knobs_act_only_when_enabled`.
+
+### WebTransport wire details the Go suite found
+
+Running the suite against the Rust binary found three differences from Go's
+webtransport-go server, fixed in the vendored `wtransport`
+(`core/vendor/wtransport/PATCH.md`) and in `quic.rs`:
+
+- SETTINGS: the server now also sends `SETTINGS_WT_ENABLED`,
+  `SETTINGS_WT_MAX_SESSIONS` (Safari needs it) and the
+  `SETTINGS_WT_INITIAL_*` limits, and takes a CONNECT whose `:protocol` is
+  draft 15's `webtransport-h3`; webtransport-go's client refused the server
+  before.
+- Closing a session sends a CLOSE_WEBTRANSPORT_SESSION capsule with the
+  close code and reason (`Connection::close_session`), as Go does, instead
+  of closing the QUIC connection with the code: clients, a browser's
+  `WebTransport.closed` included, saw a connection error, not 205 "server
+  shutting down" or the other `Remove` codes. The QUIC connection closes
+  once the peer ended its side (at most 3 s later); the session itself ends
+  at once, as Go's does: `quic::Session::closed` resolves and the session
+  layer stops reading its control stream (`read_control`), so the admitted
+  count drops before the client has read the capsule.
+  `wtransport::Connection::closed` reports a capsule close as
+  `ApplicationClosed` with its code and reason.
+- Stream reset and STOP_SENDING codes are mapped into HTTP/3's WebTransport
+  range (`quic::stream_error_code`), as webtransport-go and browsers do;
+  raw codes (0x13 for a refused 0x05 stream) could not be read by them.
+
 ## The parity command
 
 `scripts/rust-port/parity.sh` starts the reference (Go) and the candidate

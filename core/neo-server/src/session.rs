@@ -192,7 +192,7 @@ impl AsyncRead for QuicUniRead {
 impl UniRead for QuicUniRead {
     fn stop(&mut self, code: u32) {
         if let Some(s) = self.0.take() {
-            s.stop(wtransport::VarInt::from_u32(code));
+            s.stop(crate::quic::stream_error_code(code));
         }
     }
 }
@@ -252,7 +252,7 @@ impl AsyncWrite for QuicUniWrite {
 }
 impl UniWrite for QuicUniWrite {
     fn reset(&mut self, code: u32) {
-        let _ = self.0.reset(wtransport::VarInt::from_u32(code));
+        let _ = self.0.reset(crate::quic::stream_error_code(code));
     }
 }
 impl WrapWrite for wtransport::SendStream {
@@ -1497,12 +1497,20 @@ impl Manager {
         // requests is still removed after the idle timeout.
         let mut last_active = tokio::time::Instant::now();
         loop {
-            let m = match tokio::time::timeout_at(
+            let read = tokio::time::timeout_at(
                 last_active + self.idle_timeout,
                 read_frame::<pb::ClientMessage, _>(r),
-            )
-            .await
-            {
+            );
+            // A session this side closed ends at once, as Go's streams do
+            // at CloseWithError, though its connection waits for the peer to
+            // read the close capsule. A read error that is ready wins (an
+            // idle timeout keeps its reason).
+            let read = tokio::select! {
+                biased;
+                res = read => res,
+                _ = t.closed() => return (RemoveReason::Left, String::new()),
+            };
+            let m = match read {
                 Err(_) => return (RemoveReason::Timeout, "no control traffic".into()),
                 Ok(Ok(m)) => m,
                 // The transport's own idle timeout (QUIC 30 s, relay 30 s

@@ -37,15 +37,24 @@ fn free_port() -> u16 {
 }
 
 fn start(extra: &[&str]) -> Bin {
+    start_env(extra, &[])
+}
+
+/// Like [`start`], with `envs` added to the environment and the server's
+/// stderr kept in `<data dir>/stderr.log`.
+fn start_env(extra: &[&str], envs: &[(&str, &str)]) -> Bin {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
+    let log = std::fs::File::create(dir.path().join("stderr.log")).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
         .args(["-listen", &format!("127.0.0.1:{port}"), "-data-dir"])
         .arg(dir.path())
         .arg("-mumble-classic=false")
         .args(extra)
+        .env_remove("NEO_TEST_KNOBS")
+        .envs(envs.iter().copied())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(log)
         .spawn()
         .unwrap();
     let mut bin = Bin {
@@ -176,6 +185,71 @@ fn the_origin_flags_apply_to_the_relay_too() {
     assert!(
         head.contains(&format!("Alt-Svc: h3=\":{port}\"; ma=86400\r\n")),
         "{head}"
+    );
+}
+
+/// The integration suite's NEO_TEST_* knobs act only with NEO_TEST_KNOBS=1
+/// (src/testknobs.rs): a stray variable leaves the production per-IP rate
+/// (burst 10) in force and is named in a WARN line; enabled, a tightened
+/// rate refuses the second upgrade with 429 and the start says so at WARN.
+#[test]
+fn the_test_knobs_act_only_when_enabled() {
+    let tight = [
+        ("NEO_TEST_CONNECT_RATE", "0.001"),
+        ("NEO_TEST_CONNECT_BURST", "1"),
+    ];
+    let upgrades = |bin: &Bin| -> Vec<u16> {
+        let port = bin.port.to_string();
+        (0..3)
+            .map(|_| {
+                server::get(
+                    "127.0.0.1",
+                    &port,
+                    "/neo/v1/ws",
+                    &format!("{UPGRADE}Origin: https://127.0.0.1:{port}\r\n"),
+                )
+                .unwrap()
+                .0
+            })
+            .collect()
+    };
+    let log = |bin: &Bin| std::fs::read_to_string(bin._dir.path().join("stderr.log")).unwrap();
+
+    let bin = start_env(&[], &tight);
+    assert_eq!(upgrades(&bin), [101, 101, 101]);
+    let l = log(&bin);
+    assert!(
+        l.contains(
+            "level=WARN msg=\"test knobs ignored: NEO_TEST_KNOBS is not 1\" vars=\"NEO_TEST_CONNECT_RATE NEO_TEST_CONNECT_BURST\""
+        ),
+        "{l}"
+    );
+    assert!(!l.contains("test knobs in effect"), "{l}");
+    drop(bin);
+
+    let mut on = tight.to_vec();
+    on.push(("NEO_TEST_KNOBS", "1"));
+    let bin = start_env(&[], &on);
+    assert_eq!(upgrades(&bin), [101, 429, 429]);
+    let l = log(&bin);
+    assert!(
+        l.contains("level=WARN msg=\"test knobs in effect:")
+            && l.contains("vars=\"NEO_TEST_CONNECT_RATE=0.001 NEO_TEST_CONNECT_BURST=1\""),
+        "{l}"
+    );
+
+    // A value that does not parse stops the start, like a bad flag.
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+        .arg("-data-dir")
+        .arg(dir.path())
+        .envs([("NEO_TEST_KNOBS", "1"), ("NEO_TEST_IDLE_TIMEOUT", "2")])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "mumble-neo: NEO_TEST_IDLE_TIMEOUT=\"2\": invalid duration \"2\"\n"
     );
 }
 

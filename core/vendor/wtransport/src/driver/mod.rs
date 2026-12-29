@@ -43,6 +43,9 @@ pub struct Driver {
     ready_bi_wt_streams: Mutex<mpsc::Receiver<StreamBiRemoteWT>>,
     ready_datagrams: Mutex<mpsc::Receiver<Datagram>>,
     driver_result: SharedResultGet<DriverError>,
+    /// Asks the worker to close the session with a CLOSE_WEBTRANSPORT_SESSION
+    /// capsule (local patch, PATCH.md).
+    close_session: mpsc::Sender<ApplicationClose>,
 }
 
 impl Driver {
@@ -61,6 +64,7 @@ impl Driver {
         let ready_bi_wt_streams = mpsc::channel(1);
         let ready_datagrams = mpsc::channel(1);
         let driver_result = shared_result();
+        let close_session = mpsc::channel(1);
 
         tokio::spawn(
             worker::Worker::new(
@@ -72,6 +76,7 @@ impl Driver {
                 ready_datagrams.0,
                 driver_result.0,
                 http,
+                close_session.1,
             )
             .run()
             .instrument(debug_span!("Driver", quic_id = quic_connection.stable_id())),
@@ -85,7 +90,20 @@ impl Driver {
             ready_bi_wt_streams: Mutex::new(ready_bi_wt_streams.1),
             ready_datagrams: Mutex::new(ready_datagrams.1),
             driver_result: driver_result.1,
+            close_session: close_session.0,
         }
+    }
+
+    /// Closes the session as RFC 9297 / draft-ietf-webtrans-http3 say: a
+    /// CLOSE_WEBTRANSPORT_SESSION capsule with `code` and `reason` on the
+    /// CONNECT stream, then its FIN; the QUIC connection closes once the
+    /// peer answered (or after `streams::connect::CLOSE_LINGER`). Returns
+    /// false when that cannot be asked for (a close is already under way, or
+    /// the driver ended), so the caller can close the QUIC connection instead.
+    pub fn close_session(&self, code: wtransport_proto::varint::VarInt, reason: &[u8]) -> bool {
+        self.close_session
+            .try_send(ApplicationClose::new(code, reason.into()))
+            .is_ok()
     }
 
     pub async fn accept_settings(&self) -> Result<Settings, DriverError> {
@@ -236,6 +254,12 @@ impl Driver {
         }
     }
 
+    /// How the driver ended, once it has; `None` if its worker vanished
+    /// (local patch, for `Connection::closed`).
+    pub(crate) async fn ended(&self) -> Option<DriverError> {
+        self.driver_result.result().await
+    }
+
     async fn result(&self) -> DriverError {
         match self.driver_result.result().await {
             Some(error) => error,
@@ -262,6 +286,10 @@ mod worker {
     use wtransport_proto::stream_header::StreamHeader;
     use wtransport_proto::stream_header::StreamKind;
 
+    /// The `:protocol` of a WebTransport CONNECT in
+    /// draft-ietf-webtrans-http3-15 (local patch, PATCH.md).
+    pub(crate) const PROTOCOL_DRAFT15: &str = "webtransport-h3";
+
     pub struct Worker {
         quic_connection: quinn::Connection,
         ready_settings: mpsc::Sender<Settings>,
@@ -275,6 +303,8 @@ mod worker {
         remote_qpack_enc_stream: RemoteQPackEncStream,
         remote_qpack_dec_stream: RemoteQPackDecStream,
         http: crate::endpoint::HttpHandlerRef,
+        /// Taken by the session's CONNECT stream task (`Driver::close_session`).
+        close_session: Option<mpsc::Receiver<ApplicationClose>>,
     }
 
     impl Worker {
@@ -288,9 +318,11 @@ mod worker {
             ready_datagrams: mpsc::Sender<Datagram>,
             driver_result: SharedResultSet<DriverError>,
             http: crate::endpoint::HttpHandlerRef,
+            close_session: mpsc::Receiver<ApplicationClose>,
         ) -> Self {
             Self {
                 http,
+                close_session: Some(close_session),
                 quic_connection,
                 ready_settings,
                 ready_sessions,
@@ -381,7 +413,10 @@ mod worker {
                         match stream_session {
                             Some(stream_session) => {
                                 if connect_stream.is_none() {
-                                    connect_stream.set(Some(connect::run(stream_session)));
+                                    connect_stream.set(Some(connect::run(
+                                        stream_session,
+                                        self.close_session.take(),
+                                    )));
                                 }
                             }
                             None => return Err(DriverError::NotConnected),
@@ -617,10 +652,17 @@ mod worker {
                     return Err(DriverError::Proto(ErrorCode::FrameUnexpected));
                 }
                 FrameKind::Headers => {
-                    let headers = match Headers::with_frame(&first_frame) {
+                    let mut headers = match Headers::with_frame(&first_frame) {
                         Ok(headers) => headers,
                         Err(error_code) => return Err(DriverError::Proto(error_code)),
                     };
+                    // Local patch (PATCH.md): draft-ietf-webtrans-http3-15
+                    // names the protocol "webtransport-h3"; webtransport-go's
+                    // client sends that, and its server takes both values.
+                    // wtransport_proto only knows the older "webtransport".
+                    if headers.get(":protocol") == Some(PROTOCOL_DRAFT15) {
+                        headers.insert(":protocol", "webtransport");
+                    }
 
                     debug!("Headers: {:?}", headers);
 

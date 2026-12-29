@@ -236,6 +236,7 @@ func neoclientString(s string) *string { return &s }
 func TestCameraGrid(t *testing.T) {
 	const n = 12
 	w := newWorld(t)
+	w.InProcess(t, "the video relay's viewer lists (Manager().Video().Snapshot)")
 	viewer := camUser(w, t, "viewer", 1)
 	var senders []*neoclient.Client
 	var subs []*pb.CameraSubscription
@@ -307,6 +308,7 @@ func TestCameraGrid(t *testing.T) {
 // layer 0 at once.
 func TestCameraViewerCap(t *testing.T) {
 	w := newWorld(t, neotest.Options{Configure: func(c *config.Config) { c.VideoTranscode = "off" }})
+	w.InProcess(t, "the video relay's per-viewer layer state (Manager().Video().ViewerState)")
 	alice := camUser(w, t, "alice", 1)
 	v := camUser(w, t, "viewer", 2)
 	id, err := alice.CameraStart(ctx(t), &pb.CameraStart{

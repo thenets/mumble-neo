@@ -5,34 +5,35 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thenets/mumble-neo/server/internal/neotest"
 )
 
-func TestCheckServerBin(t *testing.T) {
+// TestServerBin: NEO_SERVER_BIN unset runs Go in-process; another executable
+// is the binary to start; a missing path or a non-executable file fails.
+func TestServerBin(t *testing.T) {
 	dir := t.TempDir()
-	goBin := filepath.Join(dir, "mumble-neo")
 	other := filepath.Join(dir, "other")
-	for _, p := range []string{goBin, other} {
-		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(other, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(goBin, link); err != nil {
+	if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, ok := range []string{goBin, link} {
-		if err := checkServerBin(ok, goBin); err != nil {
-			t.Errorf("%s: %v", ok, err)
+	t.Setenv(neotest.ServerBinEnv, "")
+	if bin, err := neotest.ServerBin(); bin != "" || err != nil {
+		t.Errorf("unset: %q %v", bin, err)
+	}
+	t.Setenv(neotest.ServerBinEnv, other)
+	if bin, err := neotest.ServerBin(); bin != other || err != nil {
+		t.Errorf("another binary: %q %v", bin, err)
+	}
+	for _, bad := range []string{filepath.Join(dir, "missing"), plain, dir} {
+		t.Setenv(neotest.ServerBinEnv, bad)
+		if bin, err := neotest.ServerBin(); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("%s: %q %v, want an error", bad, bin, err)
 		}
-	}
-	if err := checkServerBin(other, goBin); err == nil || !strings.Contains(err.Error(), "not this tree's Go binary") {
-		t.Errorf("another binary: got %v", err)
-	}
-	if err := checkServerBin(filepath.Join(dir, "missing"), goBin); err == nil {
-		t.Error("a missing path must fail")
-	}
-	if err := checkServerBin(goBin, filepath.Join(dir, "no-go-binary")); err == nil {
-		t.Error("an unfindable Go binary must fail, not pass")
 	}
 }
