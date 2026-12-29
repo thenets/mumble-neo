@@ -18,11 +18,13 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/identity"
 	"github.com/thenets/mumble-neo/server/internal/mumble/classictest"
 	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb"
 	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
 	"github.com/thenets/mumble-neo/server/internal/neoclient"
 	"github.com/thenets/mumble-neo/server/internal/opusnorm"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
@@ -82,8 +84,9 @@ type binServer struct {
 	log            *lockedBuffer
 }
 
-// startBinary runs the server binary and waits for both of its ports.
-func startBinary(t *testing.T, bin string) *binServer {
+// startBinary runs the server binary, with extra flags after the usual ones,
+// and waits for both of its ports.
+func startBinary(t *testing.T, bin string, extra ...string) *binServer {
 	t.Helper()
 	httpsPort, classicPort := freeBothPort(t), freeBothPort(t)
 	s := &binServer{
@@ -92,12 +95,13 @@ func startBinary(t *testing.T, bin string) *binServer {
 		log:     &lockedBuffer{},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	cmd := exec.CommandContext(ctx, bin,
+	args := append([]string{
 		"-listen", s.https,
 		"-mumble-classic-listen", s.classic,
 		"-data-dir", t.TempDir(),
 		"-server-name", "cross-test",
-	)
+	}, extra...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdout, cmd.Stderr = s.log, s.log
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
@@ -302,7 +306,17 @@ func TestServerBinaryClassic(t *testing.T) {
 		}
 	})
 
-	s := startBinary(t, bin)
+	// A neo admin (by fingerprint) reads the status window with the classic
+	// clients connected.
+	adminKey, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSPKI, err := identity.MarshalPublicKey(&adminKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := startBinary(t, bin, "-admin-fingerprints", string(identity.Fingerprint(adminSPKI)))
 	t.Logf("https %s, classic %s", s.https, s.classic)
 
 	aliceCert, err := classictest.SelfSignedCert("alice")
@@ -594,6 +608,67 @@ func TestServerBinaryClassic(t *testing.T) {
 			t.Fatalf("alice got %d of %d packets unchanged", same, len(sent))
 		}
 		t.Logf("alice received %d packets from nina, %d byte-identical", len(got), same)
+	})
+
+	// The status window and user statistics an admin reads show the classic
+	// clients as bridged sessions of the classic transport, with the traffic
+	// they made above (Go: handle_status.go, monitor fill.go, stats_support.go).
+	t.Run("admin_status_shows_the_bridged_classic_sessions", func(t *testing.T) {
+		ada, err := neoclient.Dial(crossCtx(t), "wss://"+s.https+"/neo/v1/ws", neoclient.Options{
+			Name: "ada", Key: adminKey, InsecureSkipVerify: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ada.Close()
+		classic := map[uint32]string{alice.Session(): "alice", bob.Session(): "bob"}
+		var st *pb.ServerStatus
+		deadline := time.Now().Add(crossWait)
+		for {
+			sm, err := ada.Request(crossCtx(t), &pb.ServerStatusGet{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st = sm.GetServerStatus()
+			if st == nil {
+				t.Fatalf("no ServerStatus: %v", sm)
+			}
+			rows := 0
+			for _, r := range st.GetNetwork().GetSessions() {
+				if _, ok := classic[r.GetSession()]; ok && r.GetInTotal() > 0 && r.GetOutTotal() > 0 {
+					rows++
+				}
+			}
+			if rows == len(classic) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("classic sessions with traffic in the status: %d of %d: %v", rows, len(classic), st.GetNetwork().GetSessions())
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		ov := st.GetOverview()
+		if ov.GetSessionsClassic() != 2 || ov.GetUsers() != 3 {
+			t.Fatalf("overview: %d classic sessions, %d users (want 2, 3): %v", ov.GetSessionsClassic(), ov.GetUsers(), ov)
+		}
+		for _, r := range st.GetNetwork().GetSessions() {
+			name, ok := classic[r.GetSession()]
+			if !ok {
+				continue
+			}
+			if r.GetTransport() != pb.SessionTransport_SESSION_TRANSPORT_CLASSIC || r.GetName() != name {
+				t.Fatalf("status row of %s: transport %v, name %q", name, r.GetTransport(), r.GetName())
+			}
+			t.Logf("status row %s: transport %v, in %d B, out %d B", name, r.GetTransport(), r.GetInTotal(), r.GetOutTotal())
+		}
+		sm, err := ada.Request(crossCtx(t), &pb.UserStatsGet{Session: alice.Session()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		us := sm.GetUserStats()
+		if us.GetTransport() != pb.SessionTransport_SESSION_TRANSPORT_CLASSIC {
+			t.Fatalf("user stats of alice: transport %v: %v", us.GetTransport(), us)
+		}
 	})
 
 	t.Run("server_browser_ping", func(t *testing.T) {

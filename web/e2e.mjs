@@ -88,7 +88,17 @@ async function main() {
         { timeout: args.timeout },
       )
       .then(() => true, () => false)
-    h.check(`the image and its caption reach ${b.name}`, shown)
+    // On a failure, what each side shows: the messages and their pictures.
+    const seen = (p) =>
+      p.page
+        .evaluate(() =>
+          [...document.querySelectorAll('.conv-msg__body')].slice(-3).map((el) => ({
+            text: el.textContent.slice(0, 80),
+            imgs: [...el.querySelectorAll('.conv-msg__attachments img')].map((img) => `${img.naturalWidth}x${img.naturalHeight} complete=${img.complete} ${img.src.slice(0, 40)}`),
+          })),
+        )
+        .catch((err) => String(err))
+    h.check(`the image and its caption reach ${b.name}`, shown, shown ? '' : JSON.stringify({ [b.name]: await seen(b), [a.name]: await seen(a) }))
   }
 
   const errs = h.pageErrors()

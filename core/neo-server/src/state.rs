@@ -1408,6 +1408,19 @@ impl State {
         ));
     }
 
+    /// Closes every session's connection with `Shutdown` at once, removing
+    /// nobody yet: from here on nothing more is sent to them, so no client
+    /// hears the others leave before its own session ends (the binary at a
+    /// stop signal; Go closes its transports before the actor).
+    pub fn close_connections(&mut self) {
+        for c in self.clients.values() {
+            c.conn.close(
+                CloseCode::remove(RemoveReason::Shutdown),
+                "server shutting down",
+            );
+        }
+    }
+
     /// Ends every session with `Shutdown` (the server is stopping).
     pub fn shutdown(&mut self) {
         let all: Vec<u32> = self.clients.keys().copied().collect();

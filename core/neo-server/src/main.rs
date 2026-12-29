@@ -279,7 +279,14 @@ fn cert_info(tls: &Tls) -> std::sync::Arc<dyn Fn() -> Vec<monitor::CertInfo> + S
 /// permit), so the server shuts down cleanly and exits 0 instead of dying of
 /// the signal half started.
 #[derive(Default)]
-struct Stops(std::sync::Mutex<(bool, Vec<std::sync::Arc<tokio::sync::Notify>>)>);
+struct Stops(std::sync::Mutex<StopsInner>);
+
+/// Fired yet, the listeners' stops, and what runs before they are told.
+type StopsInner = (
+    bool,
+    Vec<std::sync::Arc<tokio::sync::Notify>>,
+    Vec<Box<dyn Fn() + Send>>,
+);
 
 impl Stops {
     fn add(&self, stop: std::sync::Arc<tokio::sync::Notify>) {
@@ -290,9 +297,22 @@ impl Stops {
         s.1.push(stop);
     }
 
+    /// Runs `f` at the signal, before any listener is told to stop (at once
+    /// when the signal came already).
+    fn on_fire(&self, f: Box<dyn Fn() + Send>) {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if s.0 {
+            f();
+        }
+        s.2.push(f);
+    }
+
     fn fire(&self) {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         s.0 = true;
+        for f in &s.2 {
+            f();
+        }
         for stop in &s.1 {
             stop.notify_one();
         }
@@ -563,6 +583,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // At the stop signal, before any listener stops: every QUIC and relay
+    // session is closed with 205 at once, nobody removed yet, as Go's
+    // tsrv.Shutdown runs before the actor removes anyone. No client then
+    // hears the others leave (a web viewer would close on the sharer's
+    // UserRemoved instead of following the share after a restart).
+    {
+        let s = sessions.clone();
+        stops.on_fire(Box::new(move || s.close_connections()));
+    }
     // Expired uploads every minute, unused blobs every hour (Go: RunBlobGC).
     sessions.spawn_blob_gc(std::time::Duration::from_secs(3600));
     let assets = if a.web_dir.is_empty() {
@@ -793,8 +822,12 @@ fn main() -> ExitCode {
         stop.notify_one();
         let _ = t.join();
     }
-    sessions.shutdown();
+    // Then the transports close (the sessions' connections were closed with
+    // 205 at the signal, the relay's listener when serve_until_with
+    // returned), and only then does the state remove the sessions, as Go's
+    // app.run does (tsrv.Shutdown before the backend closes).
     quic.shutdown();
+    sessions.shutdown();
     if let Err(e) = store.close() {
         log(&format!(
             "{}backend close err={:?}",

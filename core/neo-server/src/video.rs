@@ -2764,6 +2764,84 @@ fn deliver(k: &dyn Sink, b: &[u8]) -> Result<(), SinkError> {
     k.send_fallback(b)
 }
 
+/// Test support shared with the state's tests: a viewer link of a set rate,
+/// and a way to relay frames without a sharer's up stream.
+#[cfg(test)]
+pub(crate) mod paced {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// A viewer connection that takes `bps` bits a second.
+    struct Paced {
+        bps: f64,
+        sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl AsyncWrite for Paced {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let bps = self.bps;
+            let s = self.sleep.get_or_insert_with(|| {
+                Box::pin(tokio::time::sleep(Duration::from_secs_f64(
+                    buf.len() as f64 * 8.0 / bps,
+                )))
+            });
+            match s.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    self.sleep = None;
+                    Poll::Ready(Ok(buf.len()))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl UniWrite for Paced {
+        fn reset(&mut self, _: u32) {}
+    }
+
+    /// A viewer's video output whose streams take `.0` bits a second.
+    pub(crate) struct PacedOut(pub(crate) f64);
+
+    #[async_trait]
+    impl Out for PacedOut {
+        async fn open(&self, _: Kind) -> Result<BoxUniWrite, String> {
+            Ok(Box::new(Paced {
+                bps: self.0,
+                sleep: None,
+            }))
+        }
+    }
+
+    impl Relay {
+        /// Relays one frame of `size` bytes, GOP `gop`, on layer 0 of the
+        /// live share (or camera) `id`, as its sharer's up stream would after
+        /// the checks. Nothing when it is not live.
+        pub(crate) fn relay_test_frame(&self, id: u32, gop: u32, key: bool, size: usize) {
+            let s = self.snap();
+            if let Some(e) = s.by_id.get(&id) {
+                let f = Frame {
+                    key,
+                    temporal: 0,
+                    ts: [0; 4],
+                    data: vec![9; size],
+                };
+                self.relay(&e.live, &e.fwd, 0, gop, &f);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3541,55 +3619,7 @@ mod tests {
         assert_eq!(l.up(t0 + ESTIMATE_MAX_AGE, both), Some(0));
     }
 
-    /// A viewer connection that takes `bps` bits a second.
-    struct Paced {
-        bps: f64,
-        sleep: Option<Pin<Box<tokio::time::Sleep>>>,
-    }
-
-    impl AsyncWrite for Paced {
-        fn poll_write(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-            buf: &[u8],
-        ) -> Poll<std::io::Result<usize>> {
-            let bps = self.bps;
-            let s = self.sleep.get_or_insert_with(|| {
-                Box::pin(tokio::time::sleep(Duration::from_secs_f64(
-                    buf.len() as f64 * 8.0 / bps,
-                )))
-            });
-            match s.as_mut().poll(cx) {
-                Poll::Ready(()) => {
-                    self.sleep = None;
-                    Poll::Ready(Ok(buf.len()))
-                }
-                Poll::Pending => Poll::Pending,
-            }
-        }
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    impl UniWrite for Paced {
-        fn reset(&mut self, _: u32) {}
-    }
-
-    struct PacedOut(f64);
-
-    #[async_trait]
-    impl Out for PacedOut {
-        async fn open(&self, _: Kind) -> Result<BoxUniWrite, String> {
-            Ok(Box::new(Paced {
-                bps: self.0,
-                sleep: None,
-            }))
-        }
-    }
+    use super::paced::PacedOut;
 
     /// Go: TestAdaptEstimateBehindACongestionWindow, in small: a viewer
     /// whose connection takes 2 Mbit/s, fed a backlog, is estimated at

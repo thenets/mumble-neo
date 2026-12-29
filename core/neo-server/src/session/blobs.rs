@@ -431,7 +431,17 @@ impl Manager {
                 return;
             }
         };
-        // The client may FIN right after BlobGet; nothing else is read.
+        self.answer_blob_get(&mut w, get).await;
+        // The client may FIN right after BlobGet, or only once it has the
+        // answer. Go never cancels the read side here; dropping it before the
+        // FIN would STOP_SENDING the client's send side (a browser's
+        // writer.close() then fails, and the fetch with it), so the FIN is
+        // awaited off the stream slot.
+        tokio::spawn(drain_fin(r));
+    }
+
+    /// Answers a `BlobGet`: the header and the content, then the FIN.
+    async fn answer_blob_get(&self, w: &mut BoxUniWrite, get: pb::BlobGet) {
         let answer = |code: pb::Code| {
             frame(&pb::BlobHeader {
                 hash: get.hash.clone(),
@@ -440,24 +450,24 @@ impl Manager {
             })
         };
         let Ok(hash) = Hash::try_from(get.hash.as_slice()) else {
-            send_and_close(&mut w, &answer(pb::Code::InvalidArgument), HEADER_TIMEOUT).await;
+            send_and_close(w, &answer(pb::Code::InvalidArgument), HEADER_TIMEOUT).await;
             return;
         };
         let store = self.store.clone();
         let blob = match tokio::task::spawn_blocking(move || store.get_blob(&hash)).await {
             Ok(Ok(b)) => b,
             Ok(Err(StoreError::NotFound)) => {
-                send_and_close(&mut w, &answer(pb::Code::NotFound), HEADER_TIMEOUT).await;
+                send_and_close(w, &answer(pb::Code::NotFound), HEADER_TIMEOUT).await;
                 return;
             }
             Ok(Err(e)) => {
                 self.log(&format!("blob: read: {e}"));
-                send_and_close(&mut w, &answer(pb::Code::Internal), HEADER_TIMEOUT).await;
+                send_and_close(w, &answer(pb::Code::Internal), HEADER_TIMEOUT).await;
                 return;
             }
             Err(e) => {
                 self.log(&format!("blob: read: {e}"));
-                send_and_close(&mut w, &answer(pb::Code::Internal), HEADER_TIMEOUT).await;
+                send_and_close(w, &answer(pb::Code::Internal), HEADER_TIMEOUT).await;
                 return;
             }
         };
@@ -469,7 +479,7 @@ impl Manager {
             code: pb::Code::Ok as i32,
         });
         out.extend_from_slice(&blob.data);
-        send_and_close(&mut w, &out, transfer_timeout(size)).await;
+        send_and_close(w, &out, transfer_timeout(size)).await;
     }
 
     async fn serve_blob_put(
@@ -765,6 +775,26 @@ impl Manager {
             }
         })
     }
+}
+
+/// The most a fetch's client may still send after its `BlobGet`.
+const FETCH_TAIL_BYTES: usize = 4096;
+
+/// Reads (and drops) what the client still sends on a fetch stream until its
+/// FIN, within `HEADER_TIMEOUT` and `FETCH_TAIL_BYTES`; then the read side
+/// goes (a client that never sends its FIN is stopped then).
+async fn drain_fin(mut r: BoxUniRead) {
+    let mut buf = [0u8; 512];
+    let mut left = FETCH_TAIL_BYTES;
+    let _ = tokio::time::timeout(HEADER_TIMEOUT, async {
+        while left > 0 {
+            match r.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => left = left.saturating_sub(n),
+            }
+        }
+    })
+    .await;
 }
 
 /// Writes `b` and closes the send side (FIN), within `d`.

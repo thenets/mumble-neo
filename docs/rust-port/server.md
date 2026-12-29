@@ -165,11 +165,13 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   and its `101` too; not the `400` for an undecodable URL, which Go's
   `net/http` sends before any handler), and plain HTTP/3 requests (the web
   client, `/api/v1/info` over h3) are served there.
-- **Sessions: join only** (see "Sessions, authentication and state" below).
+- **Sessions** (see "Sessions, authentication and state" below).
   `quic::Handler` and `relay::Handler` are filled by `session::Manager`; the
-  handshake, admission and the join snapshot work, and after the join the
-  requests listed there are served; the others are answered
-  `UNIMPLEMENTED` (or ignored when `req` is 0).
+  handshake, admission, the join snapshot and every request listed there
+  are served; a request kind the server does not know is answered
+  `UNIMPLEMENTED` (or ignored when `req` is 0), as Go does. The parity of
+  the whole server, area by area, with the run that shows it, is in
+  `parity.md`.
 
 ## The WebSocket relay (`relay.rs`)
 
@@ -275,9 +277,16 @@ Go's `app/run.go` (`setupCerts`, the `http.Server`) and `internal/certs`.
   a refused request open up to 10 s so its answer is not lost to the close.
   wtransport takes one session request per QUIC connection (a browser opens
   one per session).
-- **Signals.** SIGINT and SIGTERM stop the listeners, then the sessions,
-  the QUIC endpoint and the store close, exit 0. SIGHUP is caught only with
-  `-tls-cert` (otherwise its default action, as in Go).
+- **Signals.** SIGINT and SIGTERM first close every client connection with
+  205 (`Manager::close_connections`, run by the stop signal itself), then
+  stop the listeners; the QUIC endpoint closes, then the sessions and the
+  store, exit 0. Closing the connections first is what Go's order gives
+  (`tsrv.Shutdown` closes every QUIC and relay session before the state
+  actor removes anyone), so no client hears the others removed before its
+  own close; a client that did would drop them from its roster and, after
+  the restart, see them come back under new session ids it does not follow
+  (found by `screenshare-e2e` step 4 against the binary). SIGHUP is caught
+  only with `-tls-cert` (otherwise its default action, as in Go).
 
 Tests, each with its own servers: `tests/tls.rs` (HTTP/1.1 keep-alive,
 pipelining, body skip, 431/400, the 10 s header timeout, HTTP/2 with 400
@@ -355,9 +364,16 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   forgetting guest avatars unused for `-guest-avatar-retention` (30 days).
   The three durations are flags in Go's syntax (`720h`, `1h30m`) with Go's
   floors. Blob streams count both ways in the session's `blobs` traffic of
-  the status window, like Go's.
-  Tests: `tests/blobs.rs` (16, both transports for the avatar round trip, the
-  refusals, the in-flight cap and the default collection age).
+  the status window, like Go's. After the answer of a fetch, the client's
+  send side is read to its FIN (up to 4 KiB, 10 s) instead of being dropped:
+  quinn answers a dropped receive stream with STOP_SENDING, which made the
+  browser's `writer.close()` reject and the attachment show as unavailable
+  (found by `web/e2e.mjs` against the binary; Go's quic-go does not stop the
+  stream).
+  Tests: `tests/blobs.rs` (18, both transports for the avatar round trip, the
+  refusals, the in-flight cap, the default collection age, and
+  `a_fetch_leaves_the_clients_send_side_open_over_webtransport` /
+  `_over_the_relay`).
 
 - **Account administration** (`state/requests/accounts.rs`; Go:
   `handle_registration.go`, `registration_support.go`, `accounts.go`), with
@@ -435,6 +451,13 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   target and temporal ceiling from the relay, the keyframes asked for, its
   age), and each viewer's `estimate_bits` (the relay's bandwidth estimate,
   see "Screen shares and cameras"). The rest comes from the monitor.
+  `state::requests::settings::tests::the_status_shows_a_viewers_bandwidth_estimate`
+  reads that estimate through `ServerStatusGet`: 0 before any, then about
+  2 Mbit/s for a viewer whose connection takes 2 Mbit/s and is fed a
+  backlog (the paced link of `video::paced`). The classic cross test's
+  `admin_status_shows_the_bridged_classic_sessions` reads the status and
+  `UserStats` of real classic clients from a neo admin (see "The classic
+  Mumble gateway").
 - **The status monitor** (`monitor.rs` and `monitor/`; Go:
   `internal/monitor`). A thread samples every second (Go's `Interval`),
   keeps 60 samples of each history, the long ones every 10th sample (180),
@@ -487,7 +510,7 @@ range saturates. One known difference: Go's RE2 `\w` is ASCII,
 and the port compiles the regex with Unicode off to match, but non-ASCII
 literals and `.` over multi-byte characters behave differently.
 
-Tests: `tests/session.rs` (102 tests with the real client transport over the
+Tests: `tests/session.rs` (115 tests with the real client transport over the
 relay: handshake, snapshot contents and versions, every reject code, bans,
 registered users, bootstrap token, replacement, shutdown, ACL edits and
 their effect, `#token` groups matched with Go's case folding, kicks, ban
@@ -647,6 +670,12 @@ covers it. Unit tests are named `module::tests::name`; the others are in
   `shutdown_closes_sessions_with_the_shutdown_code`, `relay.rs`
   `session_facts_and_shutdown`, `tls_bin.rs` (SIGTERM). A session that
   arrives during shutdown is closed with 205 at once (`Manager::serve`).
+  **Fixed in the parity step:** at a signal the state removed the users one
+  by one while their connections were still open, so a client heard the
+  others' `UserRemoved` before its own 205; now the connections close at
+  the signal (`session.rs`
+  `at_sigterm_no_client_hears_the_others_removed_before_its_own_close_like_go`,
+  three clients, the binary, SIGTERM).
   `TestShutdownWhileServeStarts`, for the whole binary: `tls_bin.rs`
   `a_sigterm_while_the_server_is_starting_ends_it_cleanly_like_go` (the
   start held in its ffmpeg probe, SIGTERM there; the start finishes, the
@@ -857,11 +886,21 @@ cross test. In the binary:
   thread and runtime; the warning Go logs ("classic Mumble clients accepted:
   … not end-to-end encrypted …") is logged at start.
 - Each classic connection is an in-server neo session (`bridged` in the
-  status and in `UserStats`), subject to every limit and rule of a browser
+  status and in `UserStats`; the cross test's
+  `admin_status_shows_the_bridged_classic_sessions` has a neo admin read,
+  with two real classic clients connected, two classic sessions in the
+  overview, a status row of the classic transport with traffic for each, and
+  the classic transport in `UserStats`, the same on Go and Rust), subject to
+  every limit and rule of a browser
   session: the live max users and bandwidth, bans, the server password,
   ACLs. The Authority it shows is the first ACME domain or the public URL's
   host, with the classic port.
-- At shutdown the gateway stops (10 s at most) before the sessions do.
+- At shutdown the gateway stops (10 s at most) before the sessions do. The
+  stop signal itself has already closed every session's connection with
+  205, the in-server ones of classic clients included (see "Signals"); in
+  Go the gateway stops before the WebTransport sessions close, so there a
+  browser can still hear the classic users leave. Either way no browser
+  hears anyone removed before its own close.
 - The harness tests in `tests/restart.rs`, `tests/tls_bin.rs` and
   `tests/relay_bin.rs` start the binary with `-mumble-classic=false`: the
   classic default port is the same for every run, and tests run side by

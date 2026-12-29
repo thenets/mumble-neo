@@ -301,6 +301,125 @@ mod tests {
         );
     }
 
+    /// A connection whose video streams go out at a set rate.
+    struct PacedViewer(Sink, Arc<dyn crate::video::Out>);
+
+    impl Conn for PacedViewer {
+        fn send(&self, frame: Vec<u8>) -> bool {
+            self.0.send(frame)
+        }
+        fn close(&self, code: CloseCode, msg: &str) {
+            self.0.close(code, msg)
+        }
+        fn video(&self) -> Option<Arc<dyn crate::video::Out>> {
+            Some(self.1.clone())
+        }
+    }
+
+    /// The `estimate_bits` of `viewer` in `share`'s status entry, read as the
+    /// admin's status window does.
+    fn status_estimate(st: &mut State, admin: u32, sink: &Sink, share: u32, viewer: u32) -> u64 {
+        sink.take();
+        st.request(admin, 9, Msg::ServerStatusGet(pb::ServerStatusGet {}));
+        let msgs = sink.take();
+        let Some(Out::ServerStatus(s)) = &msgs.last().unwrap().msg else {
+            panic!("{msgs:?}");
+        };
+        let sh = s.shares.iter().find(|x| x.share_id == share).unwrap();
+        sh.viewers
+            .iter()
+            .find(|v| v.session == viewer)
+            .unwrap()
+            .estimate_bits
+    }
+
+    /// The status window's `estimate_bits` is the relay's measure of the
+    /// viewer's link (Go: handle_status.go `videoStatus` from adapt.go): a
+    /// viewer whose connection takes 2 Mbit/s, fed a backlog of the share it
+    /// watches, shows about that rate there; 0 before any estimate.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_status_shows_a_viewers_bandwidth_estimate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = new_state(dir.path());
+        let (admin, sink) = join(&mut st, 2, "admin", false, pb::SessionTransport::Quic);
+        // A web client's join: it advertises screen sharing.
+        let mut sharing = |seed: u8, name: &str, conn: Arc<dyn Conn>| match st.join(Join {
+            conn,
+            hello: pb::Hello {
+                capabilities: vec!["screen-share-v2".into()],
+                ..Default::default()
+            },
+            auth: pb::Authenticate {
+                username: name.into(),
+                ..Default::default()
+            },
+            fingerprint: fp(seed),
+            public_key: Vec::new(),
+            e2ee_key: pb::E2eeKey::default(),
+            addr: "192.0.2.1".parse().unwrap(),
+            bridged: false,
+            transport: pb::SessionTransport::Quic,
+        }) {
+            JoinResult::Joined(s) => s,
+            other => panic!("{other:?}"),
+        };
+        let alice_sink = Arc::new(Sink::default());
+        let alice = sharing(3, "alice", alice_sink.clone());
+        let bob = sharing(
+            4,
+            "bob",
+            Arc::new(PacedViewer(
+                Sink::default(),
+                Arc::new(crate::video::paced::PacedOut(2_000_000.0)),
+            )),
+        );
+        alice_sink.take();
+        let start = pb::ScreenShareStart {
+            codec: "vp09.00.10.08".into(),
+            coded_width: 320,
+            coded_height: 180,
+            framerate: 15,
+            ..Default::default()
+        };
+        st.request(alice, 1, Msg::ScreenShareStart(start));
+        let msgs = alice_sink.take();
+        let share = msgs
+            .iter()
+            .find_map(|m| match &m.msg {
+                Some(Out::ScreenShareStarted(s)) => Some(s.share_id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no ScreenShareStarted: {msgs:?}"));
+        let watch = pb::ScreenShareWatch {
+            session: alice,
+            watch: true,
+        };
+        st.request(bob, 2, Msg::ScreenShareWatch(watch));
+        assert_eq!(status_estimate(&mut st, admin, &sink, share, bob), 0);
+
+        let video = st.opts.video.clone();
+        video.relay_test_frame(share, 1, true, 5000);
+        for _ in 0..30 {
+            video.relay_test_frame(share, 1, false, 5000);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let est = loop {
+            let est = status_estimate(&mut st, admin, &sink, share, bob);
+            if est > 0 {
+                break est;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no estimate in the status within 5 s"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        assert!(
+            (1_500_000..=2_500_000).contains(&est),
+            "estimate {est} bit/s in the status for a 2 Mbit/s link"
+        );
+    }
+
     /// What Administration > Overview shows of each session: its transport
     /// in `UserStats` (Go: `admin_overview_test.go`, `TestUserStatsTransport`).
     #[test]

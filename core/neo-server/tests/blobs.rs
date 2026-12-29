@@ -456,6 +456,55 @@ fn an_avatar_is_uploaded_seen_and_fetched_over_webtransport() {
     avatar_round_trip(DialMode::WebTransport);
 }
 
+/// A fetch leaves its read side to the client, as Go's `serveBlobGet` does
+/// (it never cancels it): the answer goes out with its FIN, and the client's
+/// own FIN may come after it without its send side being stopped. A
+/// browser's `writer.close()` fails on a STOP_SENDING, and the web client
+/// then shows "Attachment unavailable" (the quick browser e2e's pasted
+/// picture, about one fetch in two before the fix).
+fn a_fetch_leaves_the_clients_send_side_open(mode: DialMode) {
+    let f = Fixture::start(mode, |_| {}, |_| {});
+    rt().block_on(async {
+        let alice = Client::join(&f, "alice").await;
+        let avatar = fake_png(1 << 10, 2);
+        let want = sha(&avatar);
+        let res = alice
+            .put(pb::BlobPurpose::Avatar, 0, "image/png", &avatar)
+            .await;
+        assert_eq!(res.code, code(pb::Code::Ok), "{res:?}");
+        let (mut s, mut r) = within(alice.session.open_bi(BLOB_GET)).await.unwrap();
+        let req = pb::BlobGet {
+            hash: want.to_vec(),
+        };
+        within(write_message(&mut s, &req.encode_to_vec()))
+            .await
+            .unwrap();
+        let hdr = pb::BlobHeader::decode(within(read_message(&mut r)).await.unwrap()).unwrap();
+        assert_eq!(hdr.code, code(pb::Code::Ok), "{hdr:?}");
+        let mut data = Vec::new();
+        within(r.read_to_end(&mut data)).await.unwrap();
+        assert!(data == avatar, "the fetched blob differs");
+        // The client's FIN comes after the whole answer, as a browser's can.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        within(s.write_all(&[0]))
+            .await
+            .expect("the server stopped the fetch's send side");
+        within(s.shutdown())
+            .await
+            .expect("the server stopped the fetch's send side");
+    });
+}
+
+#[test]
+fn a_fetch_leaves_the_clients_send_side_open_over_webtransport() {
+    a_fetch_leaves_the_clients_send_side_open(DialMode::WebTransport);
+}
+
+#[test]
+fn a_fetch_leaves_the_clients_send_side_open_over_the_relay() {
+    a_fetch_leaves_the_clients_send_side_open(DialMode::Relay);
+}
+
 fn rejects(mode: DialMode) {
     let f = Fixture::start(
         mode,

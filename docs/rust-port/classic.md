@@ -228,6 +228,7 @@ join briefly) and a `neoclient` (nina, over the WebSocket relay):
 | `voice_udp_alice_to_bob`, `voice_udp_bob_to_alice` | 500 ms of real Opus each way over UDP, received and decoded |
 | `voice_tcp_tunnel_when_udp_blocked` | the same through the TCP tunnel, both ways |
 | `neo_client_and_classic_clients_see_each_other` | a neo client sees the classic users and they see it; text both ways (Markdown to HTML); e2ee voice from alice decrypted by the neo client, and neo voice reaching alice byte for byte |
+| `admin_status_shows_the_bridged_classic_sessions` | a neo admin (ada, by `-admin-fingerprints`) reads `ServerStatus`: two classic sessions and three users in the overview, a status row of the classic transport with traffic both ways for alice and bob; and the classic transport in alice's `UserStats` |
 | `server_browser_ping` | the unencrypted server-browser ping (users, max users, bandwidth) |
 | `still_connected` | both clients alive, crypt statistics clean |
 

@@ -75,7 +75,14 @@ async function main() {
   const heap = await num('heap')
   const gor = await num('goroutines')
   h.check('Performance: Go heap', heap > 1 << 20, String(heap))
-  h.check('Performance: goroutines', gor > 10, String(gor))
+  // The Go server reports goroutines (well over 10 with two sessions). The Rust
+  // server has no goroutines: the same field counts its threads, and it has no
+  // state actor, so the actor queue reads "0 / 0" there (docs/rust-port/server.md,
+  // the monitor). Its threads are fixed, not per session: the main thread, two
+  // QUIC and two HTTPS workers at least.
+  const actorCap = Number((await text('actor-queue')).split('/')[1]?.replace(/\D/g, '') ?? NaN)
+  if (actorCap > 0) h.check('Performance: goroutines', gor > 10, String(gor))
+  else h.check('Performance: goroutines (threads on a server with no state actor)', actorCap === 0 && gor >= 5, `${gor} threads, actor queue cap ${actorCap}`)
   h.check('Performance: a CPU sparkline', (await a.page.locator('[data-sparkline=cpu]').count()) === 1)
 
   await a.page.click('[data-status-tab=network]')

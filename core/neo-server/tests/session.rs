@@ -290,7 +290,13 @@ impl Client {
     }
 
     async fn open_with(f: &Fixture, identity: IdentityKey) -> Client {
-        let d = dial_with(&f.address(), f.mode).await;
+        Client::open_at(&f.address(), f.mode, identity).await
+    }
+
+    /// A client of any server at `address` (the binary, in a test that
+    /// starts it).
+    async fn open_at(address: &str, mode: DialMode, identity: IdentityKey) -> Client {
+        let d = dial_with(address, mode).await;
         let (send, recv) = d.session.open_bi(CONTROL_STREAM).await.unwrap();
         Client {
             session: d.session,
@@ -529,6 +535,150 @@ fn a_guest_joins_and_gets_the_snapshot() {
         );
         assert_eq!(version, 1, "the join itself is delta 1, as in Go");
         assert_eq!(f.mgr.sessions(), 1);
+    });
+}
+
+/// Go `state.TestSnapshotOrderAndVersions`, with the other users as a late
+/// joiner sees them (Go `sendSnapshot`, `userStateFull`): ServerConfig first
+/// (the limits clients enforce included), the channels parents first and
+/// full, every user full (another user's live share, self-deaf and key
+/// included, no listening volumes), ServerSync last with the current state
+/// version, nothing before it versioned; then every observer's deltas go up.
+#[test]
+fn the_snapshot_is_ordered_full_and_versioned_like_go() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut admin, sadm) = join_admin(&f).await;
+        let mk = |parent: u32, name: &str| {
+            Req::ChannelCreate(pb::ChannelCreate {
+                parent,
+                name: name.into(),
+                ..Default::default()
+            })
+        };
+        let a = admin.result(mk(0, "A")).await.channel_id;
+        let b = admin.result(mk(a, "B")).await.channel_id;
+        admin.result(mk(b, "C")).await;
+        admin.result(mk(0, "D")).await;
+        admin
+            .ok(Req::UserState(pb::UserStateChange {
+                self_deaf: Some(true),
+                ..Default::default()
+            }))
+            .await;
+        let share = admin.start_share().await;
+        admin.quiet().await;
+
+        let mut bob = Client::open(&f).await;
+        let snap = bob.join("bob").await;
+        let d = Config::default();
+        let cfg = server_config(&snap);
+        assert_eq!(
+            (cfg.plugin_message_limit, cfg.plugin_message_burst),
+            (d.plugin_message_limit, d.plugin_message_burst)
+        );
+        assert_eq!(
+            (
+                cfg.max_attachment_bytes,
+                cfg.max_avatar_bytes,
+                cfg.max_comment_length
+            ),
+            (
+                d.max_attachment_bytes,
+                d.max_avatar_bytes,
+                d.max_comment_length
+            )
+        );
+        assert!(cfg.screen_share.is_some() && cfg.camera.is_some(), "{cfg:?}");
+
+        // The channels, parents first, each one full.
+        let mut i = 1;
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(pb::server_message::Msg::ChannelState(cs)) = &snap[i].msg {
+            if cs.channel_id != 0 {
+                assert!(
+                    seen.contains(&cs.parent.unwrap()),
+                    "channel {} before its parent {:?}",
+                    cs.channel_id,
+                    cs.parent
+                );
+            }
+            assert!(cs.can_enter.is_some() && cs.name.is_some(), "{cs:?}");
+            seen.insert(cs.channel_id);
+            i += 1;
+        }
+        assert_eq!(seen.len(), 5);
+        // Then the users, then ServerSync and nothing after it.
+        let mut us = Vec::new();
+        while let Some(pb::server_message::Msg::UserState(u)) = &snap[i].msg {
+            us.push(u);
+            i += 1;
+        }
+        assert_eq!(us.len(), 2);
+        let (s, version) = sync(&snap);
+        assert_eq!(i, snap.len() - 1);
+        assert!(version > 0);
+        assert_eq!(s.session, us[1].session);
+        assert!(
+            snap[..i].iter().all(|m| m.state_version == 0),
+            "a snapshot message carries a state version"
+        );
+        // The admin, as bob sees it.
+        let u = us.iter().find(|u| u.session == sadm).unwrap();
+        assert_eq!(u.name.as_deref(), Some("admin"));
+        assert_eq!(u.channel_id, Some(0));
+        // Self-deafen is independent of self-mute, as in Go.
+        assert_eq!((u.self_deaf, u.self_mute), (Some(true), Some(false)));
+        assert_eq!((u.mute, u.deaf, u.suppress), (Some(false), Some(false), Some(false)));
+        assert_eq!((u.recording, u.priority_speaker), (Some(false), Some(false)));
+        assert_eq!(u.plugin_identity.as_deref(), Some(""));
+        assert_eq!(u.comment.as_deref(), Some(""));
+        assert_eq!(u.avatar_hash.as_deref(), Some(&[][..]));
+        assert!(u.fingerprint.as_deref().is_some_and(|f| !f.is_empty()));
+        assert!(u.e2ee_key.is_some(), "the other user's agreement key");
+        assert!(u.listening_volume.is_empty());
+        assert_eq!(u.screen_share.as_ref().map(|s| s.share_id), Some(share));
+
+        // Deltas strictly increase for every observer.
+        let sb = s.session;
+        let mut heard_bob = bob
+            .ok(Req::UserState(pb::UserStateChange {
+                self_mute: Some(true),
+                ..Default::default()
+            }))
+            .await;
+        heard_bob.extend(
+            bob.ok(Req::UserState(pb::UserStateChange {
+                channel_id: Some(a),
+                ..Default::default()
+            }))
+            .await,
+        );
+        let mut heard_admin = admin
+            .ok(Req::ChannelUpdate(pb::ChannelUpdate {
+                channel_id: b,
+                name: Some("B2".into()),
+                ..Default::default()
+            }))
+            .await;
+        let (_carol, _) = join_as(&f, "carol").await;
+        heard_bob.extend(bob.quiet().await);
+        heard_admin.extend(admin.quiet().await);
+        for (who, heard) in [(sadm, heard_admin), (sb, heard_bob)] {
+            let mut last = 0;
+            for m in heard {
+                if m.state_version == 0 {
+                    continue;
+                }
+                assert!(
+                    m.state_version > last,
+                    "session {who}: state_version {} after {last} ({m:?})",
+                    m.state_version
+                );
+                last = m.state_version;
+            }
+            assert!(last > version, "session {who} heard no delta");
+        }
     });
 }
 
@@ -2439,6 +2589,160 @@ fn plugin_data_reaches_the_listed_sessions_once() {
     });
 }
 
+fn plugin_msgs(v: &[pb::ServerMessage]) -> Vec<&pb::ServerMessage> {
+    v.iter()
+        .filter(|m| matches!(m.msg, Some(Rsp::PluginData(_))))
+        .collect()
+}
+
+/// Go `state.TestPluginData`: each listed connected session gets the data
+/// once, with the true sender, outside any request or state version; the
+/// sender, unknown sessions and sessions not listed get nothing; and the
+/// limits (murmur's) hold, exactly at them included.
+#[test]
+fn plugin_data_goes_to_listed_sessions_within_murmurs_limits_like_go() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut alice, sa) = join_as(&f, "alice").await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        let (mut carol, sc) = join_as(&f, "carol").await;
+        let (mut dave, _) = join_as(&f, "dave").await;
+        for c in [&mut alice, &mut bob, &mut carol, &mut dave] {
+            c.quiet().await;
+        }
+        alice
+            .ok(Req::PluginData(pb::PluginDataSend {
+                receivers: vec![sb, sb, sc, sa, 9999],
+                data_id: "game.pos".into(),
+                data: vec![1, 2, 3],
+            }))
+            .await;
+        for c in [&mut bob, &mut carol] {
+            let heard = c.quiet().await;
+            let got = plugin_msgs(&heard);
+            assert_eq!(got.len(), 1, "{heard:?}");
+            assert_eq!((got[0].req, got[0].state_version), (0, 0), "{:?}", got[0]);
+            match &got[0].msg {
+                Some(Rsp::PluginData(p)) => {
+                    assert_eq!(
+                        (p.sender, p.data_id.as_str(), p.data.as_slice()),
+                        (sa, "game.pos", &[1u8, 2, 3][..])
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(plugin_msgs(&alice.quiet().await).is_empty(), "echoed to the sender");
+        assert!(plugin_msgs(&dave.quiet().await).is_empty(), "a non-receiver got it");
+
+        // Limits.
+        let cases = [
+            ("no id", vec![sb], String::new(), vec![1u8]),
+            ("long id", vec![sb], "x".repeat(101), vec![1]),
+            ("long data", vec![sb], "x".into(), vec![0; 1001]),
+            ("receivers", vec![0; 4 + 21], "x".into(), vec![]),
+        ];
+        for (name, receivers, data_id, data) in cases {
+            let c = alice
+                .code(Req::PluginData(pb::PluginDataSend {
+                    receivers,
+                    data_id,
+                    data,
+                }))
+                .await;
+            assert_eq!(c, code(pb::Code::InvalidArgument), "{name}");
+        }
+        // Exactly at the limits is fine.
+        alice
+            .ok(Req::PluginData(pb::PluginDataSend {
+                receivers: vec![sb],
+                data_id: "x".repeat(100),
+                data: vec![0; 1000],
+            }))
+            .await;
+        assert_eq!(plugin_msgs(&bob.quiet().await).len(), 1);
+    });
+}
+
+/// Go `session.TestPluginDataOverQUIC`: over WebTransport, delivery, the
+/// size limit, and the plugin rate bucket (plugin_message_limit/burst),
+/// which leaves pings and text on their own buckets.
+#[test]
+fn plugin_data_has_its_own_rate_bucket_over_webtransport_like_go() {
+    let f = Fixture::with(Setup {
+        quic: true,
+        config: Some(Box::new(|c| {
+            c.plugin_message_limit = 1;
+            c.plugin_message_burst = 2;
+        })),
+        ..Default::default()
+    });
+    rt().block_on(async {
+        let (mut alice, sa) = join_as(&f, "alice").await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        let (mut carol, _) = join_as(&f, "carol").await;
+        for c in [&mut alice, &mut bob, &mut carol] {
+            c.quiet().await;
+        }
+        let send = Req::PluginData(pb::PluginDataSend {
+            receivers: vec![sb, sa],
+            data_id: "pos".into(),
+            data: b"xyz".to_vec(),
+        });
+        alice.ok(send.clone()).await;
+        let heard = bob.quiet().await;
+        match plugin_msgs(&heard).as_slice() {
+            [m] => match &m.msg {
+                Some(Rsp::PluginData(p)) => {
+                    assert_eq!(
+                        (p.sender, p.data_id.as_str(), p.data.as_slice()),
+                        (sa, "pos", &b"xyz"[..])
+                    );
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("bob heard {other:?}"),
+        }
+        assert!(plugin_msgs(&alice.quiet().await).is_empty());
+        assert!(plugin_msgs(&carol.quiet().await).is_empty());
+
+        // Too long (checked by the state): the second burst token.
+        let big = Req::PluginData(pb::PluginDataSend {
+            receivers: vec![sb],
+            data_id: "pos".into(),
+            data: vec![0; 1001],
+        });
+        assert_eq!(alice.code(big).await, code(pb::Code::InvalidArgument));
+        // The bucket is empty now.
+        let mut limited = false;
+        for _ in 0..3 {
+            if alice.code(send.clone()).await == code(pb::Code::RateLimited) {
+                limited = true;
+                break;
+            }
+        }
+        assert!(limited, "plugin data never rate limited");
+        // Ping and text are on other buckets.
+        match alice
+            .exchange(Req::Ping(pb::Ping::default()))
+            .await
+            .pop()
+            .unwrap()
+            .msg
+        {
+            Some(Rsp::Pong(_)) => {}
+            other => panic!("ping while plugin-limited: {other:?}"),
+        }
+        alice
+            .ok(Req::Text(pb::TextMessageSend {
+                channel_ids: vec![0],
+                message: "still here".into(),
+                ..Default::default()
+            }))
+            .await;
+    });
+}
+
 #[test]
 fn text_is_rate_limited_per_session_and_the_flood_bucket_covers_the_rest() {
     let f = req_fixture(|_| {}, |_| {});
@@ -3007,6 +3311,102 @@ fn shutdown_removes_every_session_with_205() {
             other => panic!("{other:?}"),
         }
     });
+}
+
+/// The binary stopped with SIGTERM closes the sessions the way Go's
+/// `app.run` does: the transports first (`tsrv.Shutdown`: every session
+/// closed with 205 at once), the state after (the backend closes last). So no
+/// client hears another user's `UserRemoved` before its own session ends; a
+/// web client would take that for the user leaving (a viewer closes on the
+/// sharer's removal instead of following the share after the restart, the
+/// screenshare browser suite's restart step).
+#[test]
+fn at_sigterm_no_client_hears_the_others_removed_before_its_own_close_like_go() {
+    struct Bin(std::process::Child);
+    impl Drop for Bin {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let port = (0..100)
+        .find_map(|_| {
+            let t = TcpListener::bind("127.0.0.1:0").unwrap();
+            let p = t.local_addr().unwrap().port();
+            std::net::UdpSocket::bind(("127.0.0.1", p)).is_ok().then_some(p)
+        })
+        .expect("no port free for TCP and UDP");
+    let mut bin = Bin(
+        std::process::Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+            .args(["-listen", &format!("127.0.0.1:{port}"), "-data-dir"])
+            .arg(dir.path())
+            .arg("-mumble-classic=false")
+            .env_remove("NEO_TEST_KNOBS")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !matches!(
+        server::get_healthz("127.0.0.1", &port.to_string()),
+        Ok((200, _))
+    ) {
+        assert!(bin.0.try_wait().unwrap().is_none(), "server exited early");
+        assert!(std::time::Instant::now() < deadline, "server did not come up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    rt().block_on(async {
+        let address = format!("127.0.0.1:{port}");
+        let mut clients = Vec::new();
+        for name in ["alice", "bob", "carol"] {
+            let mut c = Client::open_at(
+                &address,
+                DialMode::WebTransport,
+                IdentityKey::generate().unwrap(),
+            )
+            .await;
+            let snap = c.join(name).await;
+            let me = sync(&snap).0.session;
+            clients.push((c, me));
+        }
+        // Everyone has seen everyone join: alice and bob read carol's delta.
+        for (c, _) in clients.iter_mut().take(2) {
+            loop {
+                if let Some(pb::server_message::Msg::UserState(u)) = c.hear().await.msg
+                    && u.name.as_deref() == Some("carol")
+                {
+                    break;
+                }
+            }
+        }
+        // SAFETY: a plain kill(2) of the child this test started.
+        assert_eq!(
+            unsafe { libc::kill(bin.0.id() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+        for (c, me) in &mut clients {
+            let mut heard = Vec::new();
+            while let Ok(Ok(b)) = tokio::time::timeout(STEP, read_message(&mut c.recv)).await {
+                if let Some(pb::server_message::Msg::UserRemoved(r)) =
+                    pb::ServerMessage::decode(b).unwrap().msg
+                {
+                    heard.push(r.session);
+                }
+            }
+            assert!(
+                heard.iter().all(|s| *s == *me),
+                "session {me} heard others removed at shutdown: {heard:?}"
+            );
+            assert_eq!(c.closed_code().await, 205);
+        }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while bin.0.try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < deadline, "no exit after SIGTERM");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
