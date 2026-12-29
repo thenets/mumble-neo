@@ -113,6 +113,8 @@ pub struct Options {
     pub admission: Arc<Admission>,
     pub handler: Handler,
     pub trusted_proxies: Vec<Cidr>,
+    /// The `Alt-Svc` value every answer carries (the web handler's), if any.
+    pub alt_svc: Option<String>,
     pub stream_kind_timeout: Duration,
     /// The relay's PING interval and idle timeout (10 s and 30 s; tests
     /// shorten them).
@@ -126,6 +128,7 @@ impl Options {
             admission,
             handler,
             trusted_proxies: Vec::new(),
+            alt_svc: None,
             stream_kind_timeout: crate::quic::DEFAULT_STREAM_KIND_TIMEOUT,
             timing: neo_transport::RelayTiming::default(),
             log: Arc::new(|_| {}),
@@ -204,7 +207,7 @@ fn is_16_byte_base64(s: &str) -> bool {
 /// `s` as Go's `%q` writes it: double quoted, `\"` and `\\`, the usual control
 /// escapes, `\xNN` for other ASCII controls, `\u` for other non-printing
 /// characters, everything else as is.
-fn go_quote(s: &str) -> String {
+pub(crate) fn go_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -311,17 +314,25 @@ impl Relay {
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        // Every answer, the 101 too, carries Alt-Svc as Go's handler wrapper
+        // sets it before the relay runs.
+        let alt = self
+            .opts
+            .alt_svc
+            .as_ref()
+            .map(|a| format!("Alt-Svc: {a}\r\n"))
+            .unwrap_or_default();
         if req.method != "GET"
             || !header_has_token(req, "Connection", "upgrade")
             || !header_has_token(req, "Upgrade", "websocket")
         {
-            return http_error(&mut io, 400, "WebSocket only").await;
+            return http_error(&mut io, 400, "WebSocket only", &alt).await;
         }
         if !header_has_token(req, "Sec-WebSocket-Protocol", RELAY_SUBPROTOCOL) {
-            return http_error(&mut io, 400, "subprotocol neo.v1 required").await;
+            return http_error(&mut io, 400, "subprotocol neo.v1 required", &alt).await;
         }
         if self.closed.load(Ordering::SeqCst) {
-            return http_error(&mut io, 503, "server shutting down").await;
+            return http_error(&mut io, 503, "server shutting down", &alt).await;
         }
         let remote = self.client_addr(peer, req);
         let host = self.forwarded_host(peer, req);
@@ -337,20 +348,20 @@ impl Relay {
             log(&format!(
                 "relay upgrade from {remote} refused: origin {origin:?} not allowed for {authority}"
             ));
-            return http_error(&mut io, 403, "origin not allowed").await;
+            return http_error(&mut io, 403, "origin not allowed", &alt).await;
         }
         if !adm.allow(remote.ip()) {
             log(&format!(
                 "relay upgrade from {remote} refused: rate limited"
             ));
-            return http_error(&mut io, 429, "too many connection attempts").await;
+            return http_error(&mut io, 429, "too many connection attempts", &alt).await;
         }
         if !adm.reserve() {
             log(&format!(
                 "relay upgrade from {remote} refused: too many unauthenticated sessions (max {})",
                 adm.max_unauthenticated()
             ));
-            return http_error(&mut io, 503, "server busy").await;
+            return http_error(&mut io, 503, "server busy", &alt).await;
         }
         // The WebSocket library's own checks come last in Go, after the
         // origin, the rate and the unauthenticated slot: a request they refuse
@@ -363,12 +374,12 @@ impl Relay {
                     "relay upgrade from {remote} failed: {}",
                     e.message
                 ));
-                return http_error_with(&mut io, 400, &e.message, e.extra).await;
+                return http_error(&mut io, 400, &e.message, &format!("{alt}{}", e.extra)).await;
             }
         };
         let accept = base64(&Sha1::digest(format!("{key}{WS_GUID}").as_bytes()));
         let head = format!(
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {RELAY_SUBPROTOCOL}\r\n\r\n"
+            "HTTP/1.1 101 Switching Protocols\r\n{alt}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {RELAY_SUBPROTOCOL}\r\n\r\n"
         );
         if io.write_all(head.as_bytes()).await.is_err() || io.flush().await.is_err() {
             adm.release();
@@ -453,13 +464,9 @@ impl Relay {
     }
 }
 
-/// `http.Error`: a plain-text status answer, then the connection closes.
-async fn http_error<IO: AsyncWrite + Unpin>(io: &mut IO, status: u16, msg: &str) {
-    http_error_with(io, status, msg, "").await
-}
-
-/// As `http_error`, with extra header lines (each ending in CRLF).
-async fn http_error_with<IO: AsyncWrite + Unpin>(io: &mut IO, status: u16, msg: &str, extra: &str) {
+/// `http.Error`: a plain-text status answer with extra header lines (each
+/// ending in CRLF), then the connection closes.
+async fn http_error<IO: AsyncWrite + Unpin>(io: &mut IO, status: u16, msg: &str, extra: &str) {
     let reason = match status {
         400 => "Bad Request",
         403 => "Forbidden",

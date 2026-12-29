@@ -1,8 +1,10 @@
 # The Rust server (`core/neo-server`)
 
-First step of the port: a binary named `mumble-neo` that answers `-version`
-and `GET /healthz` over HTTPS with the bytes the Go server sends. Nothing else
-works yet. The Go server stays the default and is unchanged.
+The port of the Go server (`server/internal`, `server/cmd/mumble-neo`): a
+binary named `mumble-neo` with the Go server's flags, HTTP API, embedded web
+client, WebTransport and WebSocket relay sessions, store and TLS modes. The
+sections below say what each part does and what is not ported yet. The Go
+server stays the reference.
 
 ## What it does
 
@@ -58,8 +60,10 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   (no hashes; `certNotAfter` from the file, or the last ACME certificate
   served).
 - **Discovery.** `info` is how a page learns the URL and the hashes. Every
-  web answer carries `Alt-Svc: h3=":PORT"; ma=86400`, and plain HTTP/3
-  requests (the web client, `/api/v1/info` over h3) are served there.
+  web answer carries `Alt-Svc: h3=":PORT"; ma=86400` (the relay's refusals
+  and its `101` too; not the `400` for an undecodable URL, which Go's
+  `net/http` sends before any handler), and plain HTTP/3 requests (the web
+  client, `/api/v1/info` over h3) are served there.
 - **Sessions: join only** (see "Sessions, authentication and state" below).
   `quic::Handler` and `relay::Handler` are filled by `session::Manager`; the
   handshake, admission and the join snapshot work, and after the join only
@@ -286,13 +290,19 @@ with every limit flag.
 ## Choosing the binary
 
 `scripts/rust-port/server-bin.sh` is the one place that maps a choice to a
-path: `SERVER_BIN=<path>`, else `SERVER_IMPL=rust` (`core/target/release/mumble-neo`),
-else Go (`server/bin/mumble-neo`). With neither variable set the answer is the
-Go binary. `server-bin.sh --build` builds the chosen one; the Rust build takes
-the version and commit from the Go binary so both print the same.
+path: `NEO_SERVER_BIN=<path>`, else `SERVER_IMPL=rust` (`core/target/release/mumble-neo`,
+or under `CARGO_TARGET_DIR`), else Go (`server/bin/mumble-neo`). With neither
+variable set the answer is the Go binary. `server-bin.sh --build` builds the
+chosen one. The Rust build is stamped as the Makefile stamps the Go one:
+`git describe --tags --always --dirty` and the 7-digit commit of the tree
+(`VERSION` / `COMMIT` or `MUMBLE_NEO_VERSION` / `MUMBLE_NEO_COMMIT` override
+them), so `-version`, `/healthz` and `/api/v1/info` name the source the
+binary was built from, and a Go and a Rust binary of one tree agree.
+`NEO_WEB_DIST=<dir>` embeds a web build from elsewhere than `server/web/dist`.
 
-Wiring the harnesses (`web/integration/run.sh` and the rest of
-`inventory.md` section 4) to this script is a later step.
+The harnesses take the binary from this resolver (`scripts/lib/neo-server-bin.sh`):
+`NEO_SERVER_BIN=<rust binary> E2E_TARGET=relay-e2e.mjs web/integration/run.sh`
+runs a browser suite against the Rust server.
 
 ## The parity command
 
@@ -303,16 +313,14 @@ and exits 0, unless `PARITY_STRICT=1`.
 | Run | Result |
 | --- | --- |
 | Go vs Go (`PARITY_CAND_BIN=server/bin/mumble-neo`) | 12 of 12 pass |
-| Go vs Rust (default, built with Go's version and commit) | 11 of 12 pass |
+| Go vs Rust, both built from one tree (version from git) | 12 of 12 pass |
 
-Not passing yet, on purpose, because the Rust server has no QUIC and no
-WebSocket relay: `api-info` differs in the two keys that describe them, the
-`relay` object and `webtransport.certNotAfter`. Everything else of that body
-is the same, `certHashes` is empty. `spa-root` (the embedded `index.html`,
-headers and all) passes. Normalised before comparing: `uptime_s`, the
-certificate hashes and the port in `/api/v1/info`. A binary built without the
-Go build's `MUMBLE_NEO_VERSION` / `MUMBLE_NEO_COMMIT` differs in the version
-cases, as it should (`server-bin.sh --build` sets them).
+`api-info` now matches key for key, `relay` and `certNotAfter` included, and
+so does the build id of the embedded client (`ui`). `spa-root` (the embedded
+`index.html`, headers and all) passes. Normalised before comparing:
+`uptime_s`, the certificate hashes, the value of `certNotAfter` (each server
+makes its own certificate) and the port in `/api/v1/info`. Binaries built
+from different trees differ in the version cases, as they should.
 
 ## HTTP and the web client
 
@@ -339,58 +347,69 @@ Code: `src/web.rs` (routing, `/healthz`, `/api/v1/info`, the app, the
   and `If-Unmodified-Since` for `-web-dir` files (an embedded file has no
   modification time, in Go either); `Range` (one range) and `If-Range`
   (`416` says `invalid range` or `invalid range: failed to overlap`, with
-  `Content-Range: bytes */size`); `412` keeps the headers set so far;
+  `Content-Range: bytes */size`); several ranges are a `206`
+  `multipart/byteranges` body as Go's `mime/multipart` writes it (a random
+  60-hex-digit boundary, each part's `Content-Range` and the file's
+  `Content-Type`), and ranges that add up to more than the file are ignored
+  (the whole file, `200`); `412` keeps the headers set so far;
   **`307`** (not 301) for a path that is not clean (`/a/../b`, `//x`) and for
   `/api`, with a body only for GET, a `Content-Type` for GET and HEAD, and
   only `Location` for other methods; `400` for a bad `%` escape (no
   `Content-Length`, as Go's own); `HEAD` as `GET` without the body; no
   `Content-Length` on `204`, `304` and the redirect to a HEAD.
-- **A deliberate difference.** A gzipped file's `Content-Type` comes from the
-  file. Go sniffs the compressed bytes when the extension is not in its table,
-  so a `.txt` or `.map` that is gzipped goes out as `application/x-gzip` beside
-  `Content-Encoding: gzip` in the Go image (distroless, no mime database): a
-  browser asking for `/THIRD_PARTY_NOTICES.txt` with `Accept-Encoding: gzip`
-  is offered a download. The Rust server sends `text/plain; charset=utf-8`.
+- **A gzipped file has the file's type.** Go used to let `ServeContent`
+  sniff the compressed bytes when the extension is not in its table, so a
+  gzipped `.txt` or `.map` went out as `application/x-gzip` beside
+  `Content-Encoding: gzip` in the Go image (distroless, no mime database),
+  and a browser offered `/THIRD_PARTY_NOTICES.txt` as a download. Both
+  servers now set the type of the uncompressed file first (Go: `serveFile`
+  and `TestSPAGzipKeepsTheFileType`), so the answers are the same.
 - **`/api/v1/info`.** Go's fields in Go's order: `name`, `version`,
   `protocol`, `webtransport` (`url` from `-public-url` or the `Host`
-  header, `certHashes`), `passwordRequired`, `maxUsers`, and `ui`, the build
-  id from `ui-build.json` (read once; absent when missing, malformed, over 64
-  characters or with a character outside `[0-9A-Za-z_-]`). CORS `*`, `OPTIONS`
-  answers `204`.
-- **Not there yet** (nothing in the server provides them): the relay
-  (`relay` in `info`, `/neo/v1/ws`), WebTransport (`certNotAfter`, the real
-  `certHashes`, `/neo/v1`) and `Alt-Svc: h3` were added since (sections
-  above); still missing: several byte ranges in one
-  request (Go sends `multipart/byteranges`; Rust sends the whole file),
-  `sessions` other than 0.
+  header, `certHashes`, `certNotAfter`), `relay`, `passwordRequired`,
+  `maxUsers`, and `ui`, the build id from `ui-build.json` (read once; absent
+  when missing, malformed, over 64 characters or with a character outside
+  `[0-9A-Za-z_-]`). CORS `*`, `OPTIONS` answers `204`. `/healthz` counts the
+  live sessions of both transports in `sessions`.
 
 ## The web parity command
 
 `scripts/rust-port/web-parity.sh` writes a fixture web client (index, hashed
 assets, wasm, woff2, source map, notices, a build id, a 10-byte file with
 fixed times), starts the Go and the Rust server on it with `-web-dir`, and
-sends 80 requests to both: the health and info endpoints with every method,
+sends 94 requests to both: the health and info endpoints with every method,
 routes, files, missing assets, path cleaning, bad escapes, gzip and its
-`q` values, ranges, and the conditional headers. It compares the status, every
-header but `Date` and `Connection`, and the body. It reads no build output of
-the real client and runs no browser.
+`q` values, single and multiple ranges, the conditional headers, and the
+relay's refusals and upgrade. It compares the status, every header but `Date`
+and `Connection`, and the body. It reads no build output of the real client
+and runs no browser.
 
-Result with the Rust binary built with Go's version and commit: 78 pass, 1
-pending (`relay-path`: Go's relay answers `/neo/v1/ws`, Rust has none yet),
-0 differ. Not compared, and listed by the script: `Alt-Svc`, the `relay` and
-`certNotAfter` keys of `/api/v1/info` and the length that depends on them, the
-bytes and length of a gzip (Go's and Rust's compressors differ; the
-decompressed body is compared), and the type of a gzipped `.txt` / `.map`
-(the deliberate difference above).
+Result, both binaries built from one tree: **94 of 94** identical. Normalised,
+and listed by the script: the values of `certHashes` and `certNotAfter` and
+the `Content-Length` of `/api/v1/info` (each server's certificate and port),
+the port in `Alt-Svc`, the random multipart boundary (same length in both),
+and the bytes of a gzip (the compressors differ; the decompressed body is
+compared). `ws-handshake-parity.sh`: 62 of 62.
 
 What the web client needs from the server, from `web/src`: `GET /api/v1/info`
 (`contracts/api.ts`, `net/info.ts`, the update check in `update/controller.ts`,
 the server info dialog), `GET /healthz` (the admin overview), the app and its
 hashed assets under `/assets/` (the wasm must be `application/wasm`),
 `/THIRD_PARTY_NOTICES.txt`, and the relay and WebTransport endpoints to join a
-server. The first three are served and compared. **The client cannot join a
-Rust server yet**, because `info` carries no `relay` and there is no QUIC.
-Browser behaviour is **unverified**: no browser test was run.
+server. All are served and compared.
+
+In a browser, against a fresh release binary with the real web build
+embedded (`NEO_WEB_DIST`, no `-web-dir`):
+
+- `scripts/rust-port/embedded-ui.test.mjs`: the page, its build id, every
+  script and style (`200`, the right type), `/api/v1/info`, no console error
+  or failed request: all 16 checks pass.
+- `relay-e2e` (`web/integration/relay-e2e.mjs` through `run.sh`, Caddy in
+  docker for scenarios 4 and 5): joins, voice, chat, the transport switches
+  and recoveries, and the address check behind the proxy (the join line is
+  Go's slog form, `msg="user joined" … addr=…`, which the suite reads) pass
+  over both transports. The avatar checks need blob streams, which the
+  session layer has not ported yet (see "Sessions" above).
 
 ## Tests
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -224,6 +225,11 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, name string)
 	if compressible(name, len(b)) {
 		w.Header().Add("Vary", "Accept-Encoding")
 		if acceptsGzip(r) {
+			// The type is the file's, set before the bytes become a gzip:
+			// ServeContent would sniff the compressed bytes for an extension
+			// its table lacks (.txt, .map on a host without a mime database)
+			// and send application/x-gzip, which a browser offers to download.
+			w.Header().Set("Content-Type", contentType(name, b))
 			b = h.gzip(name, b)
 			w.Header().Set("Content-Encoding", "gzip")
 		}
@@ -243,6 +249,15 @@ func compressible(name string, size int) bool {
 		return true
 	}
 	return false
+}
+
+// contentType is the type http.ServeContent gives the uncompressed file:
+// from the extension, else sniffed from its first bytes.
+func contentType(name string, b []byte) string {
+	if t := mime.TypeByExtension(path.Ext(name)); t != "" {
+		return t
+	}
+	return http.DetectContentType(b)
 }
 
 // acceptsGzip reports whether the request's Accept-Encoding allows gzip.

@@ -1051,8 +1051,12 @@ impl State {
             let c = &self.clients[&session];
             (c.name.clone(), c.user_id)
         };
+        // Go's slog text form (handle_auth.go), which tools read: relay-e2e
+        // finds the address a proxied client was recorded with here.
         self.log(&format!(
-            "user joined: session={session} name={name:?} fingerprint={fp} user_id={uid} addr={}",
+            "msg=\"user joined\" session={session} name={} fingerprint={} user_id={uid} addr={}",
+            slog_value(&name),
+            slog_value(&fp),
             j.addr
         ));
         JoinResult::Joined(session)
@@ -1568,6 +1572,25 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// A string attribute as Go's `slog.TextHandler` writes it: as is, or quoted
+/// (`%q`) when it is empty or holds a space, `=`, `"`, a control character or
+/// a character that is not printable.
+pub fn slog_value(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.chars().all(|c| {
+            if c.is_ascii() {
+                c == '\\' || (c.is_ascii_graphic() && c != '"' && c != '=')
+            } else {
+                !c.is_whitespace() && !c.is_control() && c != '\u{fffd}'
+            }
+        });
+    if plain {
+        s.to_string()
+    } else {
+        crate::relay::go_quote(s)
+    }
+}
+
 /// The stored form of a bootstrap token.
 pub fn token_hash(tok: &str) -> String {
     hex(&Sha256::digest(tok.as_bytes()))
@@ -1739,6 +1762,18 @@ mod tests {
         // Counted in runes, not bytes.
         assert_eq!(sanitise_name(&"é".repeat(64)).chars().count(), 64);
         assert_eq!(sanitise_name(&"é".repeat(65)).chars().count(), 64);
+    }
+
+    #[test]
+    fn log_values_are_quoted_like_slog_text() {
+        assert_eq!(slog_value("alice41"), "alice41");
+        assert_eq!(slog_value("élan"), "élan");
+        assert_eq!(slog_value(r"a\b"), r"a\b");
+        assert_eq!(slog_value(""), "\"\"");
+        assert_eq!(slog_value("bob smith"), "\"bob smith\"");
+        assert_eq!(slog_value("a=b"), "\"a=b\"");
+        assert_eq!(slog_value("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(slog_value("tab\there"), "\"tab\\there\"");
     }
 
     #[test]

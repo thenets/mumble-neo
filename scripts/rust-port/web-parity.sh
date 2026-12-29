@@ -10,9 +10,9 @@
 #   PARITY_REF_BIN / PARITY_CAND_BIN   binaries (default: server-bin.sh)
 #   PARITY_SHOW=1                      print each case's answer too
 #
-# Exit 1 when a case differs. What the Rust server does not have yet (the
-# relay and WebTransport keys of /api/v1/info) is normalised away and listed
-# at the end, not hidden.
+# Exit 1 when a case differs. What differs per server by nature (each one's
+# certificates, UDP port and multipart boundary) is normalised and listed at
+# the end, not hidden.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$root/scripts/lib/safe-rm.sh"
@@ -107,14 +107,18 @@ ask() { # name, path, curl args...
 	fi
 }
 
-# Normalised: the certificates' hashes and their expiry differ per server (each
-# makes its own), and the Alt-Svc header (its UDP port is each server's own).
-# The "relay" key of /api/v1/info is compared as it is.
+# Normalised: the certificates' hashes and expiry (each server makes its own;
+# the keys and the number of hashes are compared), the UDP port in Alt-Svc,
+# and the random multipart/byteranges boundary (60 hex digits in both, so the
+# lengths still compare). The "relay" key of /api/v1/info is compared as it is.
 norm() {
-	sed -E -e 's/,"certNotAfter":"[^"]*"//' -e 's/"certHashes":\[[^]]*\]/"certHashes":[H]/' \
-		-e '/^alt-svc:/d'
+	sed -E -e 's/"certNotAfter":"[^"]*"/"certNotAfter":"T"/' \
+		-e 's/"certHashes":\["[^"]*","[^"]*"\]/"certHashes":[H,H]/' \
+		-e 's/"certHashes":\["[^"]*"\]/"certHashes":[H]/' \
+		-e 's/^alt-svc: h3=":[0-9]+"/alt-svc: h3=":PORT"/' \
+		-e 's/[0-9a-f]{60}/BOUNDARY/g'
 }
-# The Content-Length of an /api/v1/info answer depends on those two keys.
+# The Content-Length of an /api/v1/info answer depends on the host's port.
 info_len() { case "$1" in /api/v1/info*) grep -v '^content-length:' ;; *) cat ;; esac; }
 
 lm='Tue, 02 Jan 2024 15:04:05 GMT'
@@ -200,6 +204,14 @@ cases=(
 	"range-ifrange|/assets/ten.bin|-H|Range: bytes=0-1|-H|If-Range: $lm"
 	"range-ifrange-old|/assets/ten.bin|-H|Range: bytes=0-1|-H|If-Range: Thu, 01 Jan 1970 00:00:01 GMT"
 	"range-gz|/assets/app-AbC123.js|-H|Accept-Encoding: gzip|-H|Range: bytes=0-9"
+	"range-multi|/assets/ten.bin|-H|Range: bytes=0-1,3-4"
+	"range-multi-order|/assets/ten.bin|-H|Range: bytes=3-4,0-0"
+	"range-multi-head|/assets/ten.bin|-I|-H|Range: bytes=0-1,3-4"
+	"range-multi-js|/assets/app-AbC123.js|-H|Range: bytes=0-6,8-14"
+	"range-multi-sum|/assets/ten.bin|-H|Range: bytes=0-8,1-9"
+	"range-multi-miss|/assets/ten.bin|-H|Range: bytes=2-3,50-60"
+	"range-multi-none|/assets/ten.bin|-H|Range: bytes=20-30,40-"
+	"range-multi-gz|/assets/app-AbC123.js|-H|Accept-Encoding: gzip|-H|Range: bytes=0-9,20-29"
 	"ims-same|/assets/ten.bin|-H|If-Modified-Since: $lm"
 	"ims-old|/assets/ten.bin|-H|If-Modified-Since: Thu, 01 Jan 1970 00:00:01 GMT"
 	"ims-index|/|-H|If-Modified-Since: $lm"
@@ -212,11 +224,11 @@ cases=(
 #     refusals and a real upgrade (the 101 head; curl is stopped after 1 s).
 #     The frames after the upgrade, with ping, idle and stream-kind timeouts,
 #     are covered by core/neo-server/tests/relay.rs.
-#   type_exempt: a gzipped file whose extension Go's built-in table lacks (.txt, .map):
-#     Go sniffs the compressed bytes and says application/x-gzip; Rust says what
-#     the file is. (With a host mime database, as on a Mac, Go knows .txt.)
+#   type_exempt: none now. A gzipped .txt or .map has the file's type in both
+#     (Go's handler.go sets it before compressing; it used to sniff the gzip
+#     and say application/x-gzip).
 pending=" "
-type_exempt=" notices-gz map-gz "
+type_exempt=" "
 pass=0; fail=0; failed=""; waiting=""
 for c in "${cases[@]}"; do
 	IFS='|' read -r -a parts <<<"$c"
@@ -241,7 +253,7 @@ for c in "${cases[@]}"; do
 done
 echo
 echo "web-parity: $pass passed, $fail differ, $(echo $waiting | wc -w | tr -d ' ') pending (reference $ref, candidate $cand)"
-echo "web-parity: not compared: the Content-Type of gzipped .txt/.map ($type_exempt), see the comment in this script"
-echo "web-parity: normalised, not equal: /api/v1/info webtransport.certNotAfter and certHashes, and the Alt-Svc header (each server's own certificate and UDP port)"
+[ "$type_exempt" = " " ] || echo "web-parity: Content-Type not compared:$type_exempt"
+echo "web-parity: normalised, not equal: /api/v1/info certNotAfter and certHashes values, its Content-Length, the Alt-Svc port, the multipart boundary (each server's own certificate, port and random boundary); a gzip body is compared decompressed"
 [ "$fail" -eq 0 ] || { echo "web-parity: differ:$failed"; exit 1; }
 exit 0

@@ -409,3 +409,27 @@ func TestSPAGzip(t *testing.T) {
 		}
 	}
 }
+
+// A gzipped file has the type of the file, not of its gzip: .txt and .map are
+// not in net/http's built-in table, and sniffing the compressed bytes would
+// say application/x-gzip (a browser then offers the notices as a download).
+func TestSPAGzipKeepsTheFileType(t *testing.T) {
+	h := newTestHandler(t, func(o *Options) {
+		o.Static = fstest.MapFS{
+			"index.html":              {Data: []byte("<!doctype html><title>neo</title>")},
+			"THIRD_PARTY_NOTICES.txt": {Data: bytes.Repeat([]byte("Third party notices\n"), 200)},
+			"assets/a.js.map":         {Data: bytes.Repeat([]byte(`{"version":3}`), 200)},
+		}
+	})
+	for _, target := range []string{"/THIRD_PARTY_NOTICES.txt", "/assets/a.js.map"} {
+		plain := do(h, http.MethodGet, target, "")
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.Header.Set("Accept-Encoding", "gzip")
+		gz := httptest.NewRecorder()
+		h.ServeHTTP(gz, r)
+		ct := gz.Header().Get("Content-Type")
+		if gz.Header().Get("Content-Encoding") != "gzip" || ct != plain.Header().Get("Content-Type") || !strings.HasPrefix(ct, "text/plain") {
+			t.Errorf("%s: gzipped Content-Type %q (Content-Encoding %q), uncompressed %q", target, ct, gz.Header().Get("Content-Encoding"), plain.Header().Get("Content-Type"))
+		}
+	}
+}

@@ -94,9 +94,18 @@ fn info_advertises_the_relay_and_a_client_reaches_the_server_over_it() {
         head.contains(&format!("Alt-Svc: h3=\":{port}\"; ma=86400\r\n")),
         "{head}"
     );
-    // A request for the path that is not an upgrade is answered by the relay.
-    let (code, _, body) = server::get("127.0.0.1", &port, "/neo/v1/ws", "").unwrap();
+    // A request for the path that is not an upgrade is answered by the relay,
+    // with Alt-Svc like every answer of Go's handler.
+    let (code, head, body) = server::get("127.0.0.1", &port, "/neo/v1/ws", "").unwrap();
     assert_eq!((code, body.as_str()), (400, "WebSocket only\n"));
+    assert!(
+        head.contains(&format!("Alt-Svc: h3=\":{port}\"; ma=86400\r\n")),
+        "{head}"
+    );
+    // An undecodable URL is refused before any handler, without it (net/http).
+    let (code, head, _) = server::get("127.0.0.1", &port, "/%zz", "").unwrap();
+    assert_eq!(code, 400);
+    assert!(!head.contains("Alt-Svc"), "{head}");
 
     rt().block_on(async {
         let address = format!("127.0.0.1:{port}");
@@ -155,6 +164,19 @@ fn the_origin_flags_apply_to_the_relay_too() {
     };
     assert_eq!(get("https://evil.example"), 403);
     assert_eq!(get("http://127.0.0.1"), 403);
+    // The 101 of an accepted upgrade carries Alt-Svc too.
+    let (code, head, _) = server::get(
+        "127.0.0.1",
+        &port,
+        "/neo/v1/ws",
+        &format!("{UPGRADE}Origin: https://app.example.org\r\n"),
+    )
+    .unwrap();
+    assert_eq!(code, 101, "{head}");
+    assert!(
+        head.contains(&format!("Alt-Svc: h3=\":{port}\"; ma=86400\r\n")),
+        "{head}"
+    );
 }
 
 #[test]

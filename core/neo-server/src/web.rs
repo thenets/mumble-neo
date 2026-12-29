@@ -13,14 +13,14 @@
 //!
 //! Not served here: the WebSocket relay (`/neo/v1/ws`, answered by
 //! `relay.rs` before a request reaches this module; `info` carries
-//! `"relay":{"url":"/neo/v1/ws"}` when `Options::relay` is set), WebTransport
-//! (`/neo/v1`, served on UDP by `quic.rs`; `info` carries its certificate
-//! hashes and expiry when `Options::certs` is set) and the `Alt-Svc: h3` header
-//! (`Options::alt_svc`, unset: plain HTTP/3 requests are not served, so no
-//! browser is sent there). A request for a transport path that reaches this
-//! module anyway gets the app's `index.html`.
-//! A request for several byte ranges at once gets the whole file (Go sends
-//! `multipart/byteranges`).
+//! `"relay":{"url":"/neo/v1/ws"}` when `Options::relay` is set) and
+//! WebTransport (`/neo/v1`, served on UDP by `quic.rs`; `info` carries its
+//! certificate hashes and expiry when `Options::certs` is set). Every answer
+//! carries `Options::alt_svc` (`h3=":PORT"; ma=86400` in the binary), and
+//! plain HTTP/3 requests reach this module too (`quic::WebH3`). A request for
+//! a transport path that reaches this module anyway gets the app's
+//! `index.html`. Several byte ranges at once are answered with
+//! `multipart/byteranges`, as `http.ServeContent` does.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -199,7 +199,12 @@ impl Handler {
 
     pub fn respond(&self, req: &Request) -> Response {
         let mut r = self.route(req);
-        if let Some(a) = &self.opts.alt_svc {
+        // Go sets Alt-Svc in a wrapper around its handler; an undecodable URL
+        // is answered by net/http before any handler runs, without it.
+        let raw_path = req.target.split('?').next().unwrap_or("");
+        if let Some(a) = &self.opts.alt_svc
+            && percent_decode(raw_path).is_some()
+        {
             r.set("Alt-Svc", a.clone());
         }
         r
@@ -407,10 +412,10 @@ impl Handler {
         if compressible(name, body.len()) {
             headers.push(("Vary", "Accept-Encoding".into()));
             if accepts_gzip(req.header("Accept-Encoding").unwrap_or("")) {
-                // The type comes from the file, not from its gzip: Go
-                // sniffs the compressed bytes when the extension is not in
-                // its table (a `.txt` or `.map` then goes out as
-                // application/x-gzip beside `Content-Encoding: gzip`).
+                // The type comes from the file, not from its gzip: sniffing
+                // the compressed bytes would send a `.txt` or `.map` as
+                // application/x-gzip beside `Content-Encoding: gzip`, and a
+                // browser would offer a download (Go's `serveFile` does the same).
                 let ct = mime_by_ext(name).map_or_else(|| sniff(&body), |s| s.to_string());
                 headers.push(("Content-Type", ct));
                 body = Body::Shared(self.gzip(name, &body));
@@ -723,11 +728,28 @@ fn serve_content(
     let mut body = body;
     if let Some(spec) = range {
         match parse_range(spec, size) {
-            RangeSpec::None | RangeSpec::Multiple => {}
+            RangeSpec::None => {}
             RangeSpec::One(a, b) => {
                 status = 206;
                 headers.push(("Content-Range", format!("bytes {a}-{b}/{size}")));
                 body = Body::Owned(body[a as usize..=b as usize].to_vec());
+            }
+            RangeSpec::Many(ranges) => {
+                status = 206;
+                let ctype = headers
+                    .iter()
+                    .find(|(n, _)| *n == "Content-Type")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default();
+                let boundary = random_boundary();
+                body = Body::Owned(multipart_byteranges(
+                    &body, &ranges, size, &ctype, &boundary,
+                ));
+                headers.retain(|(n, _)| *n != "Content-Type");
+                headers.push((
+                    "Content-Type",
+                    format!("multipart/byteranges; boundary={boundary}"),
+                ));
             }
             RangeSpec::NoOverlap => {
                 let mut r = plain(416, "invalid range: failed to overlap");
@@ -747,9 +769,45 @@ fn serve_content(
 enum RangeSpec {
     None,
     One(u64, u64),
-    Multiple,
+    /// Several ranges, inclusive, in the order asked: a `multipart/byteranges` answer.
+    Many(Vec<(u64, u64)>),
     NoOverlap,
     Invalid,
+}
+
+/// A `multipart/byteranges` body as Go's `mime/multipart` writer makes it for
+/// `http.ServeContent`: each part `--boundary`, its `Content-Range` and
+/// `Content-Type` (sorted, as Go writes header keys), a blank line and the
+/// bytes; parts after the first start with CRLF; `CRLF--boundary--CRLF` ends it.
+fn multipart_byteranges(
+    data: &[u8],
+    ranges: &[(u64, u64)],
+    size: u64,
+    ctype: &str,
+    boundary: &str,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, (a, b)) in ranges.iter().enumerate() {
+        if i > 0 {
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Range: bytes {a}-{b}/{size}\r\nContent-Type: {ctype}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(&data[*a as usize..=*b as usize]);
+    }
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
+}
+
+/// A multipart boundary like Go's `randomBoundary`: 30 random bytes in hex.
+fn random_boundary() -> String {
+    let mut b = [0u8; 30];
+    getrandom::fill(&mut b).expect("system randomness");
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// `Range: bytes=...` for a file of `size` bytes (Go: `parseRange`).
@@ -815,10 +873,15 @@ fn parse_range(s: &str, size: u64) -> RangeSpec {
             RangeSpec::NoOverlap
         };
     }
+    // More bytes in all the ranges than in the file: an attack or a confused
+    // client; Go ignores the header and sends the whole file.
+    if out.iter().map(|(a, b)| b - a + 1).sum::<u64>() > size {
+        return RangeSpec::None;
+    }
     match out.len() {
         0 => RangeSpec::None,
         1 => RangeSpec::One(out[0].0, out[0].1),
-        _ => RangeSpec::Multiple,
+        _ => RangeSpec::Many(out),
     }
 }
 

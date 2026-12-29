@@ -431,8 +431,9 @@ fn text_and_wasm_go_out_gzipped_to_a_client_that_accepts_it() {
 
 #[test]
 fn a_gzipped_file_keeps_the_type_of_the_file_not_of_its_gzip() {
-    // `.txt` and `.map` are not in Go's built-in table: Go sniffs the bytes it
-    // sends, and sniffs a gzip as application/x-gzip. Here the file is sniffed.
+    // `.txt` and `.map` are not in Go's built-in table, so the type is sniffed:
+    // from the file, not from its gzip (application/x-gzip), as the Go
+    // reference now does too (handler.go `serveFile`).
     let text = b"Third party notices\n".repeat(200);
     let h = handler_with(
         vec![
@@ -578,8 +579,43 @@ fn ranges() {
     assert_eq!(range("bytes=5-2").status, 416);
     assert_eq!(range("lines=1-2").status, 416);
     assert_eq!(range("bytes=a-b").status, 416);
-    // Several ranges: the whole file (Go sends multipart/byteranges).
-    assert_eq!(range("bytes=0-1,4-5").status, 200);
+    // Several ranges: multipart/byteranges, byte for byte as Go's writer
+    // makes it, with a fresh 60-hex-digit boundary each time.
+    let r = range("bytes=0-1,4-5");
+    assert_eq!(r.status, 206);
+    assert!(r.header("Content-Range").is_none());
+    let ct = r.header("Content-Type").unwrap().to_string();
+    let boundary = ct
+        .strip_prefix("multipart/byteranges; boundary=")
+        .unwrap_or_else(|| panic!("{ct}"));
+    assert!(boundary.len() == 60 && boundary.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(
+        text(&r),
+        format!(
+            "--{boundary}\r\nContent-Range: bytes 0-1/10\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n01\
+             \r\n--{boundary}\r\nContent-Range: bytes 4-5/10\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n45\
+             \r\n--{boundary}--\r\n"
+        )
+    );
+    assert_ne!(
+        range("bytes=0-1,4-5").header("Content-Type"),
+        Some(ct.as_str()),
+        "a new boundary per answer"
+    );
+    // Order kept, overlaps allowed while the parts add up to no more than the file.
+    let r = range("bytes=8-9,0-0");
+    assert_eq!(r.status, 206);
+    assert!(text(&r).contains("bytes 8-9/10") && text(&r).contains("bytes 0-0/10"));
+    assert!(text(&r).find("bytes 8-9").unwrap() < text(&r).find("bytes 0-0").unwrap());
+    // More bytes than the file in all: the range is ignored, the whole file.
+    let r = range("bytes=0-8,1-9");
+    assert_eq!((r.status, text(&r).as_str()), (200, "0123456789"));
+    // One range left after the ones that miss: a plain 206.
+    let r = range("bytes=2-3,50-60");
+    assert_eq!(
+        (r.status, r.header("Content-Range")),
+        (206, Some("bytes 2-3/10"))
+    );
     // If-Range with a date that is not the file's drops the range.
     let r = go(
         &h,

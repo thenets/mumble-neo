@@ -22,8 +22,12 @@
 # retired variable); 2 the default binary is not built yet (callers print
 # SKIP, as they always did).
 #
-# `--build` for rust compiles with the version and commit of the Go binary
-# (read from `server/bin/mumble-neo -version`), so both print the same.
+# `--build` for rust stamps the version and commit the way the Makefile stamps
+# the Go binary: `git describe --tags --always --dirty` and `git rev-parse
+# --short=7 HEAD` of this tree (VERSION / COMMIT, or MUMBLE_NEO_VERSION /
+# MUMBLE_NEO_COMMIT, override them; `dev` / `unknown` without git). So a Go
+# and a Rust binary built from one tree print the same, and a stale Go
+# binary can no longer lend the Rust one a wrong version.
 # `--build` for go is `make server`.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -59,12 +63,9 @@ if [ "${1:-}" = "--build" ]; then
 	if [ "$impl" = go ]; then
 		make -C "$root" server >&2
 	else
-		version="dev"; commit="unknown"
-		if [ -x "$go_bin" ]; then
-			line="$("$go_bin" -version)"        # mumble-neo <version> (<commit>)
-			version="$(printf '%s' "$line" | awk '{print $2}')"
-			commit="$(printf '%s' "$line" | sed -e 's/.*(//' -e 's/)$//')"
-		fi
+		version="${MUMBLE_NEO_VERSION:-${VERSION:-$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)}}"
+		commit="${MUMBLE_NEO_COMMIT:-${COMMIT:-$(git -C "$root" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)}}"
+		echo "server-bin: building the Rust server as mumble-neo $version ($commit)" >&2
 		MUMBLE_NEO_VERSION="$version" MUMBLE_NEO_COMMIT="$commit" \
 			cargo build --release --manifest-path "$root/core/Cargo.toml" -p neo-server >&2
 	fi

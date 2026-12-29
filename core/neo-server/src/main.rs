@@ -324,8 +324,9 @@ fn main() -> ExitCode {
     let c = tls.quic.clone();
     opts.certs = Some(Box::new(move || (c.hashes(), c.not_after())));
     opts.relay = true;
-    // Every answer advertises HTTP/3 on the same port (Go `AltSvc`).
-    opts.alt_svc = Some(format!("h3=\":{}\"; ma=86400", udp.port()));
+    // Every answer, the relay's too, advertises HTTP/3 on the same port (Go `AltSvc`).
+    let alt_svc = format!("h3=\":{}\"; ma=86400", udp.port());
+    opts.alt_svc = Some(alt_svc.clone());
     let m = sessions.clone();
     opts.sessions = Some(Box::new(move || m.sessions()));
     let handler = std::sync::Arc::new(web::Handler::new(opts));
@@ -346,6 +347,7 @@ fn main() -> ExitCode {
     qopts.http = Some(std::sync::Arc::new(quic::WebH3(handler.clone())));
     let mut ropts = relay::Options::new(admission, sessions.relay_handler());
     ropts.log = log.clone();
+    ropts.alt_svc = Some(alt_svc);
     // Validated by cli::parse already.
     ropts.trusted_proxies = relay::parse_trusted_proxies(&a.trusted_proxies).unwrap_or_default();
     let relay = relay::Relay::new(ropts);
