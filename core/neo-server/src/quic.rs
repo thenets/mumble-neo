@@ -59,6 +59,41 @@ const MAX_CLOSE_MESSAGE: usize = 1024;
 /// Streams waiting for the layer above to accept them.
 const ACCEPT_QUEUE: usize = 16;
 
+/// How often a session's send window follows its congestion window.
+const SEND_WINDOW_TICK: Duration = Duration::from_millis(10);
+/// What a session may hold past its congestion window: one packet, under the
+/// video estimator's `INSTANT_BYTES`, so a write that finds room is rare.
+const SEND_WINDOW_SLACK: u64 = 1200;
+/// The least send window (quinn's smallest congestion window is two packets).
+const SEND_WINDOW_FLOOR: u64 = 4 * 1200;
+
+/// The send window for a congestion window of `cwnd` bytes.
+///
+/// quic-go (the Go server) returns from a stream write once the data is in
+/// packets, which the congestion window paces: on a full link writes wait
+/// for acknowledgements, and the video relay times them to measure the link
+/// (video.rs, `Estimator`) and adapts. quinn returns once the data is in
+/// its connection buffer, bounded only by the send window (megabytes by
+/// default): writes never waited, the relay saw no slow link and kept a
+/// viewer on a layer its link could not carry, frames piling up unsent. A
+/// send window that follows the congestion window makes writes wait the way
+/// quic-go's do. Datagrams have a buffer of their own and are not held.
+fn send_window(cwnd: u64) -> u64 {
+    cwnd.saturating_add(SEND_WINDOW_SLACK).max(SEND_WINDOW_FLOOR)
+}
+
+/// Keeps `conn`'s send window at its congestion window until it closes.
+async fn follow_congestion_window(conn: wtransport::quinn::Connection) {
+    let mut tick = tokio::time::interval(SEND_WINDOW_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = conn.closed() => return,
+            _ = tick.tick() => conn.set_send_window(send_window(conn.stats().path.cwnd)),
+        }
+    }
+}
+
 /// Stream reset codes the transport uses (Go: `StreamCode*`).
 pub const STREAM_CODE_BAD_KIND: u32 = 1;
 pub const STREAM_CODE_KIND_TIMEOUT: u32 = 2;
@@ -357,6 +392,7 @@ async fn serve_request(req: SessionRequest, shared: Arc<Shared>) {
             return;
         }
     };
+    tokio::spawn(follow_congestion_window(conn.quic_connection().clone()));
     let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
     let (session, tasks) = Session::new(conn, remote, authority, origin, shared.clone(), id);
     {
@@ -727,6 +763,19 @@ pub fn ip_of(a: SocketAddr) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_window_follows_the_congestion_window() {
+        // One packet of slack, never enough for the video estimator to take
+        // a write as "the window had room" (video.rs INSTANT_BYTES).
+        assert!(SEND_WINDOW_SLACK < 2400);
+        assert_eq!(send_window(100_000), 100_000 + SEND_WINDOW_SLACK);
+        assert_eq!(send_window(14_720), 14_720 + SEND_WINDOW_SLACK);
+        // quinn's least congestion window still leaves room to send.
+        assert_eq!(send_window(2_400), SEND_WINDOW_FLOOR);
+        assert_eq!(send_window(0), SEND_WINDOW_FLOOR);
+        assert_eq!(send_window(u64::MAX), u64::MAX);
+    }
 
     /// webtransport-go's `webtransportCodeToHTTPCode`: 0 is the first code,
     /// and every value whose offset is 30 mod 31 (grease) is skipped.
