@@ -10,6 +10,7 @@ pub mod cli;
 pub mod config;
 pub mod gopath;
 pub mod meta;
+pub mod monitor;
 pub mod opus;
 pub mod opusnorm;
 pub mod origin;

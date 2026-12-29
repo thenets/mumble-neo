@@ -28,10 +28,17 @@
 //! are dropped and its stream reset with 0x11. A viewer that stops watching
 //! has its stream reset with 0x13 and its queue dropped at once.
 //!
-//! **Simpler than Go:** there is no bandwidth estimate (every up step is a
-//! probe), no queue-delay down step, no stepping between temporal layers
-//! (only the cap bounds them), the switch up is break-before-make, and there
-//! is no transcoded layer.
+//! Each viewer's task keeps Go's bandwidth estimate (`adapt.go`
+//! `estimator`, [`Estimator`]): the bytes of the writes inside a run of
+//! back-to-back writes, once the run has gone `SAMPLE_SKIP` (two round
+//! trips when longer), over the time those writes took. The status window
+//! reports it, and an up step waits while a fresh estimate (measured within
+//! `ESTIMATE_MAX_AGE`) is short of `UP_HEADROOM` times the next layer's base
+//! bitrate (Go `up`); without a fresh one the step is a probe.
+//!
+//! **Simpler than Go:** no queue-delay down step, no stepping between
+//! temporal layers (only the cap bounds them), the switch up is
+//! break-before-make, and there is no transcoded layer.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -119,6 +126,11 @@ pub type BoxUniWrite = Box<dyn UniWrite>;
 #[async_trait]
 pub trait Out: Send + Sync {
     async fn open(&self, kind: Kind) -> Result<BoxUniWrite, String>;
+    /// The viewer's round trip time (zero: unknown): the estimator waits
+    /// two of them into a run of writes before it measures (Go `sink.RTT`).
+    fn rtt(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// How the relay reaches the state owner. Neither may block.
@@ -178,9 +190,8 @@ pub struct ShareIn {
     pub viewers: Vec<ViewerIn>,
 }
 
-/// What [`Relay::viewer_state`] reports about one viewer (Go `ViewerState`,
-/// without the bandwidth estimate this relay does not keep).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What [`Relay::viewer_state`] reports about one viewer (Go `ViewerState`).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewerState {
     /// The layer of the stream the viewer is fed (-1 before its first
     /// keyframe), the layer it is switching to (`layer` when not
@@ -188,6 +199,8 @@ pub struct ViewerState {
     pub layer: i32,
     pub target: i32,
     pub max_temporal: i32,
+    /// The viewer's bandwidth estimate in bits/s (0: none yet).
+    pub estimate: f64,
 }
 
 pub struct Input {
@@ -202,17 +215,205 @@ pub struct Input {
     pub shares: Vec<ShareIn>,
 }
 
-/// Counters, for tests and the status window.
+/// One kind's counters, for tests and the status window (Go `Relay.stats`).
 #[derive(Default)]
 pub struct Stats {
+    /// Frames accepted from sharers; frames queued to viewers.
     pub frames: AtomicU64,
     pub forwarded: AtomicU64,
+    /// Reset GOPs (bad header, frame or GOP rule); streams for a share that
+    /// is not the sender's live one; GOPs reset for the bandwidth limit.
     pub invalid: AtomicU64,
     pub wrong_share: AtomicU64,
     pub over_bandwidth: AtomicU64,
+    /// Viewer streams reset with 0x11 (a keyframe found the viewer behind)
+    /// and 0x12 (its queue overflowed, or a write failed).
+    pub superseded: AtomicU64,
     pub congested: AtomicU64,
+    /// Per-viewer layer steps, and the viewer streams that changed layer.
+    pub steps_down: AtomicU64,
+    pub steps_up: AtomicU64,
+    pub switches: AtomicU64,
+    /// Share audio bodies received, deliveries, bodies refused, deliveries
+    /// a sink refused (screen shares only).
+    pub audio: AtomicU64,
     pub audio_forwarded: AtomicU64,
     pub audio_dropped: AtomicU64,
+    pub audio_send_errors: AtomicU64,
+}
+
+impl Stats {
+    fn bump(c: &AtomicU64) {
+        c.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A copy of the counters.
+    pub fn snapshot(&self) -> StatsSnapshot {
+        let l = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        StatsSnapshot {
+            frames: l(&self.frames),
+            forwarded: l(&self.forwarded),
+            invalid: l(&self.invalid),
+            over_bandwidth: l(&self.over_bandwidth),
+            wrong_share: l(&self.wrong_share),
+            superseded: l(&self.superseded),
+            congested: l(&self.congested),
+            steps_down: l(&self.steps_down),
+            steps_up: l(&self.steps_up),
+            switches: l(&self.switches),
+            audio: l(&self.audio),
+            audio_forwarded: l(&self.audio_forwarded),
+            audio_dropped: l(&self.audio_dropped),
+            audio_send_errors: l(&self.audio_send_errors),
+            ..StatsSnapshot::default()
+        }
+    }
+}
+
+/// The cumulative counters of one kind of share (Go `video.Stats`). The
+/// transcoder ones stay 0: there is no transcoded layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatsSnapshot {
+    pub frames: u64,
+    pub forwarded: u64,
+    pub invalid: u64,
+    pub over_bandwidth: u64,
+    pub wrong_share: u64,
+    pub superseded: u64,
+    pub congested: u64,
+    pub steps_down: u64,
+    pub steps_up: u64,
+    pub switches: u64,
+    pub transcode_starts: u64,
+    pub transcode_frames: u64,
+    pub transcode_invalid: u64,
+    /// Transcoders running now.
+    pub transcoders: u32,
+    pub audio: u64,
+    pub audio_forwarded: u64,
+    pub audio_dropped: u64,
+    pub audio_send_errors: u64,
+}
+
+// --- the bandwidth estimate (Go adapt.go) --------------------------------------
+
+/// The least bytes in one bandwidth sample (Go `Tuning.SampleBytes`).
+const SAMPLE_BYTES: usize = 16 << 10;
+/// How long a run of back-to-back writes goes before its writes count
+/// (Go `Tuning.SampleSkip`; two round trips when longer).
+const SAMPLE_SKIP: Duration = Duration::from_millis(100);
+/// An estimate older than this no longer holds an up step back (Go
+/// `Tuning.EstimateMaxAge`).
+const ESTIMATE_MAX_AGE: Duration = Duration::from_secs(10);
+/// The estimate must be this many times the next layer's need (Go
+/// `Tuning.UpHeadroom`).
+const UP_HEADROOM: f64 = 1.3;
+/// A sample's duration from below: a write that took no measurable time
+/// measures a very fast path, not an infinite one (Go `minSampleTime`).
+const MIN_SAMPLE_TIME: Duration = Duration::from_micros(100);
+/// A write of at least this much (two packets) that takes under
+/// `MIN_SAMPLE_TIME` found the congestion window with room (Go
+/// `instantBytes`).
+const INSTANT_BYTES: usize = 2400;
+/// A sample more than this many times the estimate is rising and does not
+/// make the estimate fresh (Go `risingSample`).
+const RISING_SAMPLE: f64 = 1.3;
+/// Caps the estimate (bits/s).
+const MAX_ESTIMATE: f64 = 1e10;
+
+/// Turns timed writes into a bandwidth estimate in bits/s (Go
+/// `estimator`).
+///
+/// A write to a QUIC stream returns once its data is in packets, and the
+/// connection sends at once while its congestion window has room: a write
+/// that fits the window takes no time whatever the link's rate, and so does
+/// the start of a backlog. Only once the window is full do writes go at the
+/// pace the viewer's acknowledgements come back, which is the link's rate.
+/// So a write counts only inside a run of back-to-back writes (each frame
+/// waiting when the write before it ended), and only once that run has been
+/// going for `skip`. A viewer whose link has room never fills its window,
+/// so its estimate is not refreshed and gets old; nor does a sample well
+/// above the estimate refresh it (the link carries more than was known).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Estimator {
+    est: f64,
+    /// Of the last sample that was not rising.
+    at: Option<Instant>,
+    acc_bytes: usize,
+    acc_time: Duration,
+    samples: u32,
+    /// The run of back-to-back writes under way: since when, and whether
+    /// its writes count yet.
+    run_start: Option<Instant>,
+    counting: bool,
+}
+
+impl Estimator {
+    /// The estimate in bits/s (0: none yet).
+    pub fn estimate(&self) -> f64 {
+        self.est
+    }
+
+    /// Ends the run of back-to-back writes: the link may have drained
+    /// meanwhile (the queue went empty), or a write failed.
+    pub fn break_run(&mut self) {
+        self.run_start = None;
+        self.counting = false;
+    }
+
+    /// Records a write of `n` bytes from `start` to `end`, the next of the
+    /// run under way (a new one when there is none).
+    pub fn write(
+        &mut self,
+        n: usize,
+        start: Instant,
+        end: Instant,
+        skip: Duration,
+        sample_bytes: usize,
+    ) {
+        let run_start = *self.run_start.get_or_insert(start);
+        if !self.counting {
+            // From the end of the first write that ends `skip` into the
+            // run on, the window is full: what is written is what the link
+            // carried.
+            self.counting = end.saturating_duration_since(run_start) >= skip;
+            return;
+        }
+        let took = end.saturating_duration_since(start);
+        if n >= INSTANT_BYTES && took < MIN_SAMPLE_TIME {
+            // Several packets taken at once: the window has room after all.
+            // The run starts over.
+            (self.run_start, self.counting) = (Some(end), false);
+            return;
+        }
+        self.acc_bytes += n;
+        self.acc_time += took;
+        if self.acc_bytes < sample_bytes {
+            return;
+        }
+        let rate = (self.acc_bytes as f64 * 8.0 / self.acc_time.max(MIN_SAMPLE_TIME).as_secs_f64())
+            .min(MAX_ESTIMATE);
+        let rising = self.samples > 0 && rate > RISING_SAMPLE * self.est;
+        self.est = if self.samples == 0 {
+            rate
+        } else {
+            (self.est + rate) / 2.0
+        };
+        self.samples += 1;
+        if !rising {
+            self.at = Some(end);
+        }
+        (self.acc_bytes, self.acc_time) = (0, Duration::ZERO);
+    }
+
+    /// Whether the estimate was measured (by a sample that was not rising)
+    /// within `max_age` of `now`.
+    pub fn fresh(&self, now: Instant, max_age: Duration) -> bool {
+        self.samples > 0
+            && self
+                .at
+                .is_some_and(|at| now.saturating_duration_since(at) < max_age)
+    }
 }
 
 /// Why share audio was not relayed. None is fatal.
@@ -268,6 +469,8 @@ struct Live {
     inner: Mutex<LiveInner>,
     last_ask: Mutex<[Option<Instant>; MAX_LAYERS]>,
     hooks: Arc<HookCell>,
+    /// The relay's counters of this kind.
+    stats: Arc<Stats>,
 }
 
 impl Live {
@@ -430,6 +633,11 @@ struct Ladder {
     up_wait: Duration,
     /// Keyframes to ask for with the next frame relayed (a bit per layer).
     ask: u8,
+    /// Each layer's base temporal layer bitrate (Go `need(l, 0)`): an up
+    /// step needs a fresh estimate of `UP_HEADROOM` times it.
+    base_need: [f64; MAX_LAYERS],
+    /// The viewer's bandwidth estimate, fed by its task's writes.
+    est: Estimator,
 }
 
 /// The calm period before an up step (Go `Tuning.UpStable`).
@@ -480,9 +688,17 @@ impl Ladder {
             last_down: None,
             up_wait: UP_STABLE,
             ask: 0,
+            base_need: [0.0; MAX_LAYERS],
+            est: Estimator::default(),
         };
         l.apply(live, cap);
         l.target = l.target.max(l.cap_layer);
+        for (i, n) in l.base_need.iter_mut().enumerate() {
+            if let Some(layer) = live.layers.get(i) {
+                let t = layer.temporal.clamp(1, MAX_TEMPORAL_LAYERS) as usize;
+                *n = f64::from(layer.bitrate) * temporal_share(t, 0);
+            }
+        }
         l
     }
 
@@ -514,8 +730,8 @@ impl Ladder {
     /// One step down after an overflow (Go `down(now, true)`): cancel a
     /// switch up still waiting for its keyframe, else target the next
     /// smaller layer. A first step down soon after a step up is that probe
-    /// failing: the next one waits longer.
-    fn down(&mut self, now: Instant) {
+    /// failing: the next one waits longer. Whether it stepped.
+    fn down(&mut self, now: Instant) -> bool {
         let unmade = match self.cur {
             Some(c) if self.target < c => {
                 self.target = c;
@@ -525,7 +741,7 @@ impl Ladder {
                 self.target += 1;
                 false
             }
-            _ => return,
+            _ => return false,
         };
         if let Some(up) = self.last_up
             && now.duration_since(up) < UP_RETRY_WINDOW
@@ -539,11 +755,13 @@ impl Ladder {
         }
         self.last_down = Some(now);
         self.calm = now;
+        true
     }
 
-    /// One step up after a calm period (Go `up` with no fresh estimate:
-    /// always a probe): target the next larger layer, within the cap and
-    /// not paused; the layer to ask a keyframe of.
+    /// One step up after a calm period (Go `up`): target the next larger
+    /// layer, within the cap and not paused, unless a fresh estimate is
+    /// short of `UP_HEADROOM` times its base bitrate (without one the step
+    /// is a probe); the layer to ask a keyframe of.
     fn up(&mut self, now: Instant, active: u8) -> Option<usize> {
         if self.dropping || self.cur != Some(self.target) {
             return None;
@@ -568,6 +786,11 @@ impl Ladder {
         if next < self.cap_layer || active & bit(next) == 0 {
             return None;
         }
+        if self.est.fresh(now, ESTIMATE_MAX_AGE)
+            && self.base_need[next] * UP_HEADROOM > self.est.estimate()
+        {
+            return None;
+        }
         self.target = next;
         self.last_up = Some(now);
         self.calm = now;
@@ -582,6 +805,13 @@ struct Pushed {
     congested: bool,
     /// Ask the sharer for keyframes of these layers (a bit each).
     asks: u8,
+    /// For the counters: a keyframe found the viewer behind (its stream is
+    /// reset with 0x11), the viewer stepped down or up, its stream changed
+    /// layer.
+    superseded: bool,
+    stepped_down: bool,
+    stepped_up: bool,
+    switched: bool,
 }
 
 /// The share of a layer's bitrate its temporal layers 0..=t carry, by the
@@ -738,6 +968,7 @@ impl Forwarder {
                 if l.cur != Some(layer) {
                     if l.cur.is_some() {
                         l.calm = now; // a switch
+                        out.switched = true;
                     }
                     l.cur = Some(layer);
                 }
@@ -758,13 +989,14 @@ impl Forwarder {
             let mut q = self.queue.lock().unwrap();
             if key && (q.bytes > 0 || q.writing.is_some_and(|w| w < layer)) {
                 self.flush(&mut q, RESET_SUPERSEDED);
+                out.superseded = true;
             }
             if q.bytes > 0 && q.bytes + n > self.limit {
                 self.flush(&mut q, RESET_CONGESTION);
                 drop(q);
                 l.dropping = true;
                 l.in_gop = None;
-                l.down(now);
+                out.stepped_down = l.down(now);
                 out.congested = true;
                 out.asks |= bit(l.target);
                 return out;
@@ -781,6 +1013,7 @@ impl Forwarder {
         }
         if let Some(t) = l.up(now, active) {
             out.asks |= bit(t);
+            out.stepped_up = true;
         }
         out
     }
@@ -885,10 +1118,14 @@ fn lost(
         let mut l = ladder.lock().unwrap();
         l.dropping = true;
         l.in_gop = None;
+        l.est.break_run();
         flush(flushed, &mut queue.lock().unwrap(), RESET_CONGESTION);
-        l.down(Instant::now());
+        if l.down(Instant::now()) {
+            Stats::bump(&live.stats.steps_down);
+        }
         l.target
     };
+    Stats::bump(&live.stats.congested);
     live.ask(target);
 }
 
@@ -969,6 +1206,10 @@ async fn forward(t: Task) {
     // The last flush whose reset was applied.
     let mut seen = 0;
     'run: loop {
+        if rx.is_empty() {
+            // Waiting for the next frame: the link may drain meanwhile.
+            ladder.lock().unwrap().est.break_run();
+        }
         let Some(Some(item)) = or_gone!(rx.recv()) else {
             break 'run;
         };
@@ -1024,6 +1265,9 @@ async fn forward(t: Task) {
                     q.bytes = q.bytes.saturating_sub(bytes.len());
                     q.writing = Some(layer);
                 }
+                // The bytes written and when the write started, for the
+                // estimate (Go `doneWriting`).
+                let mut wrote: Option<(usize, Instant)> = None;
                 let outcome = 'frame: {
                     if usize::from(temporal) > ceil_t.load(Ordering::SeqCst) {
                         break 'frame Outcome::Ok; // queued before the cap came down
@@ -1058,6 +1302,7 @@ async fn forward(t: Task) {
                         head.push(layer as u8);
                         head.extend_from_slice(&live.next_down_gop(viewer).to_be_bytes());
                         head.extend_from_slice(&bytes);
+                        let start = Instant::now();
                         match step!(epoch, put(&mut w, &head)) {
                             Step::Gone => {
                                 w.reset(RESET_ENDED);
@@ -1069,6 +1314,7 @@ async fn forward(t: Task) {
                             }
                             Step::Done(true) => {
                                 cur = Some(Down { w, layer, gop });
+                                wrote = Some((head.len(), start));
                                 Outcome::Ok
                             }
                             Step::Done(false) => {
@@ -1079,9 +1325,13 @@ async fn forward(t: Task) {
                     } else if let Some(d) = cur.as_mut()
                         && same(d)
                     {
+                        let start = Instant::now();
                         match step!(epoch, put(&mut d.w, &bytes)) {
                             Step::Gone => Outcome::Gone,
-                            Step::Done(true) => Outcome::Ok,
+                            Step::Done(true) => {
+                                wrote = Some((bytes.len(), start));
+                                Outcome::Ok
+                            }
                             Step::Flushed => {
                                 if let Some(mut d) = cur.take() {
                                     d.w.reset(flushes.borrow().1);
@@ -1100,6 +1350,17 @@ async fn forward(t: Task) {
                     }
                 };
                 queue.lock().unwrap().writing = None;
+                {
+                    // A frame not written ends the run of back-to-back
+                    // writes.
+                    let end = Instant::now();
+                    let skip = SAMPLE_SKIP.max(2 * out.rtt());
+                    let mut l = ladder.lock().unwrap();
+                    match wrote {
+                        Some((n, start)) => l.est.write(n, start, end, skip, SAMPLE_BYTES),
+                        None => l.est.break_run(),
+                    }
+                }
                 match outcome {
                     Outcome::Ok => {}
                     Outcome::Gone => break 'run,
@@ -1140,7 +1401,8 @@ pub struct Relay {
     snap: RwLock<Arc<Snap>>,
     lives: Mutex<HashMap<u32, Arc<Live>>>,
     hooks: Arc<HookCell>,
-    pub stats: Stats,
+    /// The counters, screen shares then cameras.
+    stats: [Arc<Stats>; 2],
 }
 
 struct Frame {
@@ -1229,6 +1491,16 @@ impl Relay {
         *self.hooks.lock().unwrap() = Some(h);
     }
 
+    fn st(&self, kind: Kind) -> &Arc<Stats> {
+        &self.stats[kind as usize]
+    }
+
+    /// The counters of one kind of share (Go `KindStats`; the audio ones
+    /// are only ever set for screen shares).
+    pub fn stats(&self, kind: Kind) -> &Stats {
+        self.st(kind)
+    }
+
     fn snap(&self) -> Arc<Snap> {
         self.snap.read().unwrap().clone()
     }
@@ -1277,6 +1549,7 @@ impl Relay {
                         }),
                         last_ask: Mutex::new([None; MAX_LAYERS]),
                         hooks: self.hooks.clone(),
+                        stats: self.st(s.kind).clone(),
                     })
                 })
                 .clone();
@@ -1378,7 +1651,7 @@ impl Relay {
             Ok(Ok(b)) => b,
             Ok(Err(partial)) => {
                 if partial && let Some(e) = entry {
-                    self.stats.invalid.fetch_add(1, Ordering::Relaxed);
+                    Stats::bump(&self.st(kind).invalid);
                     e.live.strike();
                 }
                 return Some(RESET_INVALID);
@@ -1389,19 +1662,19 @@ impl Relay {
         let layer = usize::from(b[4]);
         let gop = u32::from_be_bytes([b[5], b[6], b[7], b[8]]);
         let Some(e) = entry.filter(|e| e.live.id == share) else {
-            self.stats.wrong_share.fetch_add(1, Ordering::Relaxed);
+            Stats::bump(&self.st(kind).wrong_share);
             return Some(RESET_ENDED);
         };
         let live = e.live.clone();
         match live.open_gop(layer, gop) {
             Open::Ok => {}
             Open::Closed => {
-                self.stats.wrong_share.fetch_add(1, Ordering::Relaxed);
+                Stats::bump(&self.st(kind).wrong_share);
                 return Some(RESET_ENDED);
             }
             Open::Refused => return Some(crate::quic::STREAM_CODE_REFUSED),
             Open::Invalid => {
-                self.stats.invalid.fetch_add(1, Ordering::Relaxed);
+                Stats::bump(&self.st(kind).invalid);
                 live.strike();
                 return Some(RESET_INVALID);
             }
@@ -1421,7 +1694,7 @@ impl Relay {
                     return None;
                 }
                 Err(ReadErr::Invalid) => {
-                    self.stats.invalid.fetch_add(1, Ordering::Relaxed);
+                    Stats::bump(&self.st(kind).invalid);
                     self.end_gop(&live, layer, gop, RESET_INVALID);
                     live.strike();
                     return Some(RESET_INVALID);
@@ -1440,7 +1713,7 @@ impl Relay {
                 break Some(RESET_ENDED);
             };
             if g.check(&f.data, f.key, f.temporal).is_err() {
-                self.stats.invalid.fetch_add(1, Ordering::Relaxed);
+                Stats::bump(&self.st(kind).invalid);
                 self.end_gop(&live, layer, gop, RESET_INVALID);
                 live.strike();
                 return Some(RESET_INVALID);
@@ -1449,11 +1722,11 @@ impl Relay {
                 .video
                 .allow(f.data.len() + FRAME_HEADER_MAX, Instant::now())
             {
-                self.stats.over_bandwidth.fetch_add(1, Ordering::Relaxed);
+                Stats::bump(&self.st(kind).over_bandwidth);
                 self.end_gop(&live, layer, gop, RESET_BANDWIDTH);
                 return Some(RESET_BANDWIDTH);
             }
-            self.stats.frames.fetch_add(1, Ordering::Relaxed);
+            Stats::bump(&self.st(kind).frames);
             self.relay(&live, &ce.fwd, layer, gop, &f);
         };
         self.end_gop(&live, layer, gop, code.unwrap_or(0));
@@ -1463,7 +1736,6 @@ impl Relay {
     /// Fans one validated frame of a layer's GOP out to the viewers.
     fn relay(&self, live: &Live, fwd: &[Arc<Forwarder>], layer: usize, gop: u32, f: &Frame) {
         let bytes = Arc::new(encode_frame(f));
-        let mut congested = false;
         let mut asks = 0u8;
         {
             let mut i = live.inner.lock().unwrap();
@@ -1494,18 +1766,26 @@ impl Relay {
             }
             // Holding the lock keeps the frames of the share's streams in one
             // order for every viewer.
+            let st = &live.stats;
             for w in fwd {
                 let p = w.push(layer, gop, f.key, f.temporal, &bytes, active);
-                congested |= p.congested;
                 asks |= p.asks;
+                for (c, n) in [
+                    (&st.congested, p.congested),
+                    (&st.superseded, p.superseded),
+                    (&st.steps_down, p.stepped_down),
+                    (&st.steps_up, p.stepped_up),
+                    (&st.switches, p.switched),
+                ] {
+                    if n {
+                        Stats::bump(c);
+                    }
+                }
             }
         }
-        self.stats
+        live.stats
             .forwarded
             .fetch_add(fwd.len() as u64, Ordering::Relaxed);
-        if congested {
-            self.stats.congested.fetch_add(1, Ordering::Relaxed);
-        }
         for l in (0..MAX_LAYERS).filter(|&l| asks & bit(l) != 0) {
             live.ask(l);
         }
@@ -1554,6 +1834,7 @@ impl Relay {
             layer: l.cur.map_or(-1, |c| c as i32),
             target: l.target as i32,
             max_temporal: f.ceil_t.load(Ordering::SeqCst) as i32,
+            estimate: l.est.estimate(),
         })
     }
 
@@ -1562,9 +1843,11 @@ impl Relay {
     /// order: the wire format, a live screen share, audio on, a body the
     /// size of an end-to-end encrypted frame, the audio bandwidth bucket.
     pub fn route_share_audio(&self, from: u32, body: &[u8]) -> Result<(), AudioError> {
+        let st = self.st(Kind::Screen);
+        Stats::bump(&st.audio);
         let r = self.share_audio(from, body);
         if r.is_err() {
-            self.stats.audio_dropped.fetch_add(1, Ordering::Relaxed);
+            Stats::bump(&st.audio_dropped);
         }
         r
     }
@@ -1602,8 +1885,11 @@ impl Relay {
         out.extend_from_slice(&body[1..]);
         for v in &e.viewers {
             let Some(sink) = &v.audio else { continue };
+            let st = self.st(Kind::Screen);
             if deliver(sink.as_ref(), &out).is_ok() {
-                self.stats.audio_forwarded.fetch_add(1, Ordering::Relaxed);
+                Stats::bump(&st.audio_forwarded);
+            } else {
+                Stats::bump(&st.audio_send_errors);
             }
         }
         Ok(())
@@ -2295,5 +2581,185 @@ mod tests {
             a.log.lock().unwrap().opened == 2 && b.log.lock().unwrap().writes.len() == 1
         })
         .await;
+        // Counted per viewer and kind (the share is a camera).
+        let st = r.stats(Kind::Camera).snapshot();
+        assert_eq!(st.congested, 1);
+        assert!(st.frames == 0 && st.forwarded > 0, "{st:?}");
+        assert_eq!(r.stats(Kind::Screen).snapshot(), StatsSnapshot::default());
+    }
+
+    /// Go: adapt.go's estimator. Only writes inside a run of back-to-back
+    /// writes, once the run has gone `skip`, count; samples of at least
+    /// `SAMPLE_BYTES` are averaged half old, half new.
+    #[test]
+    fn the_estimate_counts_only_writes_behind_a_full_window() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut e = Estimator::default();
+        // 4000 bytes every 16 ms: 2 Mbit/s.
+        let clock = std::cell::Cell::new(0);
+        let now = || ms(clock.get());
+        let write = |e: &mut Estimator, n: usize, took: u64| {
+            let at = clock.get();
+            e.write(n, ms(at), ms(at + took), SAMPLE_SKIP, SAMPLE_BYTES);
+            clock.set(at + took);
+        };
+        for _ in 0..7 {
+            // The run's first 100 ms (the write that ends past them
+            // included): not counted.
+            write(&mut e, 4000, 16);
+        }
+        assert_eq!(e.estimate(), 0.0);
+        for _ in 0..4 {
+            write(&mut e, 4000, 16);
+        }
+        assert_eq!(e.estimate(), 0.0, "16000 bytes: under a sample");
+        write(&mut e, 4000, 16);
+        assert_eq!(e.estimate().round(), 2_000_000.0);
+        assert!(e.fresh(now(), ESTIMATE_MAX_AGE));
+        assert!(!e.fresh(now() + ESTIMATE_MAX_AGE, ESTIMATE_MAX_AGE));
+
+        // Several packets taken at once: the window has room, the run
+        // starts over; so it does after a break.
+        write(&mut e, 4000, 0);
+        for _ in 0..5 {
+            write(&mut e, 4000, 1);
+        }
+        assert_eq!(
+            e.estimate().round(),
+            2_000_000.0,
+            "not counted: the run restarted"
+        );
+        e.break_run();
+        for _ in 0..6 {
+            write(&mut e, 4000, 32); // 1 Mbit/s; the last two count
+        }
+        assert_eq!(e.estimate().round(), 2_000_000.0);
+        for _ in 0..3 {
+            write(&mut e, 4000, 32);
+        }
+        assert_eq!(e.estimate().round(), 1_500_000.0, "half old, half new");
+
+        // A rising sample moves the estimate but does not make it fresh.
+        let fresh_at = now();
+        for _ in 0..5 {
+            write(&mut e, 4000, 4); // 8 Mbit/s
+        }
+        assert_eq!(e.estimate().round(), 4_750_000.0);
+        assert!(!e.fresh(fresh_at + ESTIMATE_MAX_AGE, ESTIMATE_MAX_AGE));
+    }
+
+    /// Go `up`: with a fresh estimate an up step needs `UP_HEADROOM` times
+    /// the next layer's base bitrate; an old one is a probe.
+    #[test]
+    fn a_fresh_estimate_holds_an_up_step_back() {
+        let r = Relay::new();
+        r.publish(input2(None));
+        let live = r.snap().by_id[&7].live.clone();
+        let t0 = Instant::now();
+        let both = bit(0) | bit(1);
+        let calm = t0 + UP_STABLE;
+        let mut l = Ladder::new(&live, Cap::default(), t0);
+        (l.cur, l.dropping) = (Some(1), false);
+        // 1.2 Mbit/s * 1.3 = 1.56 Mbit/s needed; 1 Mbit/s measured now.
+        l.est = Estimator {
+            est: 1_000_000.0,
+            at: Some(calm),
+            samples: 1,
+            ..Estimator::default()
+        };
+        assert_eq!(l.up(calm, both), None);
+        l.est.est = 1_600_000.0;
+        assert_eq!(l.up(calm, both), Some(0));
+        // An old estimate: a probe.
+        let mut l = Ladder::new(&live, Cap::default(), t0);
+        (l.cur, l.dropping) = (Some(1), false);
+        l.est = Estimator {
+            est: 1_000_000.0,
+            at: Some(t0),
+            samples: 1,
+            ..Estimator::default()
+        };
+        assert_eq!(l.up(t0 + ESTIMATE_MAX_AGE, both), Some(0));
+    }
+
+    /// A viewer connection that takes `bps` bits a second.
+    struct Paced {
+        bps: f64,
+        sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl AsyncWrite for Paced {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let bps = self.bps;
+            let s = self.sleep.get_or_insert_with(|| {
+                Box::pin(tokio::time::sleep(Duration::from_secs_f64(
+                    buf.len() as f64 * 8.0 / bps,
+                )))
+            });
+            match s.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    self.sleep = None;
+                    Poll::Ready(Ok(buf.len()))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl UniWrite for Paced {
+        fn reset(&mut self, _: u32) {}
+    }
+
+    struct PacedOut(f64);
+
+    #[async_trait]
+    impl Out for PacedOut {
+        async fn open(&self, _: Kind) -> Result<BoxUniWrite, String> {
+            Ok(Box::new(Paced {
+                bps: self.0,
+                sleep: None,
+            }))
+        }
+    }
+
+    /// Go: TestAdaptEstimateBehindACongestionWindow, in small: a viewer
+    /// whose connection takes 2 Mbit/s, fed a backlog, is estimated at
+    /// about that rate, and the status reads it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_backlogged_viewer_is_estimated_at_its_links_rate() {
+        let r = Relay::new();
+        let mut i = input(None, 1, 0, true);
+        i.shares[0].viewers.push(ViewerIn {
+            cap: Cap::default(),
+            session: 2,
+            audio: None,
+            out: Some(Arc::new(PacedOut(2_000_000.0))),
+        });
+        r.publish(i);
+        assert_eq!(r.viewer_state(7, 2).unwrap().estimate, 0.0);
+        send(&r, 1, &frame(true, 0, 5000));
+        for _ in 0..30 {
+            send(&r, 1, &frame(false, 0, 5000));
+        }
+        until("an estimate", || {
+            r.viewer_state(7, 2).unwrap().estimate > 0.0
+        })
+        .await;
+        let est = r.viewer_state(7, 2).unwrap().estimate;
+        assert!(
+            (1_500_000.0..=2_500_000.0).contains(&est),
+            "estimate {est} bit/s for a 2 Mbit/s link"
+        );
     }
 }

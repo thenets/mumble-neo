@@ -6950,6 +6950,104 @@ fn the_status_lists_live_shares_and_cameras_with_their_viewers() {
     });
 }
 
+/// Real traffic shows in the status: a few voice datagrams and a share
+/// with one viewer give each session non-zero counters, the voice and
+/// share-video kinds totals, the datagram and stream carriers and the
+/// relay's frame counters (Go: monitor fill.go, video.Relay.Stats).
+#[test]
+fn the_status_counts_real_traffic_per_session_and_kind() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        use tokio::io::AsyncWriteExt;
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut alice, sa) = join_as(&f, "alice").await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+
+        // Three voice frames, alice to bob.
+        let body: Vec<u8> = (0..60u8).collect();
+        for seq in 1..=3 {
+            alice
+                .session
+                .send_datagram(voice_datagram(0, seq, &body))
+                .unwrap();
+            assert_eq!(voice_in(&bob, 3000).await.map(|v| v.1), Some(seq));
+        }
+
+        // A share with bob watching: a keyframe and a delta go through.
+        let id = alice.start_share().await;
+        bob.say(
+            7,
+            Req::ScreenShareWatch(pb::ScreenShareWatch {
+                session: sa,
+                watch: true,
+            }),
+        )
+        .await;
+        wait_for(&mut alice, |m| match m {
+            Rsp::KeyframeRequest(k) if k.share_id == id => Some(()),
+            _ => None,
+        })
+        .await;
+        let mut up = alice
+            .session
+            .open_uni(neo_wire::StreamKind::VideoUp as u8)
+            .await
+            .unwrap();
+        let mut s = video_up_header(id, 0, 1);
+        s.extend(video_frame(KEY_FRAME, true, 0));
+        s.extend(video_frame(DELTA_FRAME, false, 66));
+        up.write_all(&s).await.unwrap();
+        up.flush().await.unwrap();
+        let (kind, down) = within(bob.session.accept_uni()).await.unwrap();
+        assert_eq!(kind, neo_wire::StreamKind::VideoDown as u8);
+        let (_, frames) = read_down(down, 2).await;
+        assert_eq!(frames.len(), 2);
+
+        // The sampler runs every second; one more sample now takes in
+        // everything above.
+        f.mgr.monitor().sample();
+        let st = admin.status().await;
+        assert_eq!(st.version, "vtest");
+        assert_eq!(st.sample_interval_ms, 1000);
+        let ld = st.load.unwrap();
+        assert!(ld.cores > 0 && ld.goroutines > 0, "{ld:?}");
+        let net = st.network.unwrap();
+        let row = |id: u32| {
+            net.sessions
+                .iter()
+                .find(|r| r.session == id)
+                .unwrap_or_else(|| panic!("session {id} not in {:?}", net.sessions))
+                .clone()
+        };
+        let (a, b) = (row(sa), row(sb));
+        assert_eq!(a.name, "alice");
+        assert_eq!(a.transport, pb::SessionTransport::Relay as i32);
+        let voice = 3 * body.len() as u64;
+        assert!(a.in_total >= voice + KEY_FRAME.len() as u64, "{a:?}");
+        assert!(b.out_total >= voice + KEY_FRAME.len() as u64, "{b:?}");
+        assert!(b.in_total > 0 && a.out_total > 0, "control: {a:?} {b:?}");
+        let kind = |n: &str| net.kinds.iter().find(|k| k.name == n).unwrap().clone();
+        let (v, sv) = (kind("voice"), kind("share-video"));
+        assert!(v.in_total >= voice && v.out_total >= voice, "{v:?}");
+        let video = (KEY_FRAME.len() + DELTA_FRAME.len()) as u64;
+        assert!(sv.in_total >= video && sv.out_total >= video, "{sv:?}");
+        assert!(kind("control").in_total > 0);
+        let total = net.total.unwrap();
+        assert!(total.in_total >= v.in_total + sv.in_total);
+        assert_eq!(net.carriers[0].name, "datagrams");
+        assert!(net.carriers[0].in_total >= voice, "{:?}", net.carriers[0]);
+        assert!(net.carriers[1].out_total >= video, "{:?}", net.carriers[1]);
+        let relay = st.relay.unwrap();
+        assert!(relay.frames >= 2 && relay.forwarded >= 2, "{relay:?}");
+
+        // The viewer is listed; loopback never fills the send window, so
+        // its estimate is 0, as in Go (video.rs tests cover a slow link).
+        let sh = st.shares.iter().find(|s| s.share_id == id).unwrap();
+        assert_eq!(sh.viewers.len(), 1);
+        assert_eq!(sh.viewers[0].session, sb);
+    });
+}
+
 // --- security and recovery (session_test.go, state/security_test.go,
 // accounts_test.go) -----------------------------------------------------------
 

@@ -308,6 +308,8 @@ pub struct Options {
     pub router: Arc<crate::voice::Router>,
     /// Gets the live shares after every change that affects video.
     pub video: Arc<crate::video::Relay>,
+    /// If set, feeds `ServerStatusGet` (load, traffic, problems, the log).
+    pub monitor: Option<Arc<crate::monitor::Monitor>>,
     /// Asks to be called again (`keyframe_tick`) after the duration, so a
     /// coalesced `KeyframeRequest` goes out without other traffic.
     pub wake: Arc<dyn Fn(std::time::Duration) + Send + Sync>,

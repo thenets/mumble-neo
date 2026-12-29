@@ -1,9 +1,13 @@
 use std::process::ExitCode;
 
 use neo_server::{
-    acme, admin, assets, certs, classic, cli, config, gopath, meta, origin, quic, relay, server,
-    session, slog, state, store, web,
+    acme, admin, assets, certs, classic, cli, config, gopath, meta, monitor, origin, quic, relay,
+    server, session, slog, state, store, web,
 };
+
+/// Counts the heap for the status window (`monitor::alloc`).
+#[global_allocator]
+static ALLOC: monitor::alloc::Counting = monitor::alloc::Counting;
 
 /// The host part of a URL (Go: `url.URL.Hostname`): no user info, no port,
 /// an IPv6 literal without its brackets; "" when there is none.
@@ -211,6 +215,56 @@ fn setup_certs(a: &cli::Args, data_dir: &std::path::Path, log: &Log) -> Result<T
     })
 }
 
+/// The served certificates for the status window's probes (Go `certInfo`):
+/// the HTTPS one (also the WebSocket relay's) and, when it is another, the
+/// QUIC one, which in development mode rotates by itself. A `-tls-cert`
+/// certificate is self-signed when its issuer is its subject (checked again
+/// when its expiry changes, that is when it was reloaded).
+fn cert_info(tls: &Tls) -> std::sync::Arc<dyn Fn() -> Vec<monitor::CertInfo> + Send + Sync> {
+    let (mode, tcp, quic, files) = (
+        tls.mode,
+        tls.tcp.clone(),
+        tls.quic.clone(),
+        tls.files.clone(),
+    );
+    let nanos = |t: Option<std::time::SystemTime>| {
+        t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i64)
+    };
+    let last = std::sync::Mutex::new((None, false));
+    std::sync::Arc::new(move || {
+        let exp = nanos(tcp.not_after());
+        let self_signed = {
+            let mut last = last.lock().unwrap();
+            if last.0 != Some(exp) {
+                let mut s = mode == "dev";
+                if let Some(f) = &files
+                    && let Ok((_, leaf)) = x509_parser::parse_x509_certificate(&f.current_der())
+                {
+                    s = leaf.issuer().as_raw() == leaf.subject().as_raw();
+                }
+                *last = (Some(exp), s);
+            }
+            last.1
+        };
+        let mut out = vec![monitor::CertInfo {
+            name: "HTTPS".into(),
+            not_after: exp,
+            self_signed,
+            rotating: false,
+        }];
+        if !std::sync::Arc::ptr_eq(&tcp, &quic) {
+            out.push(monitor::CertInfo {
+                name: "QUIC".into(),
+                not_after: nanos(quic.not_after()),
+                self_signed: mode == "dev",
+                rotating: mode == "dev",
+            });
+        }
+        out
+    })
+}
+
 /// SIGINT and SIGTERM stop the listeners (the caller then closes the
 /// sessions and the store); with `-tls-cert`, SIGHUP reloads the files, a
 /// failed reload keeping the previous certificate (Go: `run.go`).
@@ -356,7 +410,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let log: Log = slog::Logger::stderr(&a.log_level, &a.log_format).into_log();
+    // The status window's monitor taps the log from the start: its WARN and
+    // ERROR lines are kept for the window (Go: `mon.LogHandler`).
+    let mon = std::sync::Arc::new(monitor::Monitor::new(monitor::Options {
+        version: meta::VERSION.into(),
+        commit: meta::COMMIT.into(),
+        data_dir: a.data_dir.clone(),
+        ..Default::default()
+    }));
+    let log: Log = mon.log_tap(slog::Logger::stderr(&a.log_level, &a.log_format).into_log());
     // Like Go's: the data directory is created if needed and neo.db is opened
     // (and migrated) before the server listens, so a bad or too-new database
     // stops the start. The store closes, checkpointing the WAL, on exit.
@@ -373,20 +435,27 @@ fn main() -> ExitCode {
     };
     let store = std::sync::Arc::new(store);
     // Go's videoTranscoder, the first step of building the backend.
-    if let Err(e) = neo_server::transcode::resolve(
+    let transcoder = match neo_server::transcode::resolve(
         &a.video_transcode,
         &a.ffmpeg,
         cfg.video_transcode_max,
         std::env::var("PATH").ok().as_deref(),
         &log,
     ) {
-        eprintln!("mumble-neo: start backend: {e}");
-        return ExitCode::FAILURE;
-    }
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mumble-neo: start backend: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     // Channels, ACLs and bans are loaded from the store, and the admin
     // bootstrap token is armed, before anything listens.
     let mut sopts = session::Options::new(cfg, store.clone(), meta::VERSION);
     sopts.log = log.clone();
+    sopts.monitor = Some(mon.clone());
+    if transcoder.is_none() && a.video_transcode == "auto" {
+        sopts.transcode_off = Some(a.ffmpeg.clone());
+    }
     sopts.voice_tap = match neo_server::voice::tap_from_env() {
         Ok(t) => t,
         Err(e) => {
@@ -421,6 +490,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    mon.set_certs(cert_info(&tls));
     let listener = match server::bind(&a.listen) {
         Ok(l) => l,
         Err(e) => {

@@ -99,8 +99,9 @@ server stays the reference.
   without ffmpeg).
 - **`-uplink-bandwidth`** is read and reported as `ServerStatus.network
   .uplink_bits` (`session.rs`
-  `the_status_reports_the_uplink_bandwidth_flag`); Go's `monitor` figures
-  (load and traffic) are not ported, so the rest of `network` stays zero.
+  `the_status_reports_the_uplink_bandwidth_flag`), next to the traffic the
+  monitor measures (see "The status monitor"), and the uplink probe
+  compares the two like Go's.
 - **Production defaults.** The defaults are Go's (the fixture test checks
   every one), and the image's `MUMBLE_NEO_LISTEN=0.0.0.0:8443` and
   `MUMBLE_NEO_DATA_DIR=/data`, its `-healthcheck` probe (which reads the same
@@ -327,7 +328,8 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   recovery"), then unreferenced blobs unused for `-blob-gc-age` (6 h), after
   forgetting guest avatars unused for `-guest-avatar-retention` (30 days).
   The three durations are flags in Go's syntax (`720h`, `1h30m`) with Go's
-  floors. Not ported: the per-session blob byte counters of the status page.
+  floors. Blob streams count both ways in the session's `blobs` traffic of
+  the status window, like Go's.
   Tests: `tests/blobs.rs` (16, both transports for the avatar round trip, the
   refusals, the in-flight cap and the default collection age).
 
@@ -405,25 +407,71 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   their viewer counts) and each live share and camera by id (sharer, size,
   frame rate, layers with the viewers fed each, viewers with their layer,
   target and temporal ceiling from the relay, the keyframes asked for, its
-  age). Not ported: Go's `monitor` package (version, uptime, load, traffic
-  per session and kind, relay counters, problems, the log tail), so those
-  fields stay empty, as Go sends them with no monitor; `estimate_bits` is 0
-  (the relay keeps no bandwidth estimate).
+  age), and each viewer's `estimate_bits` (the relay's bandwidth estimate,
+  see "Screen shares and cameras"). The rest comes from the monitor.
+- **The status monitor** (`monitor.rs` and `monitor/`; Go:
+  `internal/monitor`). A thread samples every second (Go's `Interval`),
+  keeps 60 samples of each history, the long ones every 10th sample (180),
+  the event windows over 900 s, at most 200 sessions, the last 100 log
+  lines, and runs Go's problem probes with Go's thresholds, hold (10 s),
+  ids, texts and order; resolved problems stay 30 minutes, at most 50. It
+  fills, like Go: `sample_interval_ms`, `uptime_secs`, `version`, `commit`;
+  the overview's sessions by transport; `load` (CPU percent from
+  `getrusage`, cores, load averages, RSS, system memory, disk free and total
+  under the data directory, with their histories); `network` (the total, the
+  six kinds `voice`, `share-video`, `share-audio`, `control`, `blobs`,
+  `camera-video`, the `datagrams` and `streams` carriers, and per session,
+  busiest first: rates, totals, voice, share and camera rates, the frames
+  dropped, the online time, the name, channel, transport and QUIC round
+  trip); `relay` and `camera_relay` (frames, forwarded, invalid, over the
+  bandwidth, wrong share, superseded, congested, steps down and up,
+  switches, share audio relayed, dropped and failed); `problems`; the log
+  tail (`log`, `log_warnings`, `log_errors`, tapped from `slog` with Go's
+  attribute quoting and store-error rules). Per-session bytes are counted
+  where they cross the session: the control stream, every datagram in and
+  out (and the ones the sink drops), the voice fallback streams, video up
+  and down streams and blob streams, on the relay, QUIC and classic paths.
+  The rate-limit, voice-over-bandwidth, failed-auth, ban and slow-consumer
+  events feed the event probes. Differences from Go, where Rust has no
+  Go runtime to read:
+  - `heap_bytes` is the live bytes of a counting global allocator
+    (`monitor/alloc.rs`, installed in `main.rs`; 0 in a binary without it),
+    and the heap probe is "Large heap" ("The heap holds …").
+  - `runtime_bytes` is the RSS (Go: memory obtained from the OS).
+  - `goroutines` (and its history and the leak probe, "Threads keep
+    growing") counts the process's threads.
+  - `gc_cycles`, `gc_pause_max_us` and `gc_pause_p99_us` are 0: no GC.
+  - `actor_queue` and `actor_queue_cap` are 0: the state is a lock, not an
+    actor with a queue, so the queue probe never fires.
+  - Load averages, RSS and system memory are read on macOS as well
+    (`getloadavg`, `proc_pidinfo`, `hw.memsize`); Go only reads them on
+    Linux (`/proc`, which the port reads the same way).
+  - The overview's users and sessions by transport are counted from the
+    state when the status is asked for, not from the last sample.
+  - Transcoder counts and limits stay 0 with the transcoded layer not
+    ported; the "transcoding is off" problem gives the reason the flags
+    resolved to.
+  - The store check runs every 10 samples on its own thread, with a 5 s
+    limit (Go: a context deadline, whose message it keeps).
 
-Not ported yet: the status monitor above. Differences from Go in the
-ported requests: the client
+Differences from Go in the ported requests: the client
 address in `UserStats` is always the transport's (Go leaves it out when it
 does not parse), and a ban's `start_unix` far outside the representable
 range saturates. One known difference: Go's RE2 `\w` is ASCII,
 and the port compiles the regex with Unicode off to match, but non-ASCII
 literals and `.` over multi-byte characters behave differently.
 
-Tests: `tests/session.rs` (100 tests with the real client transport over the
+Tests: `tests/session.rs` (102 tests with the real client transport over the
 relay: handshake, snapshot contents and versions, every reject code, bans,
 registered users, bootstrap token, replacement, shutdown, ACL edits and
 their effect, `#token` groups matched with Go's case folding, kicks, ban
-lists, ping and user statistics, runtime settings, the status window, and
-the security and recovery cases below) and
+lists, ping and user statistics, runtime settings, the status window with
+real voice and share traffic counted per session and kind
+(`the_status_counts_real_traffic_per_session_and_kind`), and the security
+and recovery cases below), `monitor::tests` (Go's `monitor_test.go`: rates
+and totals, histories, load, the log tap, every probe, the clock jump,
+problem order, the sampler) and `monitor::sys::tests` (Go's `/proc`
+parsing, and this process read on macOS or Linux), and
 the unit tests in the modules (`state/requests/settings.rs` covers what the
 session tests cannot reach: bridged sessions and the QUIC and classic
 transports in the status and in `UserStats`).
@@ -643,9 +691,23 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   behind drops what is queued (0x11), as does a switch down while a larger
   frame is still being written. `publish` (called under the state lock)
   never calls the hooks: the keyframe a cap change needs is asked for with
-  the next relayed frame. Still simpler than Go: no bandwidth estimate, no
-  queue-delay steps, no temporal steps, break-before-make switches up, no
-  transcoded layer.
+  the next relayed frame.
+- **Bandwidth estimate.** Each viewer has Go's estimator (`adapt.go`): the
+  forwarder times its writes; a run of back-to-back writes (broken when the
+  viewer's queue goes empty or a write fails) counts once it has lasted the
+  skip (100 ms, or twice the round trip when larger), when the send window
+  is full and what is written is what the link carries. Writes are summed
+  until 16 KiB, a sample is their bytes over their time (at least 100 µs,
+  at most 10 Gbit/s), and the estimate is the average of the last one and
+  the new one; a write of 2400 bytes or more that took under 100 µs restarts
+  the run. A sample more than 1.3 times the estimate is rising and does not
+  refresh it. An up step is held back while a fresh estimate (under 10 s)
+  is below 1.3 times the next layer's base bitrate. The estimate is the
+  status window's `estimate_bits`; on a link that never fills the window
+  (loopback) it stays 0, as in Go. The round trip is the transport's
+  smoothed one (Go: its minimum). Still simpler than Go: no queue-delay
+  steps, no temporal steps, break-before-make switches up, no transcoded
+  layer.
 - **Limits.** `-max-video-bandwidth`, `-max-video-frame-bytes`,
   `-max-video-width`, `-max-video-height`, `-max-video-fps`,
   `-max-screen-shares-per-channel`, `-max-share-audio-bandwidth` and the
@@ -658,7 +720,9 @@ Checked against the Go reference (`server/internal/voice`, `video`):
 
 Tests: `voice::tests`, `video::tests` (a viewer connection that blocks; the
 layer ladder, switches, overflow, superseding keyframes, paused layers and
-two viewers of one share), and
+two viewers of one share with the relay counters per kind; the estimator
+over a full window, an up step held back by a fresh estimate, and a viewer
+behind a paced 2 Mbit/s link estimated at about its rate), and
 in `tests/session.rs` the token and plugin context reroutes, the camera caps,
 unwatch, stop and move over both transports, and a server started with
 tight limits over both transports; `tests/relay_bin.rs` starts the binary

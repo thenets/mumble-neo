@@ -1,12 +1,12 @@
 //! The admin status window (Go: `state/handle_status.go`): `ServerStatusGet`
 //! answers who and what is connected, the live screen shares and cameras
-//! with their layers and viewers.
+//! with their layers, viewers and each viewer's bandwidth estimate. The
+//! monitor ([`crate::monitor`]) fills load, traffic, relay counters,
+//! problems and the log; the state adds who and what is connected.
 //!
-//! Not ported: Go's `monitor` package (load, traffic per session, relay
-//! counters, problems, the log tail, version and uptime), so the reply is
-//! what Go sends without a monitor: `now_ms`, the overview (sessions by
-//! transport counted here), the shares and the cameras. The relay keeps no
-//! bandwidth estimate, so `estimate_bits` is 0.
+//! One difference from Go: the overview's sessions by transport are
+//! counted here from the joined sessions, not taken from the monitor's last
+//! sample (up to a second old), so they always agree with `users`.
 
 use super::*;
 
@@ -24,12 +24,16 @@ impl State {
         }
         self.need(call.session, store::ROOT_CHANNEL, acl::PERM_WRITE)?;
         let now = self.now();
-        let mut ov = pb::ServerStatusOverview {
-            users: self.clients.len() as u32,
-            max_users: self.cfg.max_users,
-            channels: self.chans.0.len() as u32,
-            ..Default::default()
-        };
+        let mut out = pb::ServerStatus::default();
+        match &self.opts.monitor {
+            Some(m) => m.fill(&mut out, Some(&self.cfg)),
+            None => out.now_ms = now.div_euclid(1_000_000),
+        }
+        let mut ov = out.overview.take().unwrap_or_default();
+        ov.users = self.clients.len() as u32;
+        ov.max_users = self.cfg.max_users;
+        ov.channels = self.chans.0.len() as u32;
+        (ov.sessions_quic, ov.sessions_relay, ov.sessions_classic) = (0, 0, 0);
         for c in self.clients.values() {
             match c.transport {
                 pb::SessionTransport::Quic => ov.sessions_quic += 1,
@@ -38,23 +42,29 @@ impl State {
                 pb::SessionTransport::Unspecified => {}
             }
         }
+
+        // Sessions: names, channels and round trips from the state;
+        // sessions that left since the sample are dropped.
+        if let Some(net) = out.network.as_mut() {
+            net.sessions.retain_mut(|s| {
+                let Some(c) = self.clients.get(&s.session) else {
+                    return false;
+                };
+                s.name = c.name.clone();
+                s.channel_id = c.channel as u32;
+                s.transport = c.transport as i32;
+                s.rtt_us = c.conn.stats().rtt.as_micros().min(u128::from(u32::MAX)) as u32;
+                true
+            });
+        }
+
         let (shares, n, viewers) = self.video_status(&self.shares, now);
         (ov.shares, ov.share_viewers) = (n, viewers);
         let (cameras, n, viewers) = self.video_status(&self.cameras, now);
         (ov.cameras, ov.camera_viewers) = (n, viewers);
-        let out = pb::ServerStatus {
-            now_ms: now.div_euclid(1_000_000),
-            overview: Some(ov),
-            // -uplink-bandwidth, which the status window compares the
-            // traffic with (Go: monitor fill.go); 0 when not configured.
-            network: Some(pb::ServerStatusNetwork {
-                uplink_bits: self.cfg.uplink_bandwidth,
-                ..Default::default()
-            }),
-            shares,
-            cameras,
-            ..Default::default()
-        };
+        out.overview = Some(ov);
+        out.shares = shares;
+        out.cameras = cameras;
         call.replied = true;
         self.send_msg(call.session, call.req, Out::ServerStatus(out));
         Ok(())
@@ -122,6 +132,7 @@ impl State {
                 };
                 if let Some(vs) = self.opts.video.viewer_state(id, v) {
                     (pv.layer, pv.target, pv.max_temporal) = (vs.layer, vs.target, vs.max_temporal);
+                    pv.estimate_bits = vs.estimate.max(0.0) as u64;
                     if let Some(l) = usize::try_from(vs.layer)
                         .ok()
                         .and_then(|i| ps.layers.get_mut(i))

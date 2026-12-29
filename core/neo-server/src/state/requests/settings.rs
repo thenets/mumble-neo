@@ -206,6 +206,7 @@ mod tests {
             log: Arc::new(|_| {}),
             router: Arc::new(crate::voice::Router::new()),
             video: Arc::new(crate::video::Relay::new()),
+            monitor: None,
             wake: Arc::new(|_| {}),
         })
         .unwrap()

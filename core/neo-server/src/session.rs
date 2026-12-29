@@ -29,10 +29,14 @@
 //! per session) are served by [`blobs`]; a second control stream closes the
 //! session with a protocol error.
 //!
-//! **Not ported yet:** the status counters of Go's `monitor` (traffic per
-//! session and kind, load, problems, the log tail) that `ServerStatus` would
-//! carry. A request the state does not know is answered with
-//! `CODE_UNIMPLEMENTED`, as Go answers one.
+//! Each session counts its traffic for the status window (Go `conn.ctr`,
+//! [`crate::monitor`]): control bytes both ways, datagrams and fallback
+//! bodies in, voice and share audio handed to the transport (or dropped),
+//! video streams both ways and blob streams; the manager's monitor
+//! registers the counters once the session is admitted. Refused joins, rate
+//! limited requests, slow consumers and voice over the bandwidth limit are
+//! counted as server-wide events. A request the state does not know is
+//! answered with `CODE_UNIMPLEMENTED`, as Go answers one.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,12 +54,15 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::config::Config;
+use crate::monitor::{self, Counters, Events, Monitor};
 use crate::ratelimit::Bucket;
 use crate::video::{self, BoxUniRead, BoxUniWrite, UniRead, UniWrite};
 
 mod blobs;
+mod count;
 mod link_stats;
 pub use blobs::UploadPacing;
+use count::{CountRead, CountWrite, video_kind};
 use link_stats::LinkStats;
 
 /// The control flood limit for requests other than Ping, text and plugin data.
@@ -419,25 +426,44 @@ struct SessionSink<T: Transport> {
     max: Arc<AtomicUsize>,
     fb: mpsc::Sender<Vec<u8>>,
     fb_down: Arc<AtomicBool>,
+    /// The session's traffic counters: what is handed to the transport, and
+    /// what it refused (Go `sink`).
+    ctr: Arc<Counters>,
 }
 
 impl<T: Transport> crate::voice::Sink for SessionSink<T> {
     fn send_datagram(&self, b: &[u8]) -> Result<(), crate::voice::SinkError> {
         use crate::voice::SinkError;
-        if b.len() > self.t.max_datagram_size() {
-            return Err(SinkError::TooLarge);
+        let r = if b.len() > self.t.max_datagram_size() {
+            Err(SinkError::TooLarge)
+        } else {
+            self.t.send_datagram(b).map_err(|_| SinkError::Failed)
+        };
+        match r {
+            Ok(()) => self.ctr.datagram_out(monitor::Kind::of_frame(b), b.len()),
+            Err(_) => self.ctr.dropped(),
         }
-        self.t.send_datagram(b).map_err(|_| SinkError::Failed)
+        r
     }
 
     fn send_fallback(&self, b: &[u8]) -> Result<(), crate::voice::SinkError> {
         use crate::voice::SinkError;
         if self.fb_down.load(Ordering::SeqCst) {
+            self.ctr.dropped();
             return Err(SinkError::Failed);
         }
         let mut framed = Vec::with_capacity(b.len() + 3);
         neo_wire::append_voice_stream_body(&mut framed, b);
-        self.fb.try_send(framed).map_err(|_| SinkError::Failed)
+        match self.fb.try_send(framed) {
+            Ok(()) => {
+                self.ctr.frame_out(monitor::Kind::of_frame(b), b.len());
+                Ok(())
+            }
+            Err(_) => {
+                self.ctr.dropped();
+                Err(SinkError::Failed)
+            }
+        }
     }
 
     fn max_datagram_size(&self) -> usize {
@@ -590,15 +616,29 @@ struct Handle {
     link: Arc<LinkStats>,
     /// The transport's smoothed round trip time.
     rtt: Box<dyn Fn() -> Duration + Send + Sync>,
+    /// The server's monitor, and whether this session's queue overflowed
+    /// already (counted once, Go `slowOnce`).
+    mon: Arc<Monitor>,
+    slow: AtomicBool,
 }
 
-/// Opens a session's video streams on its transport.
-struct SessionOut<T: Transport>(Arc<T>);
+/// Opens a session's video streams on its transport, counting what is
+/// written to them.
+struct SessionOut<T: Transport>(Arc<T>, Arc<Counters>);
 
 #[async_trait]
 impl<T: Transport> video::Out for SessionOut<T> {
     async fn open(&self, kind: video::Kind) -> Result<BoxUniWrite, String> {
-        self.0.open_uni(kind.down()).await
+        let w = self.0.open_uni(kind.down()).await?;
+        Ok(Box::new(CountWrite {
+            w,
+            ctr: self.1.clone(),
+            kind: video_kind(kind),
+        }))
+    }
+
+    fn rtt(&self) -> Duration {
+        self.0.rtt()
     }
 }
 
@@ -615,7 +655,12 @@ impl Conn for Handle {
         }
         match self.tx.try_send(frame) {
             Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(_)) => false,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                if !self.slow.swap(true, Ordering::Relaxed) {
+                    Events::bump(&self.mon.events.slow_consumer);
+                }
+                false
+            }
             // The writer is gone: the session is over.
             Err(mpsc::error::TrySendError::Closed(_)) => true,
         }
@@ -746,6 +791,13 @@ pub struct Options {
     /// Called after a panic while the state was locked (see
     /// [`Manager::lock`]). The default ends the process with exit code 2.
     pub state_panic: Arc<dyn Fn() + Send + Sync>,
+    /// Collects the server status (`ServerStatusGet`). `None`: `start` makes
+    /// one (version from `version`, data directory from the configuration,
+    /// the clock `now`). `start` runs its sampler either way.
+    pub monitor: Option<Arc<Monitor>>,
+    /// `-video-transcode auto` found no usable ffmpeg: the `-ffmpeg` value,
+    /// for the status window's "transcoding off" note.
+    pub transcode_off: Option<String>,
 }
 
 /// The default of [`Options::state_panic`]: exit 2, as Go's runtime does
@@ -769,6 +821,8 @@ impl Options {
             voice_tap: None,
             upload_pacing: UploadPacing::default(),
             state_panic: Arc::new(exit_on_state_panic),
+            monitor: None,
+            transcode_off: None,
         }
     }
 }
@@ -839,6 +893,8 @@ pub struct Manager {
     blobs: blobs::BlobLimits,
     pacing: UploadPacing,
     state_panic: Arc<dyn Fn() + Send + Sync>,
+    /// The status window's measurements.
+    mon: Arc<Monitor>,
 }
 
 impl Manager {
@@ -885,6 +941,13 @@ impl Manager {
         let router = Arc::new(crate::voice::Router::new());
         router.set_tap(opts.voice_tap);
         let video = Arc::new(video::Relay::new());
+        let mon = opts.monitor.clone().unwrap_or_else(|| {
+            Arc::new(Monitor::new(monitor::Options {
+                version: opts.version.clone(),
+                now: Some(opts.now.clone()),
+                ..Default::default()
+            }))
+        });
         // The state owner's wake-ups and the relay's hooks reach the manager
         // through this cell, filled once the manager exists.
         let me: Arc<std::sync::OnceLock<std::sync::Weak<Manager>>> = Arc::default();
@@ -898,6 +961,7 @@ impl Manager {
             log: opts.log.clone(),
             router: router.clone(),
             video: video.clone(),
+            monitor: Some(mon.clone()),
             wake: Arc::new(move |d| {
                 let Ok(rt) = tokio::runtime::Handle::try_current() else {
                     return;
@@ -929,10 +993,37 @@ impl Manager {
             blobs: blobs::BlobLimits::default(),
             pacing: opts.upload_pacing,
             state_panic: opts.state_panic,
+            mon,
         });
         let _ = me.set(Arc::downgrade(&m));
         m.video.set_hooks(Arc::new(StateHooks(Arc::downgrade(&m))));
+        // What the sampler reads (Go: `session.Start`'s `SetBackend`). The
+        // state has no request queue (it is a mutex), so there is no queue
+        // to report.
+        let (cfg_of, rv, rc) = (Arc::downgrade(&m), m.video.clone(), m.video.clone());
+        let store = m.store.clone();
+        m.mon.set_backend(monitor::Backend {
+            config: Some(Arc::new(move || {
+                cfg_of.upgrade().map(|m| m.lock().config().clone())
+            })),
+            video: Some(Arc::new(move || rv.stats(video::Kind::Screen).snapshot())),
+            camera: Some(Arc::new(move || rc.stats(video::Kind::Camera).snapshot())),
+            transcode_off: opts.transcode_off,
+            store_check: Some(Arc::new(move || {
+                store
+                    .get_meta(crate::store::META_SERVER_ID)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })),
+            ..Default::default()
+        });
+        m.mon.run();
         Ok(m)
+    }
+
+    /// The status window's measurements.
+    pub fn monitor(&self) -> &Arc<Monitor> {
+        &self.mon
     }
 
     /// Admitted sessions (for `/healthz`).
@@ -996,7 +1087,7 @@ impl Manager {
             }
         })
         .await;
-        let (w, mut r) = match control {
+        let (w, r) = match control {
             Ok(Some(Some(streams))) => streams,
             Ok(Some(None)) => {
                 t.close_with_error(
@@ -1014,6 +1105,18 @@ impl Manager {
                 return;
             }
         };
+        // The session's traffic, from its first control byte.
+        let ctr = Arc::new(Counters::default());
+        let mut r: BoxRead = Box::new(CountRead {
+            r,
+            ctr: ctr.clone(),
+            kind: monitor::Kind::Control,
+        });
+        let w: BoxWrite = Box::new(CountWrite {
+            w,
+            ctr: ctr.clone(),
+            kind: monitor::Kind::Control,
+        });
         let (tx, rx) = mpsc::channel(self.outbound_queue);
         let (fb_tx, fb_rx) = mpsc::channel(FALLBACK_QUEUE);
         let fb_down = Arc::new(AtomicBool::new(false));
@@ -1030,26 +1133,40 @@ impl Manager {
                 max: max_dgram.clone(),
                 fb: fb_tx,
                 fb_down: fb_down.clone(),
+                ctr: ctr.clone(),
             }),
-            video: Arc::new(SessionOut(t.clone())),
+            video: Arc::new(SessionOut(t.clone(), ctr.clone())),
             max_dgram,
             link: link.clone(),
             rtt: Box::new(move || rtt_of.rtt()),
+            mon: self.mon.clone(),
+            slow: AtomicBool::new(false),
         });
         let wtask = tokio::spawn(writer(t.clone(), h.clone(), rx, w));
 
         let admitted = self.handshake(&t, &h, &mut r, start).await;
         if let Some(session) = admitted {
+            let registered = self.mon.register(session, ctr.clone(), t.kind());
             self.admitted.fetch_add(1, Ordering::SeqCst);
             t.authenticated();
             let media = [
+                tokio::spawn(self.clone().read_datagrams(
+                    t.clone(),
+                    link.clone(),
+                    ctr.clone(),
+                    session,
+                )),
+                tokio::spawn(self.clone().accept_uni(
+                    t.clone(),
+                    link.clone(),
+                    ctr.clone(),
+                    session,
+                )),
+                tokio::spawn(fallback_writer(t.clone(), fb_rx, fb_down)),
                 tokio::spawn(
                     self.clone()
-                        .read_datagrams(t.clone(), link.clone(), session),
+                        .accept_bidi(t.clone(), h.clone(), ctr.clone(), session),
                 ),
-                tokio::spawn(self.clone().accept_uni(t.clone(), link.clone(), session)),
-                tokio::spawn(fallback_writer(t.clone(), fb_rx, fb_down)),
-                tokio::spawn(self.clone().accept_bidi(t.clone(), h.clone(), session)),
             ];
             let (reason, msg) = self.read_control(&t, &h, &mut r, session).await;
             self.lock().leave(session, reason, &msg);
@@ -1057,6 +1174,7 @@ impl Manager {
                 m.abort();
             }
             self.admitted.fetch_sub(1, Ordering::SeqCst);
+            drop(registered);
         }
         // Whatever happened, the session ends here.
         h.close(CLOSE_NORMAL, "");
@@ -1071,6 +1189,15 @@ impl Manager {
     }
 
     fn reject_with(&self, h: &Handle, rj: pb::Reject) {
+        // Refused joins, for the status window's probes (Go `countReject`).
+        use pb::RejectReason as R;
+        match R::try_from(rj.reason) {
+            Ok(R::Banned) => Events::bump(&self.mon.events.banned),
+            Ok(
+                R::WrongServerPassword | R::BadSignature | R::InvalidLinkCode | R::RegisteredOnly,
+            ) => Events::bump(&self.mon.events.auth_failed),
+            _ => {}
+        }
         let msg = pb::ServerMessage {
             msg: Some(pb::server_message::Msg::Reject(rj.clone())),
             ..Default::default()
@@ -1370,6 +1497,7 @@ impl Manager {
                 _ => limits.flood.allow(now),
             };
             if !allowed {
+                Events::bump(&self.mon.events.rate_limited);
                 if m.req != 0 {
                     self.reply(
                         h,
@@ -1439,23 +1567,30 @@ impl Manager {
         self: Arc<Self>,
         t: Arc<T>,
         link: Arc<LinkStats>,
+        ctr: Arc<Counters>,
         session: u32,
     ) {
+        use monitor::Kind;
         while let Ok(b) = t.receive_datagram().await {
             if b.is_empty() {
                 continue;
             }
             match b[0] >> 4 {
                 neo_wire::TYPE_PING => {
+                    ctr.datagram_in(Kind::Control, b.len());
                     if b.len() == neo_wire::PING_SIZE {
                         let _ = t.send_datagram(&b);
                     }
                 }
                 neo_wire::TYPE_VOICE => {
+                    ctr.datagram_in(Kind::Voice, b.len());
                     link.datagram(&b, std::time::Instant::now());
                     self.route_voice(session, &b);
                 }
-                neo_wire::TYPE_SHARE_AUDIO => self.route_voice(session, &b),
+                neo_wire::TYPE_SHARE_AUDIO => {
+                    ctr.datagram_in(Kind::ShareAudio, b.len());
+                    self.route_voice(session, &b);
+                }
                 _ => {}
             }
         }
@@ -1467,7 +1602,12 @@ impl Manager {
         let ok = if body.first().is_some_and(|b| b >> 4 == neo_wire::TYPE_SHARE_AUDIO) {
             self.video.route_share_audio(session, body).is_ok()
         } else {
-            self.router.route(session, body).is_ok()
+            let r = self.router.route(session, body);
+            // Voice refused for -max-bandwidth (the status window's probe).
+            if r == Err(crate::voice::RouteError::Bandwidth) {
+                Events::bump(&self.mon.events.voice_over_bandwidth);
+            }
+            r.is_ok()
         };
         if ok {
             self.router.tap(session, body);
@@ -1509,6 +1649,7 @@ impl Manager {
         self: Arc<Self>,
         t: Arc<T>,
         link: Arc<LinkStats>,
+        ctr: Arc<Counters>,
         session: u32,
     ) {
         let mut current: Option<tokio::task::JoinHandle<()>> = None;
@@ -1518,6 +1659,11 @@ impl Manager {
         while let Some((kind, mut r)) = t.accept_uni().await {
             while videos.try_join_next().is_some() {}
             if let Some(vk) = video::Kind::from_up(kind) {
+                let r: BoxUniRead = Box::new(CountRead {
+                    r,
+                    ctr: ctr.clone(),
+                    kind: video_kind(vk),
+                });
                 self.serve_video_up(&mut videos, &permits, session, vk, r);
                 continue;
             }
@@ -1530,8 +1676,10 @@ impl Manager {
             }
             let m = self.clone();
             let link = link.clone();
+            let ctr = ctr.clone();
             current = Some(tokio::spawn(async move {
                 while let Ok(body) = read_voice_body(&mut r).await {
+                    ctr.add_in(monitor::Kind::of_frame(&body), body.len());
                     if body.first().is_some_and(|b| b >> 4 == neo_wire::TYPE_VOICE) {
                         link.bytes(body.len(), std::time::Instant::now());
                     }
@@ -1549,7 +1697,13 @@ impl Manager {
     /// once (more are refused); a second control stream is a protocol error;
     /// any other kind is reset. The blob streams end with this task, that
     /// is with the session.
-    async fn accept_bidi<T: Transport>(self: Arc<Self>, t: Arc<T>, h: Arc<Handle>, session: u32) {
+    async fn accept_bidi<T: Transport>(
+        self: Arc<Self>,
+        t: Arc<T>,
+        h: Arc<Handle>,
+        ctr: Arc<Counters>,
+        session: u32,
+    ) {
         use crate::quic::{STREAM_CODE_BAD_KIND, STREAM_CODE_REFUSED};
         use neo_wire::StreamKind;
         let mut tasks = tokio::task::JoinSet::new();
@@ -1574,6 +1728,16 @@ impl Manager {
                         continue;
                     };
                     let (m, q) = (self.clone(), quota.clone());
+                    let w: BoxUniWrite = Box::new(CountWrite {
+                        w,
+                        ctr: ctr.clone(),
+                        kind: monitor::Kind::Blob,
+                    });
+                    let r: BoxUniRead = Box::new(CountRead {
+                        r,
+                        ctr: ctr.clone(),
+                        kind: monitor::Kind::Blob,
+                    });
                     tasks.spawn(async move {
                         m.serve_blob(kind, w, r, session, &q).await;
                         drop(slot);

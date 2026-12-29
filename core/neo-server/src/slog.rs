@@ -115,7 +115,8 @@ impl Logger {
     }
 }
 
-fn split_level(line: &str) -> (Level, &str) {
+/// A [`Log`] line's level (from its tag; none is INFO) and the rest.
+pub fn split_level(line: &str) -> (Level, &str) {
     for (tag, level) in [
         (DEBUG, Level::Debug),
         (WARN, Level::Warn),
