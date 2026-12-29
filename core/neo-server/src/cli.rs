@@ -1,9 +1,10 @@
 //! Command line, shaped like Go's `flag` package and the Go server's
 //! `MUMBLE_NEO_<NAME>` environment fallback (server/cmd/mumble-neo/env.go).
 //!
-//! Only `-version`, `-healthcheck`, `-listen` and `-data-dir` do anything in
-//! this first step. The other flags the harnesses pass to the Go server are
-//! accepted and ignored (`IGNORED`), so one harness command line serves both
+//! The flags this server acts on are the fields of [`Args`] (the TLS ones,
+//! `-tls-cert` to `-http-listen`, checked as Go's `config.Validate` checks
+//! them). The other flags the harnesses pass to the Go server are accepted
+//! and ignored (`IGNORED`), so one harness command line serves both
 //! implementations; any other flag is an error, exit 2, like Go's.
 
 pub const DEFAULT_LISTEN: &str = ":8443";
@@ -47,6 +48,21 @@ pub struct Args {
     /// `-trusted-proxies`: comma separated reverse proxy addresses or CIDRs
     /// whose `X-Forwarded-For` is believed for relay clients (default none).
     pub trusted_proxies: Vec<String>,
+    /// `-tls-cert` / `-tls-key`: a PEM chain and key for both listeners,
+    /// reloaded when the files change or on SIGHUP.
+    pub tls_cert: String,
+    pub tls_key: String,
+    /// `-acme-domains`: get certificates for these names from an ACME CA.
+    pub acme_domains: Vec<String>,
+    /// `-acme-email`: the ACME account's contact.
+    pub acme_email: String,
+    /// `-acme-directory`: the CA's directory URL ("" = Let's Encrypt).
+    pub acme_directory: String,
+    /// `-acme-http-listen`: also answer HTTP-01 challenges here (e.g. `:80`).
+    pub acme_http_listen: String,
+    /// `-http-listen`: plain HTTP on a loopback host:port, for a proxy on the
+    /// same machine that terminates TLS.
+    pub http_listen: String,
     /// The other configuration flags the session layer reads
     /// (`config::FLAGS`: `-registered-only`, `-admin-token`, `-welcome-text`,
     /// the limits, ...), as (name, value) in the order given; a flag not on
@@ -79,9 +95,18 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         allowed_origins: Vec::new(),
         allow_any_origin: false,
         trusted_proxies: Vec::new(),
+        tls_cert: String::new(),
+        tls_key: String::new(),
+        acme_domains: Vec::new(),
+        acme_email: String::new(),
+        acme_directory: String::new(),
+        acme_http_listen: String::new(),
+        http_listen: String::new(),
         session: Vec::new(),
         ignored: Vec::new(),
     };
+    let (mut tls_cert, mut tls_key, mut acme_domains, mut acme_email) = (None, None, None, None);
+    let (mut acme_directory, mut acme_http_listen, mut http_listen) = (None, None, None);
     let (mut allowed_origins, mut allow_any_origin) = (None, None);
     let mut trusted_proxies = None;
     let (mut listen, mut data_dir) = (None, None);
@@ -123,6 +148,13 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             "web-dir" => web_dir = Some(value(name)?),
             "allowed-origins" => allowed_origins = Some(value(name)?),
             "trusted-proxies" => trusted_proxies = Some(value(name)?),
+            "tls-cert" => tls_cert = Some(value(name)?),
+            "tls-key" => tls_key = Some(value(name)?),
+            "acme-domains" => acme_domains = Some(value(name)?),
+            "acme-email" => acme_email = Some(value(name)?),
+            "acme-directory" => acme_directory = Some(value(name)?),
+            "acme-http-listen" => acme_http_listen = Some(value(name)?),
+            "http-listen" => http_listen = Some(value(name)?),
             "allow-any-origin" => allow_any_origin = Some(bool_value(name, inline.as_deref())?),
             n if crate::config::flag_kind(n).is_some() => {
                 let v = if crate::config::flag_kind(n) == Some(true) {
@@ -182,6 +214,36 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         .collect();
     crate::relay::parse_trusted_proxies(&out.trusted_proxies)
         .map_err(|e| format!("-trusted-proxies: {e}"))?;
+    out.tls_cert = string(tls_cert, "tls-cert");
+    out.tls_key = string(tls_key, "tls-key");
+    out.acme_domains = string(acme_domains, "acme-domains")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    out.acme_email = string(acme_email, "acme-email");
+    out.acme_directory = string(acme_directory, "acme-directory");
+    out.acme_http_listen = string(acme_http_listen, "acme-http-listen");
+    out.http_listen = string(http_listen, "http-listen");
+    // Go `config.Validate`.
+    if out.tls_cert.is_empty() != out.tls_key.is_empty() {
+        return Err("-tls-cert and -tls-key must be given together".into());
+    }
+    if !out.acme_domains.is_empty() && !out.tls_cert.is_empty() {
+        return Err("-acme-domains and -tls-cert are mutually exclusive".into());
+    }
+    if !out.http_listen.is_empty() {
+        let loopback = split_host_port(&out.http_listen)
+            .and_then(|(h, _)| h.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| ip.is_loopback());
+        if !loopback {
+            return Err(format!(
+                "-http-listen {:?}: want a loopback address and port (e.g. 127.0.0.1:8080): plain HTTP must never leave the machine",
+                out.http_listen
+            ));
+        }
+    }
     out.allow_any_origin = match allow_any_origin {
         Some(b) => b,
         None => match from_env("allow-any-origin") {
@@ -271,6 +333,70 @@ mod tests {
         let a = parse(&[], &no_env).unwrap();
         assert_eq!((a.listen.as_str(), a.data_dir.as_str()), (":8443", "data"));
         assert!(!a.version && !a.healthcheck);
+    }
+
+    /// The TLS flags, their `MUMBLE_NEO_*` fallbacks and Go's checks.
+    #[test]
+    fn tls_flags_like_go() {
+        let env = |k: &str| (k == "MUMBLE_NEO_ACME_EMAIL").then(|| "ops@example.com".to_string());
+        let a = parse(
+            &v(&[
+                "-acme-domains",
+                " voice.example.com, b.example.com ,",
+                "-acme-directory",
+                "https://acme.example/dir",
+                "-acme-http-listen",
+                ":80",
+                "-http-listen",
+                "[::1]:8080",
+            ]),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(a.acme_domains, ["voice.example.com", "b.example.com"]);
+        assert_eq!(a.acme_email, "ops@example.com");
+        assert_eq!(a.acme_directory, "https://acme.example/dir");
+        assert_eq!(
+            (a.acme_http_listen.as_str(), a.http_listen.as_str()),
+            (":80", "[::1]:8080")
+        );
+        assert!(a.ignored.is_empty());
+
+        let a = parse(&v(&["-tls-cert", "c.pem", "-tls-key=k.pem"]), &no_env).unwrap();
+        assert_eq!(
+            (a.tls_cert.as_str(), a.tls_key.as_str()),
+            ("c.pem", "k.pem")
+        );
+
+        for (args, want) in [
+            (
+                &["-tls-key", "k.pem"][..],
+                "-tls-cert and -tls-key must be given together",
+            ),
+            (
+                &[
+                    "-acme-domains",
+                    "a.example",
+                    "-tls-cert",
+                    "c",
+                    "-tls-key",
+                    "k",
+                ],
+                "-acme-domains and -tls-cert are mutually exclusive",
+            ),
+            (
+                &["-http-listen", "192.168.1.10:80"],
+                "want a loopback address",
+            ),
+            (&["-http-listen", ":8080"], "want a loopback address"),
+            (
+                &["-http-listen", "localhost:8080"],
+                "want a loopback address",
+            ),
+        ] {
+            let e = parse(&v(args), &no_env).unwrap_err();
+            assert!(e.contains(want), "{args:?}: {e}");
+        }
     }
 
     #[test]

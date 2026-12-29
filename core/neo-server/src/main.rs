@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use neo_server::{
-    assets, certs, cli, config, meta, origin, quic, relay, server, session, store, web,
+    acme, assets, certs, cli, config, meta, origin, quic, relay, server, session, store, web,
 };
 
 /// What the HTTP handler needs from the command line and the store: the name
@@ -44,6 +44,150 @@ fn cert_hosts(a: &cli::Args) -> Vec<String> {
         }
     }
     hosts
+}
+
+type Log = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The certificate sources of the two listeners (Go `setupCerts`).
+struct Tls {
+    mode: &'static str,
+    tcp: std::sync::Arc<dyn certs::Source>,
+    quic: std::sync::Arc<dyn certs::Source>,
+    protocols: Vec<&'static str>,
+    /// `-tls-cert`: reloaded on SIGHUP.
+    files: Option<std::sync::Arc<certs::FileSource>>,
+    acme: Option<std::sync::Arc<acme::Acme>>,
+}
+
+fn setup_certs(a: &cli::Args, data_dir: &std::path::Path, log: &Log) -> Result<Tls, String> {
+    if !a.acme_domains.is_empty() {
+        let dir = data_dir.join("acme");
+        let mut o = acme::Options::new(a.acme_domains.clone(), dir.clone());
+        o.email = a.acme_email.clone();
+        o.directory = a.acme_directory.clone();
+        o.http01 = !a.acme_http_listen.is_empty();
+        o.log = log.clone();
+        let src = acme::Acme::new(o)?;
+        log(&format!(
+            "tls: ACME for {} (cache {})",
+            a.acme_domains.join(","),
+            dir.display()
+        ));
+        return Ok(Tls {
+            mode: "acme",
+            tcp: src.clone(),
+            quic: src.clone(),
+            protocols: acme::TCP_PROTOCOLS.to_vec(),
+            files: None,
+            acme: Some(src),
+        });
+    }
+    if !a.tls_cert.is_empty() {
+        let src = certs::FileSource::new(
+            std::path::Path::new(&a.tls_cert),
+            std::path::Path::new(&a.tls_key),
+        )?;
+        src.watch(certs::FILE_POLL, log.clone());
+        log(&format!(
+            "tls: certificate files {} (not after {})",
+            a.tls_cert,
+            certs::rfc3339(src.not_after_time())
+        ));
+        return Ok(Tls {
+            mode: "files",
+            tcp: src.clone(),
+            quic: src.clone(),
+            protocols: certs::TCP_PROTOCOLS.to_vec(),
+            files: Some(src),
+            acme: None,
+        });
+    }
+    // Development: one long-lived self-signed TCP certificate in
+    // <data-dir>/tls (accept the browser warning once) and a rotating QUIC
+    // certificate pinned by hash.
+    let tcp = server::dev_source(&data_dir.join("tls"), &cert_hosts(a))?;
+    let quic = certs::Rotating::new(certs::RotatingOptions {
+        hosts: cert_hosts(a),
+        ..Default::default()
+    })?;
+    Ok(Tls {
+        mode: "dev",
+        tcp,
+        quic,
+        protocols: certs::TCP_PROTOCOLS.to_vec(),
+        files: None,
+        acme: None,
+    })
+}
+
+/// SIGINT and SIGTERM stop the listeners (the caller then closes the
+/// sessions and the store); with `-tls-cert`, SIGHUP reloads the files, a
+/// failed reload keeping the previous certificate (Go: `run.go`).
+fn watch_signals(
+    stops: Vec<std::sync::Arc<tokio::sync::Notify>>,
+    files: Option<std::sync::Arc<certs::FileSource>>,
+    log: Log,
+) {
+    let _ = std::thread::Builder::new()
+        .name("neo-signals".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                #[cfg(unix)]
+                {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    let (Ok(mut term), Ok(mut int)) = (
+                        signal(SignalKind::terminate()),
+                        signal(SignalKind::interrupt()),
+                    ) else {
+                        return;
+                    };
+                    // Without -tls-cert SIGHUP keeps its default action, as
+                    // in Go.
+                    let mut hup = match &files {
+                        Some(_) => signal(SignalKind::hangup()).ok(),
+                        None => None,
+                    };
+                    loop {
+                        tokio::select! {
+                            _ = term.recv() => break,
+                            _ = int.recv() => break,
+                            Some(()) = async {
+                                match hup.as_mut() {
+                                    Some(h) => h.recv().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => {
+                                if let Some(f) = &files {
+                                    match f.reload() {
+                                        Ok(()) => log(&format!(
+                                            "SIGHUP: tls certificate reloaded (not after {})",
+                                            certs::rfc3339(f.not_after_time())
+                                        )),
+                                        Err(e) => log(&format!(
+                                            "SIGHUP: tls certificate reload failed; keeping the previous one: {e}"
+                                        )),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = files;
+                    let _ = tokio::signal::ctrl_c().await;
+                }
+                for s in &stops {
+                    s.notify_one();
+                }
+            });
+        });
 }
 
 /// The configuration the session layer reads: Go's defaults, then the flags
@@ -143,26 +287,13 @@ fn main() -> ExitCode {
             }
         }
     };
-    let certs = match certs::Rotating::new(certs::RotatingOptions {
-        hosts: cert_hosts(&a),
-        ..Default::default()
-    }) {
-        Ok(c) => c,
+    let tls = match setup_certs(&a, data_dir, &log) {
+        Ok(t) => t,
         Err(e) => {
             eprintln!("mumble-neo: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let mut opts = web_options(&a, &store, assets);
-    let c = certs.clone();
-    opts.certs = Some(Box::new(move || (c.hashes(), Some(c.not_after()))));
-    opts.relay = true;
-    let m = sessions.clone();
-    opts.sessions = Some(Box::new(move || m.sessions()));
-    let handler = std::sync::Arc::new(web::Handler::new(opts));
-    if !handler.ui_build().is_empty() {
-        eprintln!("mumble-neo: web client ui_build={}", handler.ui_build());
-    }
     let listener = match server::bind(&a.listen) {
         Ok(l) => l,
         Err(e) => {
@@ -178,6 +309,29 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let plain = if a.http_listen.is_empty() {
+        None
+    } else {
+        match server::bind(&a.http_listen) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("mumble-neo: -http-listen: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+    let mut opts = web_options(&a, &store, assets);
+    let c = tls.quic.clone();
+    opts.certs = Some(Box::new(move || (c.hashes(), c.not_after())));
+    opts.relay = true;
+    // Every answer advertises HTTP/3 on the same port (Go `AltSvc`).
+    opts.alt_svc = Some(format!("h3=\":{}\"; ma=86400", udp.port()));
+    let m = sessions.clone();
+    opts.sessions = Some(Box::new(move || m.sessions()));
+    let handler = std::sync::Arc::new(web::Handler::new(opts));
+    if !handler.ui_build().is_empty() {
+        eprintln!("mumble-neo: web client ui_build={}", handler.ui_build());
+    }
     // One admission state for WebTransport and the relay: the per-IP rate and
     // the cap on sessions in their handshake count both together.
     let admission = std::sync::Arc::new(origin::Admission::new(
@@ -186,11 +340,12 @@ fn main() -> ExitCode {
         quic::DEFAULT_CONNECT_BURST,
         quic::DEFAULT_MAX_UNAUTH,
     ));
-    let mut qopts = quic::Options::new(udp, certs, sessions.quic_handler());
+    let mut qopts = quic::Options::new(udp, tls.quic.clone(), sessions.quic_handler());
     qopts.admission = Some(admission.clone());
     qopts.log = log.clone();
+    qopts.http = Some(std::sync::Arc::new(quic::WebH3(handler.clone())));
     let mut ropts = relay::Options::new(admission, sessions.relay_handler());
-    ropts.log = log;
+    ropts.log = log.clone();
     // Validated by cli::parse already.
     ropts.trusted_proxies = relay::parse_trusted_proxies(&a.trusted_proxies).unwrap_or_default();
     let relay = relay::Relay::new(ropts);
@@ -206,28 +361,62 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    eprintln!(
-        "mumble-neo (rust) {} listening on https://{}",
-        meta::version_line(meta::VERSION, meta::COMMIT),
-        a.listen
-    );
-    for f in &a.ignored {
-        eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
-    }
-    let tcp_tls = match server::dev_tls_config(data_dir, &cert_hosts(&a)) {
-        Ok(cfg) => cfg,
+    let tcp_tls = match certs::tcp_tls_config(tls.tcp.clone(), &tls.protocols) {
+        Ok(cfg) => std::sync::Arc::new(cfg),
         Err(e) => {
             eprintln!("mumble-neo: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let result = server::serve_until_with(
-        listener,
-        handler,
-        Some(relay),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        tcp_tls,
+    let tcp_stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut stops = vec![tcp_stop.clone()];
+    if let Some(l) = plain {
+        let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+        stops.push(stop.clone());
+        if let Ok(addr) = l.local_addr() {
+            eprintln!("mumble-neo: plain HTTP for a reverse proxy on {addr}");
+        }
+        let (h, r) = (handler.clone(), relay.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = server::serve_plain_until(l, h, Some(r), stop) {
+                eprintln!("mumble-neo: http: {e}");
+            }
+        });
+    }
+    if let Some(acme) = &tls.acme {
+        if !a.acme_http_listen.is_empty() {
+            let l = match server::bind(&a.acme_http_listen) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("mumble-neo: acme http-01: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+            stops.push(stop.clone());
+            let h = std::sync::Arc::new(acme.http01());
+            std::thread::spawn(move || {
+                if let Err(e) = server::serve_plain_until(l, h, None, stop) {
+                    eprintln!("mumble-neo: acme http-01: {e}");
+                }
+            });
+        }
+        // The TCP listener is bound: TLS-ALPN-01 connections wait in its
+        // backlog until the accept loop below runs.
+        acme.start();
+    }
+    watch_signals(stops, tls.files.clone(), log);
+    eprintln!(
+        "mumble-neo (rust) {} listening on https://{} (tls {})",
+        meta::version_line(meta::VERSION, meta::COMMIT),
+        a.listen,
+        tls.mode
     );
+    for f in &a.ignored {
+        eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
+    }
+    let result = server::serve_until_with(listener, handler, Some(relay), tcp_stop, tcp_tls);
+    eprintln!("mumble-neo: shutting down");
     sessions.shutdown();
     quic.shutdown();
     if let Err(e) = store.close() {

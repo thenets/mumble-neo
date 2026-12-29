@@ -11,9 +11,9 @@ works yet. The Go server stays the default and is unchanged.
   `unknown`, like Go's).
 - `-listen` (default `:8443`) and `-data-dir`, also from `MUMBLE_NEO_<NAME>`;
   the command line wins. `-data-dir` is read and not used yet.
-- HTTPS with a self-signed certificate made at every start. HTTP/1.1, one
-  request per connection, no HTTP/2. HTTP/3 and WebTransport are on UDP
-  (next section).
+- HTTPS with the certificate of the TLS mode (development pair, `-tls-cert`
+  files or ACME; see "TLS, HTTP/2 and HTTP/3" below), HTTP/1.1 with
+  keep-alive and HTTP/2. HTTP/3 and WebTransport are on UDP (next section).
 - The HTTP API and the web client, as `server/internal/web` does them (see
   "HTTP and the web client" below): `/healthz`, `/api/v1/info`, a JSON 404
   for other `/api/...` paths, and the single-page app for everything else.
@@ -32,13 +32,16 @@ works yet. The Go server stays the default and is unchanged.
 A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
 `wtransport`), as `server/internal/transport` does it:
 
-- **Session path.** The WebTransport CONNECT at `/neo/v1` only; any other path
-  is refused with 404. QUIC idle timeout 30 s, keepalive 10 s, datagrams on.
-- **Before the upgrade**, in Go's order: the `Origin` (same host as the
-  `:authority`, `-allowed-origins`, or anything with `-allow-any-origin`; no
-  Origin at all passes) else 403; the per-IP rate (2/s, burst 10) else 429;
-  at most 100 sessions still in their handshake else a refusal (**429 here,
-  503 in Go**: the HTTP/3 layer cannot send 503).
+- **Session path.** The WebTransport CONNECT at `/neo/v1`; any other request
+  (a plain `GET`, a CONNECT elsewhere) goes to the web handler, as Go's
+  `serveHTTP` does. QUIC idle timeout 30 s, keepalive 10 s, datagrams on.
+- **Before the upgrade**, in Go's order: 503 "server shutting down" while it
+  stops; the `Origin` (same host as the `:authority`, `-allowed-origins`, or
+  anything with `-allow-any-origin`; no Origin at all passes) else 403
+  "origin not allowed"; the per-IP rate (2/s, burst 10) else 429 "too many
+  connection attempts"; at most 100 sessions still in their handshake else
+  503 "server busy". Bodies and headers are Go's `http.Error` (message and a
+  newline, `text/plain; charset=utf-8`, `nosniff`).
 - **Streams.** The first byte of every client stream is its kind, read within
   10 s. An unknown kind, a kind not valid for that direction, no byte in time,
   or no one accepting is reset with stream code 1, 1, 2 or 3 and never reaches
@@ -51,12 +54,12 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   valid 13 days (`NotBefore` an hour back), a new one every 24 h, current and
   next both published. `/api/v1/info` then has `webtransport.certHashes`
   (base64 SHA-256 of the DER, current first) and `certNotAfter` (RFC 3339
-  UTC). Certificates from files (`-tls-cert`) and ACME are **not ported**; the
-  TCP listener keeps its own throwaway certificate.
-- **Discovery.** `info` on TCP is how a page learns the URL and the hashes. No
-  `Alt-Svc` is sent: `wtransport` answers only the WebTransport CONNECT, so
-  plain HTTP/3 requests (the web client, `/api/v1/info` over h3) are **not
-  served** and a browser following `h3=` would find nothing.
+  UTC). With `-tls-cert` or ACME the QUIC listener uses that source too
+  (no hashes; `certNotAfter` from the file, or the last ACME certificate
+  served).
+- **Discovery.** `info` is how a page learns the URL and the hashes. Every
+  web answer carries `Alt-Svc: h3=":PORT"; ma=86400`, and plain HTTP/3
+  requests (the web client, `/api/v1/info` over h3) are served there.
 - **Sessions: join only** (see "Sessions, authentication and state" below).
   `quic::Handler` and `relay::Handler` are filled by `session::Manager`; the
   handshake, admission and the join snapshot work, and after the join only
@@ -79,7 +82,7 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
   policy, per-IP token bucket, unauthenticated-session cap) is built in `main`
   and handed to both listeners, so a client cannot double its budget by
   switching transports. Order: Origin 403, rate 429, cap 503 (WebTransport
-  answers the cap with 429: its CONNECT layer has no 503), and only then the
+  answers the same, with the same bodies), and only then the
   WebSocket version and key (400), as in Go: a malformed key costs a rate
   token and briefly a slot. The key must be base64 of 16 bytes and appear
   once. Details and the differential: `ws-handshake-parity.md`.
@@ -111,6 +114,74 @@ the certificate by hash against a listener per test: path, origin, rate, cap,
 stream kinds, datagrams, close codes, shutdown, rotation) and `quic_bin.rs`
 (the binary: `info` → hashes → session, and the origin flags). Run them with
 `cargo test -p neo-server`; each test starts and stops its own server.
+
+## TLS, HTTP/2 and HTTP/3 (`server.rs`, `certs.rs`, `acme.rs`, `main.rs`)
+
+Go's `app/run.go` (`setupCerts`, the `http.Server`) and `internal/certs`.
+
+- **TLS modes.** Chosen as Go's `TLSMode` does:
+  - *dev* (no flag): the TCP certificate is the long-lived self-signed pair
+    in `<data-dir>/tls/dev-cert.pem` and `dev-key.pem` (Go's place, so a
+    moved data directory keeps it and a client's pin); QUIC uses the
+    rotating source.
+  - *files* (`-tls-cert`, `-tls-key`, given together): both listeners. The
+    files are polled every 10 s (modification time and size) and read again
+    on SIGHUP; a reload that fails is logged and the old pair stays. A key
+    that is not the certificate's stops the start.
+  - *acme* (`-acme-domains`, exclusive with `-tls-cert`; `-acme-email`,
+    `-acme-directory`, default Let's Encrypt): both listeners, one
+    certificate per domain. The cache in `<data-dir>/acme` (0700) is
+    autocert's `DirCache` format: `acme_account+key` (`EC PRIVATE KEY`) and a
+    file per domain (its `EC PRIVATE KEY`, then the chain), written 0600
+    through a rename. TLS-ALPN-01 runs on the TCP listener (ALPN `h2`,
+    `http/1.1`, `acme-tls/1`); with `-acme-http-listen` (say `:80`) HTTP-01
+    is answered there and tried after TLS-ALPN-01, as autocert does, and any
+    other request is redirected to HTTPS (302; 400 "Use HTTPS" for methods
+    other than GET and HEAD). **Difference**: autocert gets a certificate
+    during the first handshake that names the domain; here a thread gets
+    them at start and renews each 30 days before it expires (autocert's
+    `RenewBefore`), retrying after a failure from 1 minute up to an hour.
+    rustls resolves certificates synchronously, so until the first one
+    arrives a handshake for the domain fails (as in Go when issuance
+    fails). The client is RFC 8555 (JWS ES256, nonces, badNonce retried),
+    the CA checked against the system roots.
+- **TCP listener.** TLS 1.2 and 1.3. ALPN `h2` is served by the `h2` crate
+  (250 concurrent streams, Go's default; 1 MiB of headers; a GOAWAY after
+  2 minutes idle); otherwise HTTP/1.1 with keep-alive, Go's limits: the
+  handshake and each request head within 10 s (`ReadHeaderTimeout`), 2
+  minutes between requests (`IdleTimeout`), 1 MiB (+4 KiB) of headers else
+  431, 400 for a malformed request line, version, header line or a missing
+  `Host`. A request body up to 256 KiB is skipped to keep the connection;
+  a bigger or chunked one closes it after the answer. After a 400 or 431
+  the server drains for half a second before it closes (Go's
+  `closeWriteAndWait`), so the answer is not lost to a reset. The relay
+  path over HTTP/2 answers 400 "WebSocket only" (it is HTTP/1.1 only).
+- **`-http-listen`**: the same handler and relay in plain HTTP/1.1 on a
+  loopback address only (anything else exits 2), for a TLS-terminating
+  proxy on the same machine.
+- **HTTP/3.** A local `wtransport` patch (`core/vendor/wtransport/PATCH.md`)
+  hands requests other than CONNECT to the web handler (`quic::WebH3`: Host
+  from `:authority`, `Date`, `Content-Length`, no body for HEAD), lets a
+  refused CONNECT carry any status and a body, and keeps the connection of
+  a refused request open up to 10 s so its answer is not lost to the close.
+  wtransport takes one session request per QUIC connection (a browser opens
+  one per session).
+- **Signals.** SIGINT and SIGTERM stop the listeners, then the sessions,
+  the QUIC endpoint and the store close, exit 0. SIGHUP is caught only with
+  `-tls-cert` (otherwise its default action, as in Go).
+
+Tests, each with its own servers: `tests/tls.rs` (HTTP/1.1 keep-alive,
+pipelining, body skip, 431/400, the 10 s header timeout, HTTP/2 with 400
+requests at once and the 250-stream setting, file certificates reloaded and
+a bad reload kept), `tests/h3.rs` (a raw HTTP/3 client: `GET`/`HEAD` of the
+web handler with `Alt-Svc`, the CONNECT refusals 403, 429 and 503 with Go's
+bodies), `tests/acme.rs` (a mini ACME CA in the test: TLS-ALPN-01, the
+HTTP-01 fallback, renewal, retries, autocert's cache files and a restart
+from the cache), `tests/tls_bin.rs` (the binary: `-tls-cert` on both
+listeners, SIGHUP, SIGTERM, `-http-listen`, the flag checks, the dev pair in
+`<data-dir>/tls`). `scripts/rust-port/acme-cache-roundtrip.sh` moves an ACME
+cache both ways: autocert serves the Rust server's cache, and the Rust
+server serves a cache Go wrote, with no CA reachable.
 
 ## Sessions, authentication and state (`session.rs`, `state.rs`, `acl.rs`, `config.rs`)
 
@@ -288,7 +359,8 @@ Code: `src/web.rs` (routing, `/healthz`, `/api/v1/info`, the app, the
   answers `204`.
 - **Not there yet** (nothing in the server provides them): the relay
   (`relay` in `info`, `/neo/v1/ws`), WebTransport (`certNotAfter`, the real
-  `certHashes`, `/neo/v1`), `Alt-Svc: h3`, several byte ranges in one
+  `certHashes`, `/neo/v1`) and `Alt-Svc: h3` were added since (sections
+  above); still missing: several byte ranges in one
   request (Go sends `multipart/byteranges`; Rust sends the whole file),
   `sessions` other than 0.
 

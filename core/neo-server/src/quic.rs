@@ -2,15 +2,21 @@
 //!
 //! A QUIC endpoint on the same host:port as the TCP listener takes the HTTP/3
 //! `CONNECT` of a WebTransport session at `/neo/v1` (the vendored `wtransport`
-//! does the HTTP/3 and WebTransport framing). Before a session is accepted:
+//! does the HTTP/3 and WebTransport framing). In Go's order (`serveHTTP`):
 //!
-//!   1. the path must be `/neo/v1`, else HTTP 404;
-//!   2. the `Origin` must pass the [`OriginPolicy`], else HTTP 403;
-//!   3. the client address must have a token in the per-IP bucket (2 a second,
+//!   1. a request for another path goes to the web handler ([`Options::http`],
+//!      else 404): plain HTTP/3 `GET`s (`/api/v1/info`, the web client) are
+//!      answered there too, which is what the `Alt-Svc` the TCP listener
+//!      advertises promises;
+//!   2. while the server shuts down, HTTP 503 "server shutting down";
+//!   3. the `Origin` must pass the [`OriginPolicy`], else HTTP 403;
+//!   4. the client address must have a token in the per-IP bucket (2 a second,
 //!      burst 10), else HTTP 429;
-//!   4. fewer than `max_unauthenticated` sessions may still be in their
-//!      handshake, else the CONNECT is refused with 429 (Go answers 503; the
-//!      HTTP/3 layer here has no way to send that status).
+//!   5. fewer than `max_unauthenticated` sessions may still be in their
+//!      handshake, else HTTP 503 "server busy".
+//!
+//! Refusals carry Go's `http.Error` body (the message and a newline, plain
+//! text, `nosniff`).
 //!
 //! An accepted session becomes a [`Session`]: the kind byte of every client
 //! stream is read (10 s at most) and the stream handed out by kind, so the
@@ -18,11 +24,6 @@
 //! `:authority`/`Origin` of the CONNECT are exposed. The handler is called once
 //! per session, on its own task; the session is closed with code 0 when it
 //! returns. QUIC idle timeout 30 s, keepalive 10 s, datagrams on.
-//!
-//! Not here: plain HTTP/3 requests (`GET /api/v1/info` over h3). `wtransport`
-//! answers only the WebTransport CONNECT, so the web client and its API are
-//! served on TCP, and `Alt-Svc` is not advertised (a browser that followed it
-//! would find no HTTP/3 web server). The WebSocket relay is not ported either.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -37,7 +38,9 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use wtransport::endpoint::SessionRequest;
 use wtransport::{Connection, Endpoint, RecvStream, SendStream, ServerConfig, VarInt};
 
-use crate::certs::Rotating;
+use wtransport::http::{HttpHandler, HttpRequest, HttpResponse};
+
+use crate::certs::Source;
 use crate::origin::{Admission, OriginPolicy};
 
 /// The WebTransport endpoint (Go: `SessionPath`).
@@ -68,7 +71,10 @@ pub type Handler = Arc<dyn Fn(Arc<Session>) -> HandlerFuture + Send + Sync>;
 pub struct Options {
     /// The UDP address to bind (the TCP listener's host:port).
     pub listen: SocketAddr,
-    pub certs: Arc<Rotating>,
+    pub certs: Arc<dyn Source>,
+    /// Plain HTTP/3 requests, and CONNECTs to another path (Go
+    /// `Options.HTTP`); `None` answers those 404.
+    pub http: Option<Arc<dyn HttpHandler>>,
     pub origin: OriginPolicy,
     pub handler: Handler,
     pub connect_rate: f64,
@@ -86,10 +92,11 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn new(listen: SocketAddr, certs: Arc<Rotating>, handler: Handler) -> Options {
+    pub fn new(listen: SocketAddr, certs: Arc<dyn Source>, handler: Handler) -> Options {
         Options {
             listen,
             certs,
+            http: None,
             origin: OriginPolicy::default(),
             handler,
             connect_rate: DEFAULT_CONNECT_RATE,
@@ -107,6 +114,7 @@ impl Options {
 struct Shared {
     admission: Arc<Admission>,
     handler: Handler,
+    http: Option<Arc<dyn HttpHandler>>,
     kind_timeout: Duration,
     log: Arc<dyn Fn(&str) + Send + Sync>,
     closed: AtomicBool,
@@ -127,7 +135,7 @@ pub struct Server {
 impl Server {
     /// Binds the UDP socket and starts accepting on a runtime of its own.
     pub fn start(opts: Options) -> Result<Server, String> {
-        let tls = opts.certs.tls_config()?;
+        let tls = crate::certs::quic_tls_config(opts.certs.clone())?;
         let cfg = ServerConfig::builder()
             .with_bind_address(opts.listen)
             .with_custom_tls(tls)
@@ -147,6 +155,9 @@ impl Server {
             Endpoint::server(cfg).map_err(|e| format!("listen udp {}: {e}", opts.listen))?
         };
         let addr = endpoint.local_addr().map_err(|e| e.to_string())?;
+        if let Some(h) = &opts.http {
+            endpoint.set_http_handler(h.clone());
+        }
         let admission = opts.admission.unwrap_or_else(|| {
             Arc::new(Admission::new(
                 opts.origin,
@@ -158,6 +169,7 @@ impl Server {
         let shared = Arc::new(Shared {
             admission,
             handler: opts.handler,
+            http: opts.http,
             kind_timeout: opts.stream_kind_timeout,
             log: opts.log,
             closed: AtomicBool::new(false),
@@ -283,26 +295,44 @@ async fn serve_request(req: SessionRequest, shared: Arc<Shared>) {
     let origin = req.origin().unwrap_or("").to_string();
     let authority = req.authority().to_string();
     if req.path() != SESSION_PATH {
-        return req.not_found().await;
+        let Some(http) = &shared.http else {
+            return req.not_found().await;
+        };
+        let resp = http.handle(&HttpRequest {
+            method: "CONNECT".into(),
+            path: req.path().to_string(),
+            authority: authority.clone(),
+            headers: req.headers().clone(),
+            remote,
+        });
+        let headers: Vec<(&str, &str)> = resp
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        return req.respond(resp.status, &headers, &resp.body).await;
+    }
+    if shared.closed.load(Ordering::SeqCst) {
+        return http_error(req, 503, "server shutting down").await;
     }
     if !shared.admission.check_origin(&origin, &authority) {
         (shared.log)(&format!(
             "webtransport CONNECT from {remote} refused: origin {origin:?} not allowed for {authority}"
         ));
-        return req.forbidden().await;
+        return http_error(req, 403, "origin not allowed").await;
     }
     if !shared.admission.allow(remote.ip()) {
         (shared.log)(&format!(
             "webtransport CONNECT from {remote} refused: rate limited"
         ));
-        return req.too_many_requests().await;
+        return http_error(req, 429, "too many connection attempts").await;
     }
     if !shared.admission.reserve() {
         (shared.log)(&format!(
             "webtransport CONNECT from {remote} refused: too many unauthenticated sessions (max {})",
             shared.admission.max_unauthenticated()
         ));
-        return req.too_many_requests().await;
+        return http_error(req, 503, "server busy").await;
     }
     let conn = match req.accept().await {
         Ok(c) => c,
@@ -348,6 +378,59 @@ async fn serve_request(req: SessionRequest, shared: Arc<Shared>) {
     );
     session.release_unauth();
     shared.sessions.lock().unwrap().remove(&id);
+}
+
+/// Refuses a CONNECT the way Go's `http.Error` does.
+async fn http_error(req: SessionRequest, status: u16, msg: &str) {
+    let body = format!("{msg}\n");
+    req.respond(
+        status,
+        &[
+            ("content-type", "text/plain; charset=utf-8"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        body.as_bytes(),
+    )
+    .await;
+}
+
+/// The web handler on the HTTP/3 listener (Go passes the same
+/// `http.Handler` to both): the request's `:authority` is its `Host`, the
+/// answer gets `Date` and, as on TCP, a `Content-Length`; a HEAD gets no
+/// body.
+pub struct WebH3(pub Arc<crate::web::Handler>);
+
+impl HttpHandler for WebH3 {
+    fn handle(&self, req: &HttpRequest) -> HttpResponse {
+        let mut headers: Vec<(String, String)> = vec![("Host".into(), req.authority.clone())];
+        headers.extend(req.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let resp = self.0.respond(&crate::web::Request {
+            method: &req.method,
+            target: &req.path,
+            headers,
+        });
+        let mut out: Vec<(String, String)> = resp
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        out.push((
+            "Date".into(),
+            crate::web::http_date(std::time::SystemTime::now()),
+        ));
+        if crate::server::sends_length(&req.method, resp.status) {
+            out.push(("Content-Length".into(), resp.body.len().to_string()));
+        }
+        HttpResponse {
+            status: resp.status,
+            headers: out,
+            body: if req.method == "HEAD" {
+                Vec::new()
+            } else {
+                resp.body.to_vec()
+            },
+        }
+    }
 }
 
 type BidiItem = (StreamKind, SendStream, RecvStream);

@@ -1,6 +1,7 @@
 //! The Rust port of the mumble-neo server. See docs/rust-port/.
 
 pub mod acl;
+pub mod acme;
 pub mod assets;
 pub mod certs;
 pub mod cli;

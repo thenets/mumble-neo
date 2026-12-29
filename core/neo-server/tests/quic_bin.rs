@@ -195,8 +195,11 @@ fn info_announces_the_quic_certificates_and_a_client_can_pin_them() {
         "{na}"
     );
     assert!(na.starts_with("20"), "{na}");
-    // No Alt-Svc: plain HTTP/3 requests are not served, so no browser is sent there.
-    assert!(!head.to_lowercase().contains("alt-svc"), "{head}");
+    // HTTP/3 on the same port is advertised (Go `AltSvc`).
+    assert!(
+        head.contains(&format!("Alt-Svc: h3=\":{}\"; ma=86400\r\n", bin.port)),
+        "{head}"
+    );
     // The hashes are stable between calls.
     let (again, _) = info(&bin);
     assert_eq!(again.hashes, i.hashes);

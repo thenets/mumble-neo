@@ -68,13 +68,16 @@ impl Response {
             200 => "OK",
             204 => "No Content",
             206 => "Partial Content",
+            302 => "Found",
             307 => "Temporary Redirect",
             304 => "Not Modified",
             400 => "Bad Request",
+            403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
             412 => "Precondition Failed",
             416 => "Requested Range Not Satisfiable",
+            429 => "Too Many Requests",
             500 => "Internal Server Error",
             503 => "Service Unavailable",
             _ => "",
@@ -231,6 +234,17 @@ impl Handler {
         match path.as_str() {
             "/healthz" => self.health(req),
             "/api/v1/info" => self.info(req),
+            // Reached over HTTP/2 and HTTP/3 only (HTTP/1.1 hands the path to
+            // the relay before this handler): no WebSocket upgrade there, so
+            // Go's relay handler refuses the request.
+            crate::relay::RELAY_PATH if self.opts.relay => Response {
+                status: 400,
+                headers: vec![
+                    ("Content-Type", "text/plain; charset=utf-8".into()),
+                    ("X-Content-Type-Options", "nosniff".into()),
+                ],
+                body: Body::Static(b"WebSocket only\n"),
+            },
             p if p.starts_with("/api/") => json(404, r#"{"error":"not found"}"#.into(), vec![]),
             _ => self.spa(req, &path),
         }

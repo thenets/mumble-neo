@@ -283,6 +283,16 @@ pub mod biremote {
             self.stream.1.stop(error_code)
         }
 
+        /// Writes a frame of a plain HTTP/3 response (local patch).
+        pub async fn write_frame(&mut self, frame: Frame<'_>) -> Result<(), ProtoWriteError> {
+            frame.write_async(&mut self.stream.0).await
+        }
+
+        /// Finishes the sending side of a plain HTTP/3 response (local patch).
+        pub async fn finish(&mut self) {
+            let _ = self.stream.0.finish().await;
+        }
+
         pub fn upgrade(self, session_id: SessionId) -> StreamBiRemoteWT {
             StreamBiRemoteWT {
                 stream: self.stream,

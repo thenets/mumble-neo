@@ -32,6 +32,14 @@ use wtransport_proto::session::ReservedHeader;
 use wtransport_proto::session::SessionRequest as SessionRequestProto;
 use wtransport_proto::session::SessionResponse as SessionResponseProto;
 
+/// The plain HTTP/3 request handler of a server endpoint, if one is set.
+pub(crate) type HttpHandlerRef = Option<Arc<dyn crate::http::HttpHandler>>;
+
+/// How long the connection of a refused session request stays open for the
+/// client to read the answer (local patch, see `SessionRequest::linger`).
+pub const REFUSED_LINGER: std::time::Duration = std::time::Duration::from_secs(10);
+type HttpSlot = Arc<std::sync::RwLock<HttpHandlerRef>>;
+
 /// Helper structure for Endpoint types.
 pub mod endpoint_side {
     use super::*;
@@ -41,6 +49,8 @@ pub mod endpoint_side {
     /// Use [`Endpoint::server`] to create and server-endpoint.
     pub struct Server {
         pub(super) _marker: PhantomData<()>,
+        /// Answers plain HTTP/3 requests (local patch).
+        pub(super) http: HttpSlot,
     }
 
     /// Type of endpoint opening a WebTransport connection.
@@ -137,8 +147,15 @@ impl Endpoint<endpoint_side::Server> {
             endpoint,
             side: endpoint_side::Server {
                 _marker: PhantomData,
+                http: Arc::default(),
             },
         })
+    }
+
+    /// Answers plain HTTP/3 requests (any method but `CONNECT`) with `handler`
+    /// on connections accepted from now on (local patch; see [`crate::http`]).
+    pub fn set_http_handler(&self, handler: Arc<dyn crate::http::HttpHandler>) {
+        *self.side.http.write().expect("not poisoned") = Some(handler);
     }
 
     /// Get the next incoming connection attempt from a client.
@@ -151,7 +168,8 @@ impl Endpoint<endpoint_side::Server> {
 
         debug!("New incoming QUIC connection");
 
-        IncomingSession(quic_incoming)
+        let http = self.side.http.read().expect("not poisoned").clone();
+        IncomingSession(quic_incoming, http)
     }
 
     /// Reloads the server configuration.
@@ -534,7 +552,7 @@ type DynFutureIncomingSession =
 /// [`IntoFuture`] for an in-progress incoming connection attempt.
 ///
 /// Created by [`Endpoint::accept`].
-pub struct IncomingSession(quinn::Incoming);
+pub struct IncomingSession(quinn::Incoming, HttpHandlerRef);
 
 impl IncomingSession {
     /// The peer's UDP address.
@@ -575,7 +593,7 @@ impl IntoFuture for IncomingSession {
     type Output = Result<SessionRequest, ConnectionError>;
 
     fn into_future(self) -> Self::IntoFuture {
-        IncomingSessionFuture::new(self.0)
+        IncomingSessionFuture::new(self.0, self.1)
     }
 }
 
@@ -592,7 +610,7 @@ impl IncomingSessionFuture {
     #[cfg(feature = "quinn")]
     #[cfg_attr(docsrs, doc(cfg(feature = "quinn")))]
     pub fn with_quic_incoming(quic_incoming: quinn::Incoming) -> Self {
-        Self::new(quic_incoming)
+        Self::new(quic_incoming, None)
     }
 
     /// Creates a future from [`quinn::Connecting`].
@@ -607,19 +625,22 @@ impl IncomingSessionFuture {
     pub fn with_quic_connecting(quic_connecting: quinn::Connecting) -> Self {
         Self(Box::pin(async move {
             let quic_connection = quic_connecting.await?;
-            Self::accept(quic_connection).await
+            Self::accept(quic_connection, None).await
         }))
     }
 
-    fn new(quic_incoming: quinn::Incoming) -> Self {
+    fn new(quic_incoming: quinn::Incoming, http: HttpHandlerRef) -> Self {
         Self(Box::pin(async move {
             let quic_connection = quic_incoming.await?;
-            Self::accept(quic_connection).await
+            Self::accept(quic_connection, http).await
         }))
     }
 
-    async fn accept(quic_connection: quinn::Connection) -> Result<SessionRequest, ConnectionError> {
-        let driver = Driver::init(quic_connection.clone());
+    async fn accept(
+        quic_connection: quinn::Connection,
+        http: HttpHandlerRef,
+    ) -> Result<SessionRequest, ConnectionError> {
+        let driver = Driver::init_with_http(quic_connection.clone(), http);
 
         let _settings = driver.accept_settings().await.map_err(|driver_error| {
             ConnectionError::with_driver_error(driver_error, &quic_connection)
@@ -740,6 +761,38 @@ impl SessionRequest {
         self.reject(SessionResponseProto::too_many_requests()).await;
     }
 
+    /// Rejects the client request with any status (not 2xx), header fields
+    /// and a body (local patch: Go's server answers 400 and 503 here, with a
+    /// text body).
+    pub async fn respond(mut self, status: u16, headers: &[(&str, &str)], body: &[u8]) {
+        let Ok(code) = wtransport_proto::ids::StatusCode::try_from(status) else {
+            return self.reject(SessionResponseProto::not_found()).await;
+        };
+        let mut response = SessionResponseProto::with_status_code(code);
+        for (k, v) in headers {
+            response.add(k.to_ascii_lowercase(), *v);
+        }
+        if self.send_response(response).await.is_ok() && !body.is_empty() {
+            for chunk in body.chunks(crate::http::MAX_DATA_FRAME) {
+                let frame = wtransport_proto::frame::Frame::new_data(chunk.into());
+                if self.stream_session.write_frame(frame).await.is_err() {
+                    break;
+                }
+            }
+        }
+        self.stream_session.finish().await;
+        self.linger().await;
+    }
+
+    /// Keeps the connection of a refused request open for a while (local
+    /// patch): dropping the last handle closes it at once, and a client that
+    /// had the answer acknowledged but not yet read loses it to the close.
+    /// Go's server keeps the HTTP/3 connection; this keeps it until the
+    /// client closes it or [`REFUSED_LINGER`] passes.
+    async fn linger(&self) {
+        let _ = tokio::time::timeout(REFUSED_LINGER, self.quic_connection.closed()).await;
+    }
+
     async fn accept_impl(
         mut self,
         headers: HashMap<String, String>,
@@ -771,6 +824,7 @@ impl SessionRequest {
     async fn reject(mut self, response: SessionResponseProto) {
         let _ = self.send_response(response).await;
         self.stream_session.finish().await;
+        self.linger().await;
     }
 
     async fn send_response(

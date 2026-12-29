@@ -47,6 +47,14 @@ pub struct Driver {
 
 impl Driver {
     pub fn init(quic_connection: quinn::Connection) -> Self {
+        Self::init_with_http(quic_connection, None)
+    }
+
+    /// `init`, answering plain HTTP/3 requests with `http` (local patch).
+    pub fn init_with_http(
+        quic_connection: quinn::Connection,
+        http: crate::endpoint::HttpHandlerRef,
+    ) -> Self {
         let ready_settings = mpsc::channel(1);
         let ready_sessions = bichannel(1);
         let ready_uni_wt_streams = mpsc::channel(4);
@@ -63,6 +71,7 @@ impl Driver {
                 ready_bi_wt_streams.0,
                 ready_datagrams.0,
                 driver_result.0,
+                http,
             )
             .run()
             .instrument(debug_span!("Driver", quic_id = quic_connection.stable_id())),
@@ -265,9 +274,11 @@ mod worker {
         remote_settings_stream: RemoteSettingsStream,
         remote_qpack_enc_stream: RemoteQPackEncStream,
         remote_qpack_dec_stream: RemoteQPackDecStream,
+        http: crate::endpoint::HttpHandlerRef,
     }
 
     impl Worker {
+        #[allow(clippy::too_many_arguments)]
         pub fn new(
             quic_connection: quinn::Connection,
             ready_settings: mpsc::Sender<Settings>,
@@ -276,8 +287,10 @@ mod worker {
             ready_bi_wt_streams: mpsc::Sender<StreamBiRemoteWT>,
             ready_datagrams: mpsc::Sender<Datagram>,
             driver_result: SharedResultSet<DriverError>,
+            http: crate::endpoint::HttpHandlerRef,
         ) -> Self {
             Self {
+                http,
                 quic_connection,
                 ready_settings,
                 ready_sessions,
@@ -611,6 +624,14 @@ mod worker {
 
                     debug!("Headers: {:?}", headers);
 
+                    if let Some(http) = &self.http {
+                        if headers.get(":method").is_some_and(|m| m != "CONNECT") {
+                            let remote = self.quic_connection.remote_address();
+                            tokio::spawn(plain::serve(stream, headers, http.clone(), remote));
+                            return Ok(());
+                        }
+                    }
+
                     let stream_session = match SessionRequest::try_from(headers) {
                         Ok(session_request) => stream.into_session(session_request),
                         Err(HeadersParseError::MethodNotConnect) => {
@@ -677,5 +698,6 @@ mod worker {
     }
 }
 
+pub(crate) mod plain;
 pub(crate) mod streams;
 pub(crate) mod utils;

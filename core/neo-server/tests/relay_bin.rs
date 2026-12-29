@@ -90,7 +90,10 @@ fn info_advertises_the_relay_and_a_client_reaches_the_server_over_it() {
             && body.contains(r#"},"relay":{"url":"/neo/v1/ws"},"passwordRequired":false"#),
         "{body}"
     );
-    assert!(!head.to_lowercase().contains("alt-svc"), "{head}");
+    assert!(
+        head.contains(&format!("Alt-Svc: h3=\":{port}\"; ma=86400\r\n")),
+        "{head}"
+    );
     // A request for the path that is not an upgrade is answered by the relay.
     let (code, _, body) = server::get("127.0.0.1", &port, "/neo/v1/ws", "").unwrap();
     assert_eq!((code, body.as_str()), (400, "WebSocket only\n"));

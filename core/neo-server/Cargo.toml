@@ -17,7 +17,16 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rusqlite = { version = "0.37", features = ["bundled"] }
 getrandom = "0.3"
 # HTTP/3 + WebTransport on UDP (the vendored wtransport, as neo-transport uses it).
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net", "io-util", "signal"] }
+# HTTP/2 on the TCP listener (Go: net/http's bundled h2, ALPN "h2").
+h2 = "0.4"
+http = "1"
+# The expiry of certificates from -tls-cert and ACME.
+x509-parser = "0.18"
+# The ACME client: the CA's JSON, and the system roots its HTTPS is checked
+# against (Go: crypto/x509's system pool).
+serde_json = "1"
+rustls-native-certs = "0.8"
 wtransport = { version = "=0.7.2", default-features = false, features = ["quinn", "ring"] }
 time = "0.3"
 # The WebSocket relay: the multiplexer (server role) of the client's transport
@@ -48,6 +57,8 @@ libc = "0.2"
 
 [dev-dependencies]
 serde_json = "1"
+# The ACME fixture checks the client's JWS signatures (ES256).
+ring = "0.17"
 tempfile = "3"
 # The real client end of the relay (dial, sessions) for the relay tests.
 neo-transport = { path = "../neo-transport" }

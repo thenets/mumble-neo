@@ -1,9 +1,13 @@
-//! HTTPS on one TCP port with the self-signed development certificate the Go
-//! server keeps in `-data-dir` (`dev-cert.pem`, `dev-key.pem`; a throwaway one
-//! when the caller gives no directory), HTTP/1.1,
-//! one request per connection, except the WebSocket relay's upgrade at
-//! `/neo/v1/ws` (see `relay.rs`), which keeps the TLS stream. The probe behind
-//! `-healthcheck` is here too.
+//! HTTPS on one TCP port (Go: the `http.Server` in `app/run.go`). The
+//! certificate comes from the TLS configuration the caller builds (the
+//! development pair in `-data-dir`, `-tls-cert` files or ACME; a throwaway
+//! one when none is given). ALPN picks the protocol: `h2` is served by the
+//! h2 crate, `http/1.1` (or none) by the keep-alive loop here, `acme-tls/1`
+//! ends after the handshake. Go's limits hold: the handshake and each
+//! request head within 10 s, 2 minutes idle, 1 MiB of headers (431), 250
+//! concurrent HTTP/2 streams. The WebSocket relay's upgrade at `/neo/v1/ws`
+//! (see `relay.rs`) takes over the connection. `-http-listen`'s plain HTTP
+//! and the probe behind `-healthcheck` are here too.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -27,9 +31,6 @@ use crate::relay::{RELAY_PATH, Relay};
 #[cfg(test)]
 use crate::web::Options;
 use crate::web::{Handler, Request, http_date};
-
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_HEAD: usize = 16 * 1024;
 
 // The classical ring provider is all this needs; the deprecation only points
 // at the post-quantum key exchange, which the Go server does not offer either.
@@ -140,22 +141,22 @@ pub fn dev_tls_config(
     dir: &std::path::Path,
     hosts: &[String],
 ) -> Result<Arc<ServerConfig>, String> {
-    use rustls::pki_types::pem::PemObject as _;
+    let src = dev_source(dir, hosts)?;
+    Ok(Arc::new(crate::certs::tcp_tls_config(
+        src,
+        &crate::certs::TCP_PROTOCOLS,
+    )?))
+}
+
+/// The development certificate in `dir` (made when missing) as a reloadable
+/// source (Go: `certs.Ensure` then `certs.NewFileSource`).
+pub fn dev_source(
+    dir: &std::path::Path,
+    hosts: &[String],
+) -> Result<Arc<crate::certs::FileSource>, String> {
     let (cert_path, key_path) = (dir.join(DEV_CERT_FILE), dir.join(DEV_KEY_FILE));
     ensure_dev_cert(&cert_path, &key_path, hosts)?;
-    let certs = CertificateDer::pem_file_iter(&cert_path)
-        .map_err(|e| format!("tls: read {}: {e}", cert_path.display()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("tls: read {}: {e}", cert_path.display()))?;
-    let key = PrivateKeyDer::from_pem_file(&key_path)
-        .map_err(|e| format!("tls: read {}: {e}", key_path.display()))?;
-    let cfg = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|e| format!("tls: {e}"))?;
-    Ok(Arc::new(cfg))
+    crate::certs::FileSource::new(&cert_path, &key_path)
 }
 
 fn tls_config() -> Result<Arc<ServerConfig>, String> {
@@ -167,20 +168,36 @@ fn tls_config() -> Result<Arc<ServerConfig>, String> {
         .self_signed(&key)
         .map_err(|e| format!("certificate: {e}"))?;
     let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let cfg = ServerConfig::builder_with_provider(provider())
+    let mut cfg = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
         .with_single_cert(vec![cert.der().clone()], key_der)
         .map_err(|e| format!("tls: {e}"))?;
+    cfg.alpn_protocols = crate::certs::TCP_PROTOCOLS
+        .iter()
+        .map(|p| p.as_bytes().to_vec())
+        .collect();
     Ok(Arc::new(cfg))
 }
 
 /// Whether the answer carries a `Content-Length`, as Go's server decides it:
 /// not for 204 and 304, not for the 400 it writes itself, and not for the
 /// redirect to a HEAD (`http.Redirect` writes no body there and sets none).
-fn sends_length(method: &str, status: u16) -> bool {
-    !matches!(status, 204 | 304 | 400) && !(method == "HEAD" && status == 307)
+pub(crate) fn sends_length(method: &str, status: u16) -> bool {
+    !matches!(status, 204 | 304 | 400) && !(method == "HEAD" && matches!(status, 302 | 307))
+}
+
+/// What answers requests on a listener: the web handler, or the ACME HTTP-01
+/// responder on `-acme-http-listen`.
+pub trait Responder: Send + Sync + 'static {
+    fn respond(&self, req: &Request) -> crate::web::Response;
+}
+
+impl Responder for Handler {
+    fn respond(&self, req: &Request) -> crate::web::Response {
+        Handler::respond(self, req)
+    }
 }
 
 pub fn bind(listen: &str) -> Result<TcpListener, String> {
@@ -265,84 +282,462 @@ pub fn serve_until_with(
             };
             let (acceptor, handler, relay) = (acceptor.clone(), handler.clone(), relay.clone());
             tokio::spawn(async move {
-                let _ = handle(tcp, peer, acceptor, &handler, relay).await;
+                let _ = handle(tcp, peer, acceptor, handler, relay).await;
             });
         }
     })
+}
+
+/// `-http-listen`: the same handler and relay in plain HTTP/1.1 (no TLS, no
+/// HTTP/2), for a TLS-terminating proxy on the same machine; returns when
+/// `stop` is notified.
+pub fn serve_plain_until<R: Responder + ?Sized>(
+    listener: TcpListener,
+    handler: Arc<R>,
+    relay: Option<Arc<Relay>>,
+    stop: Arc<tokio::sync::Notify>,
+) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .thread_name("neo-http")
+        .build()
+        .map_err(|e| format!("http runtime: {e}"))?;
+    rt.block_on(async move {
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("listener: {e}"))?;
+        let listener =
+            tokio::net::TcpListener::from_std(listener).map_err(|e| format!("listener: {e}"))?;
+        loop {
+            let accepted = tokio::select! {
+                biased;
+                () = stop.notified() => return Ok(()),
+                a = listener.accept() => a,
+            };
+            let Ok((tcp, peer)) = accepted else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            };
+            let _ = tcp.set_nodelay(true);
+            let (handler, relay) = (handler.clone(), relay.clone());
+            tokio::spawn(async move {
+                let _ = serve_h1(tcp, peer, handler, relay).await;
+            });
+        }
+    })
+}
+
+/// The TLS handshake and a request's headers must arrive within this (Go
+/// `ReadHeaderTimeout`, which also bounds the handshake).
+pub const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a kept-alive connection may wait for its next request, or an
+/// HTTP/2 connection without one (Go `IdleTimeout`).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// The largest request head (Go `http.DefaultMaxHeaderBytes`, 1 MiB, plus
+/// the 4 KiB of slack its reader allows); a bigger one gets 431.
+pub const MAX_HEADER_BYTES: usize = (1 << 20) + 4096;
+/// Concurrent streams on one HTTP/2 connection (Go's h2 default).
+pub const MAX_CONCURRENT_STREAMS: u32 = 250;
+/// One write may wait this long for a slow reader before the connection is
+/// dropped (Go sets no write deadline; this only ends dead peers).
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// A request body up to this size is read and dropped to keep the
+/// connection; a bigger one (or a chunked one) closes it after the answer
+/// (Go `maxPostHandlerReadBytes`).
+const MAX_DISCARD: usize = 256 << 10;
+
+fn timed_out(what: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::TimedOut, what.to_string())
 }
 
 async fn handle(
     tcp: tokio::net::TcpStream,
     peer: std::net::SocketAddr,
     acceptor: TlsAcceptor,
-    handler: &Handler,
+    handler: Arc<Handler>,
     relay: Option<Arc<Relay>>,
 ) -> std::io::Result<()> {
     let _ = tcp.set_nodelay(true);
-    let io_timeout = |e| std::io::Error::new(std::io::ErrorKind::TimedOut, e);
-    let mut tls = tokio::time::timeout(IO_TIMEOUT, acceptor.accept(tcp))
+    let tls = tokio::time::timeout(HEADER_TIMEOUT, acceptor.accept(tcp))
         .await
-        .map_err(io_timeout)??;
+        .map_err(|_| timed_out("tls handshake"))??;
+    match tls.get_ref().1.alpn_protocol() {
+        // TLS-ALPN-01: the handshake itself was the answer (the ACME
+        // source picked the challenge certificate); nothing follows.
+        Some(b"acme-tls/1") => Ok(()),
+        Some(b"h2") => serve_h2(tls, handler).await,
+        _ => serve_h1(tls, peer, handler, relay).await,
+    }
+}
 
-    let mut head = Vec::new();
-    let mut buf = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        if head.len() > MAX_HEAD {
+/// What reading one request head found.
+enum Head {
+    /// The head ends at this offset of the buffer (after the blank line).
+    Complete(usize),
+    /// The peer closed (or went idle) between requests.
+    Closed,
+    TooLarge,
+}
+
+/// Reads until `buf` holds a whole request head: the first byte may take
+/// `wait_first`, the rest must follow within [`HEADER_TIMEOUT`].
+async fn read_head<R: tokio::io::AsyncRead + Unpin>(
+    io: &mut R,
+    buf: &mut Vec<u8>,
+    wait_first: Duration,
+) -> std::io::Result<Head> {
+    let mut chunk = vec![0u8; 8192];
+    if buf.is_empty() {
+        match tokio::time::timeout(wait_first, io.read(&mut chunk)).await {
+            Err(_) | Ok(Ok(0)) => return Ok(Head::Closed),
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Ok(Err(e)) => return Err(e),
+        }
+    }
+    let deadline = tokio::time::Instant::now() + HEADER_TIMEOUT;
+    let mut scanned: usize = 0;
+    loop {
+        let from = scanned.saturating_sub(3);
+        if let Some(i) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            return Ok(Head::Complete(from + i + 4));
+        }
+        scanned = buf.len();
+        if buf.len() > MAX_HEADER_BYTES {
+            return Ok(Head::TooLarge);
+        }
+        match tokio::time::timeout_at(deadline, io.read(&mut chunk)).await {
+            Err(_) => return Err(timed_out("request header")),
+            Ok(Ok(0)) => return Ok(Head::Closed),
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Ok(Err(e)) => return Err(e),
+        }
+    }
+}
+
+/// Method, target, version and header fields of one request head.
+type Head1<'a> = (&'a str, &'a str, &'a str, Vec<(String, String)>);
+
+/// A request line and headers, or why they are not one (Go's 400s).
+fn parse_head(head: &str) -> Result<Head1<'_>, &'static str> {
+    let mut lines = head.split("\r\n");
+    let line = lines.next().unwrap_or("");
+    let mut parts = line.splitn(3, ' ');
+    let (method, target, version) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(m), Some(t), Some(v)) if !m.is_empty() && !t.is_empty() => (m, t, v),
+        _ => return Err("malformed HTTP request"),
+    };
+    if !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return Err("malformed HTTP version");
+    }
+    let mut headers = Vec::new();
+    for l in lines.take_while(|l| !l.is_empty()) {
+        let Some((n, v)) = l.split_once(':') else {
+            return Err("malformed MIME header line");
+        };
+        if n.is_empty() || n.contains([' ', '\t']) {
+            return Err("malformed MIME header line");
+        }
+        headers.push((n.to_string(), v.trim().to_string()));
+    }
+    if version == "HTTP/1.1" && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("host")) {
+        return Err("missing required Host header");
+    }
+    Ok((method, target, version, headers))
+}
+
+/// Writes all of `bytes`, each write bounded by [`WRITE_TIMEOUT`].
+async fn write_bounded<W: tokio::io::AsyncWrite + Unpin>(
+    io: &mut W,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    for chunk in bytes.chunks(64 << 10) {
+        tokio::time::timeout(WRITE_TIMEOUT, io.write_all(chunk))
+            .await
+            .map_err(|_| timed_out("write"))??;
+    }
+    Ok(())
+}
+
+/// Answers a request that ends the connection (a 400 or 431 written before
+/// the head was read in full): the message, close_notify and FIN, then what
+/// the peer still sends is read and dropped for a moment, so the kernel does
+/// not reset the connection over unread bytes and destroy the answer (Go
+/// `closeWriteAndWait`).
+async fn refuse_and_close<IO>(io: &mut IO, msg: &[u8]) -> std::io::Result<()>
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    write_bounded(io, msg).await?;
+    let _ = tokio::time::timeout(WRITE_TIMEOUT, io.shutdown()).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut sink = vec![0u8; 16 << 10];
+    while let Ok(Ok(n)) = tokio::time::timeout_at(deadline, io.read(&mut sink)).await {
+        if n == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// HTTP/1.1 with keep-alive (Go `net/http`): requests one after another on
+/// the connection until the peer closes it, asks to, idles past
+/// [`IDLE_TIMEOUT`] or sends something that ends it (a malformed or too
+/// large head, a body it cannot skip).
+async fn serve_h1<IO, R>(
+    mut tls: IO,
+    peer: std::net::SocketAddr,
+    handler: Arc<R>,
+    relay: Option<Arc<Relay>>,
+) -> std::io::Result<()>
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static + AsTcp,
+    R: Responder + ?Sized,
+{
+    let mut buf = Vec::new();
+    let mut wait = HEADER_TIMEOUT;
+    loop {
+        let end = match read_head(&mut tls, &mut buf, wait).await? {
+            Head::Complete(end) => end,
+            Head::Closed => return Ok(()),
+            Head::TooLarge => {
+                let msg = "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large";
+                return refuse_and_close(&mut tls, msg.as_bytes()).await;
+            }
+        };
+        wait = IDLE_TIMEOUT;
+        let head_bytes: Vec<u8> = buf.drain(..end).collect();
+        let text = String::from_utf8_lossy(&head_bytes);
+        let (method, target, version, headers) = match parse_head(&text) {
+            Ok(p) => p,
+            Err(why) => {
+                let msg = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: {why}"
+                );
+                return refuse_and_close(&mut tls, msg.as_bytes()).await;
+            }
+        };
+        let request = Request {
+            method,
+            target,
+            headers,
+        };
+        if let Some(relay) = &relay
+            && target.split(['?', '#']).next() == Some(RELAY_PATH)
+        {
+            if let Some(tcp) = tls.tcp() {
+                limit_unsent_bytes(tcp);
+            }
+            relay.serve(tls, peer, &request).await;
             return Ok(());
         }
-        match tokio::time::timeout(IO_TIMEOUT, tls.read(&mut buf))
-            .await
-            .map_err(io_timeout)?
-        {
-            Ok(0) => return Ok(()),
-            Ok(n) => head.extend_from_slice(&buf[..n]),
-            Err(e) => return Err(e),
-        }
-    }
-    let text = String::from_utf8_lossy(&head);
-    let mut lines = text.split("\r\n");
-    let mut line = lines.next().unwrap_or("").split_whitespace();
-    let (method, target) = (line.next().unwrap_or(""), line.next().unwrap_or(""));
-    let headers = lines
-        .take_while(|l| !l.is_empty())
-        .filter_map(|l| l.split_once(':'))
-        .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
-        .collect();
-    let request = Request {
-        method,
-        target,
-        headers,
-    };
-    if let Some(relay) = relay
-        && target.split(['?', '#']).next() == Some(RELAY_PATH)
-    {
-        limit_unsent_bytes(tls.get_ref().0);
-        relay.serve(tls, peer, &request).await;
-        return Ok(());
-    }
-    let resp = handler.respond(&request);
 
-    let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason());
-    for (n, v) in &resp.headers {
-        out.push_str(&format!("{n}: {v}\r\n"));
-    }
-    out.push_str(&format!("Date: {}\r\n", http_date(SystemTime::now())));
-    if sends_length(method, resp.status) {
-        out.push_str(&format!("Content-Length: {}\r\n", resp.body.len()));
-    }
-    out.push_str("Connection: close\r\n\r\n");
-    tokio::time::timeout(IO_TIMEOUT, async {
-        tls.write_all(out.as_bytes()).await?;
-        if method != "HEAD" {
-            tls.write_all(&resp.body).await?;
+        // The body, if any: skip a small one, close after a big one.
+        let connection = request
+            .header("Connection")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut close = version == "HTTP/1.0" && !connection.contains("keep-alive")
+            || connection.split(',').any(|t| t.trim() == "close");
+        if request.header("Transfer-Encoding").is_some() {
+            close = true;
+        } else if let Some(len) = request.header("Content-Length") {
+            match len.parse::<usize>() {
+                Ok(n) if n <= MAX_DISCARD => {
+                    let deadline = tokio::time::Instant::now() + HEADER_TIMEOUT;
+                    let mut chunk = vec![0u8; 8192];
+                    while buf.len() < n {
+                        match tokio::time::timeout_at(deadline, tls.read(&mut chunk)).await {
+                            Ok(Ok(0)) | Err(_) => return Ok(()),
+                            Ok(Ok(k)) => buf.extend_from_slice(&chunk[..k]),
+                            Ok(Err(e)) => return Err(e),
+                        }
+                    }
+                    buf.drain(..n);
+                }
+                Ok(_) => close = true,
+                Err(_) => {
+                    let msg = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: bad Content-Length";
+                    return refuse_and_close(&mut tls, msg.as_bytes()).await;
+                }
+            }
         }
-        tls.flush().await?;
-        // close_notify, then the TCP close.
-        let _ = tls.shutdown().await;
-        Ok(())
-    })
+
+        let resp = handler.respond(&request);
+        let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason());
+        for (n, v) in &resp.headers {
+            out.push_str(&format!("{n}: {v}\r\n"));
+        }
+        out.push_str(&format!("Date: {}\r\n", http_date(SystemTime::now())));
+        let length = sends_length(method, resp.status);
+        if length {
+            out.push_str(&format!("Content-Length: {}\r\n", resp.body.len()));
+        } else if !matches!(resp.status, 204 | 304) && method != "HEAD" {
+            // No length and a body: only the close can end it.
+            close = true;
+        }
+        if close {
+            out.push_str("Connection: close\r\n");
+        }
+        out.push_str("\r\n");
+        write_bounded(&mut tls, out.as_bytes()).await?;
+        if method != "HEAD" {
+            write_bounded(&mut tls, &resp.body).await?;
+        }
+        tokio::time::timeout(WRITE_TIMEOUT, tls.flush())
+            .await
+            .map_err(|_| timed_out("flush"))??;
+        if close {
+            // close_notify, then the TCP close.
+            let _ = tokio::time::timeout(WRITE_TIMEOUT, tls.shutdown()).await;
+            return Ok(());
+        }
+    }
+}
+
+/// The TCP socket under a stream, for socket options on relay connections.
+pub trait AsTcp {
+    fn tcp(&self) -> Option<&tokio::net::TcpStream>;
+}
+
+impl AsTcp for tokio_rustls::server::TlsStream<tokio::net::TcpStream> {
+    fn tcp(&self) -> Option<&tokio::net::TcpStream> {
+        Some(self.get_ref().0)
+    }
+}
+
+impl AsTcp for tokio::net::TcpStream {
+    fn tcp(&self) -> Option<&tokio::net::TcpStream> {
+        Some(self)
+    }
+}
+
+/// HTTP/2 (ALPN `h2`; Go's bundled server): every stream is a request for
+/// the web handler, [`MAX_CONCURRENT_STREAMS`] at a time, heads up to
+/// [`MAX_HEADER_BYTES`]. A connection idle for [`IDLE_TIMEOUT`] gets a
+/// GOAWAY and closes once its streams are done. The WebSocket relay is
+/// HTTP/1.1 only, so its path answers 400 here (as Go does without an
+/// upgrade).
+async fn serve_h2<IO>(io: IO, handler: Arc<Handler>) -> std::io::Result<()>
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let to_io = |e: h2::Error| std::io::Error::other(e.to_string());
+    let mut conn = tokio::time::timeout(
+        HEADER_TIMEOUT,
+        h2::server::Builder::new()
+            .max_concurrent_streams(MAX_CONCURRENT_STREAMS)
+            .max_header_list_size(MAX_HEADER_BYTES as u32)
+            .handshake::<_, bytes::Bytes>(io),
+    )
     .await
-    .map_err(io_timeout)?
+    .map_err(|_| timed_out("h2 preface"))?
+    .map_err(to_io)?;
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut closing = false;
+    loop {
+        let next = if closing {
+            // Draining after a GOAWAY: bounded, so a stuck stream cannot
+            // hold the connection forever.
+            match tokio::time::timeout(IDLE_TIMEOUT, conn.accept()).await {
+                Ok(n) => n,
+                Err(_) => return Ok(()),
+            }
+        } else {
+            match tokio::time::timeout(IDLE_TIMEOUT, conn.accept()).await {
+                Ok(n) => n,
+                Err(_) => {
+                    if active.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                        conn.graceful_shutdown();
+                        closing = true;
+                    }
+                    continue;
+                }
+            }
+        };
+        let Some(next) = next else { return Ok(()) };
+        let Ok((req, respond)) = next else {
+            return Ok(());
+        };
+        let (handler, active) = (handler.clone(), active.clone());
+        active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tokio::spawn(async move {
+            answer_h2(req, respond, &handler).await;
+            active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+}
+
+/// One HTTP/2 stream: the web handler's answer, the body sent as the
+/// peer's flow control allows.
+async fn answer_h2(
+    req: http::Request<h2::RecvStream>,
+    mut respond: h2::server::SendResponse<bytes::Bytes>,
+    handler: &Handler,
+) {
+    let method = req.method().as_str().to_string();
+    let target = req
+        .uri()
+        .path_and_query()
+        .map_or_else(|| "/".to_string(), |p| p.as_str().to_string());
+    let mut headers: Vec<(String, String)> = Vec::new();
+    if let Some(a) = req.uri().authority() {
+        headers.push(("Host".into(), a.as_str().to_string()));
+    }
+    for (n, v) in req.headers() {
+        if let Ok(v) = v.to_str() {
+            headers.push((n.as_str().to_string(), v.to_string()));
+        }
+    }
+    let resp = handler.respond(&Request {
+        method: &method,
+        target: &target,
+        headers,
+    });
+    let mut out = http::Response::builder().status(resp.status);
+    for (n, v) in &resp.headers {
+        out = out.header(*n, v.as_str());
+    }
+    out = out.header("date", http_date(SystemTime::now()));
+    if sends_length(&method, resp.status) {
+        out = out.header("content-length", resp.body.len());
+    }
+    let Ok(out) = out.body(()) else {
+        respond.send_reset(h2::Reason::INTERNAL_ERROR);
+        return;
+    };
+    let body: &[u8] = if method == "HEAD" { &[] } else { &resp.body };
+    let Ok(mut stream) = respond.send_response(out, body.is_empty()) else {
+        return;
+    };
+    let mut off = 0;
+    while off < body.len() {
+        stream.reserve_capacity((body.len() - off).min(64 << 10));
+        let cap = tokio::time::timeout(
+            WRITE_TIMEOUT,
+            std::future::poll_fn(|cx| stream.poll_capacity(cx)),
+        )
+        .await;
+        let n = match cap {
+            Ok(Some(Ok(n))) => n.min(body.len() - off),
+            Err(_) => {
+                stream.send_reset(h2::Reason::CANCEL);
+                return;
+            }
+            _ => return,
+        };
+        if n == 0 {
+            continue;
+        }
+        let end = off + n == body.len();
+        if stream
+            .send_data(bytes::Bytes::copy_from_slice(&body[off..off + n]), end)
+            .is_err()
+        {
+            return;
+        }
+        off += n;
+    }
 }
 
 /// The most not-yet-sent bytes the kernel holds for a relay connection (Go
