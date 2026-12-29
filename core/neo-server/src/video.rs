@@ -1408,6 +1408,7 @@ impl Forwarder {
     /// A keyframe that finds the viewer behind (frames still queued, or a
     /// frame of a larger layer still being written) drops them first. A
     /// frame that does not fit in the queue drops all of it and steps down.
+    #[allow(clippy::too_many_arguments)] // one frame's fields, as Go's forwarder.push takes them
     fn push(
         self: &Arc<Self>,
         live: &Arc<Live>,
