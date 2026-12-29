@@ -18,10 +18,14 @@
 //! queries, tokens, plugin data), under Go's per-session rate limits (text,
 //! plugin data, Ping, and a flood bucket for the rest).
 //!
+//! Blob streams (fetch 0x01, upload 0x02, at most `MAX_BLOB_STREAMS` at once
+//! per session) are served by [`blobs`]; a second control stream closes the
+//! session with a protocol error.
+//!
 //! **Not ported yet:** every other request of an admitted session
 //! (`state/dispatch.go` and the `handle_*` files) is answered with
-//! `CODE_UNIMPLEMENTED`, as Go answers a message it does not know; voice
-//! datagrams, fallback streams, blob streams and the status counters.
+//! `CODE_UNIMPLEMENTED`, as Go answers a message it does not know; the
+//! status counters.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -41,6 +45,9 @@ use tokio::time::Instant;
 use crate::config::Config;
 use crate::ratelimit::Bucket;
 use crate::video::{self, BoxUniRead, BoxUniWrite, UniRead, UniWrite};
+
+mod blobs;
+pub use blobs::UploadPacing;
 
 /// The control flood limit for requests other than Ping, text and plugin data.
 const CONTROL_RATE: f64 = 20.0;
@@ -130,6 +137,9 @@ pub trait Transport: Send + Sync + 'static {
     async fn accept_uni(&self) -> Option<(neo_wire::StreamKind, BoxUniRead)>;
     /// Opens a server-to-client unidirectional stream, kind byte written.
     async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxUniWrite, String>;
+    /// The next client-opened bidirectional stream after the control stream
+    /// (blob streams), its kind byte read.
+    async fn accept_bidi(&self) -> Option<(neo_wire::StreamKind, BoxUniWrite, BoxUniRead)>;
 }
 
 /// Wraps a transport's receive stream as a [`video::UniRead`].
@@ -313,6 +323,10 @@ impl Transport for QuicTransport {
     async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxUniWrite, String> {
         Ok(self.0.open_uni_stream(kind).await?.wrap())
     }
+    async fn accept_bidi(&self) -> Option<(neo_wire::StreamKind, BoxUniWrite, BoxUniRead)> {
+        let (kind, send, recv) = self.0.accept_stream().await?;
+        Some((kind, send.wrap(), recv.wrap()))
+    }
 }
 
 #[async_trait]
@@ -360,6 +374,10 @@ impl Transport for RelayTransport {
     }
     async fn open_uni(&self, kind: neo_wire::StreamKind) -> Result<BoxUniWrite, String> {
         Ok(self.0.open_uni_stream(kind).await?.wrap())
+    }
+    async fn accept_bidi(&self) -> Option<(neo_wire::StreamKind, BoxUniWrite, BoxUniRead)> {
+        let (kind, send, recv) = self.0.accept_stream().await?;
+        Some((kind, send.wrap(), recv.wrap()))
     }
 }
 
@@ -689,6 +707,9 @@ pub struct Options {
     /// A test hook that sees every voice body the server accepted (see
     /// [`crate::voice::Router::set_tap`]).
     pub voice_tap: Option<Arc<dyn Fn(u32, &[u8]) + Send + Sync>>,
+    /// The blob upload throughput floor (Go: `Options.UploadGrace`,
+    /// `UploadCheckEvery`, `UploadMinRate`).
+    pub upload_pacing: UploadPacing,
 }
 
 impl Options {
@@ -704,6 +725,7 @@ impl Options {
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             outbound_queue: DEFAULT_OUTBOUND_QUEUE,
             voice_tap: None,
+            upload_pacing: UploadPacing::default(),
         }
     }
 }
@@ -739,6 +761,10 @@ pub struct Manager {
     outbound_queue: usize,
     admitted: AtomicUsize,
     closed: AtomicBool,
+    store: Arc<Store>,
+    /// Server-wide blob upload state.
+    blobs: blobs::BlobLimits,
+    pacing: UploadPacing,
 }
 
 impl Manager {
@@ -759,6 +785,7 @@ impl Manager {
         // through this cell, filled once the manager exists.
         let me: Arc<std::sync::OnceLock<std::sync::Weak<Manager>>> = Arc::default();
         let wake_me = me.clone();
+        let store = opts.store.clone();
         let state = State::new(state::Options {
             config: opts.config,
             store: opts.store,
@@ -794,6 +821,9 @@ impl Manager {
             outbound_queue: opts.outbound_queue.max(1),
             admitted: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
+            store,
+            blobs: blobs::BlobLimits::default(),
+            pacing: opts.upload_pacing,
         });
         let _ = me.set(Arc::downgrade(&m));
         m.video.set_hooks(Arc::new(StateHooks(Arc::downgrade(&m))));
@@ -907,6 +937,7 @@ impl Manager {
                 tokio::spawn(self.clone().read_datagrams(t.clone(), session)),
                 tokio::spawn(self.clone().accept_uni(t.clone(), session)),
                 tokio::spawn(fallback_writer(t.clone(), fb_rx, fb_down)),
+                tokio::spawn(self.clone().accept_bidi(t.clone(), h.clone(), session)),
             ];
             let (reason, msg) = self.read_control(&t, &h, &mut r, session).await;
             self.state.lock().unwrap().leave(session, reason, &msg);
@@ -1389,6 +1420,49 @@ impl Manager {
         }
         if let Some(c) = current {
             c.abort();
+        }
+    }
+
+    /// Serves the client's bidirectional streams after the control stream
+    /// (Go: `conn.acceptBidi`): blob streams, at most `MAX_BLOB_STREAMS` at
+    /// once (more are refused); a second control stream is a protocol error;
+    /// any other kind is reset. The blob streams end with this task, that
+    /// is with the session.
+    async fn accept_bidi<T: Transport>(self: Arc<Self>, t: Arc<T>, h: Arc<Handle>, session: u32) {
+        use crate::quic::{STREAM_CODE_BAD_KIND, STREAM_CODE_REFUSED};
+        use neo_wire::StreamKind;
+        let mut tasks = tokio::task::JoinSet::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(neo_wire::MAX_BLOB_STREAMS));
+        let quota = {
+            let cfg = self.state.lock().unwrap().config().clone();
+            Arc::new(blobs::UploadQuota::new(&cfg))
+        };
+        while let Some((kind, mut w, mut r)) = t.accept_bidi().await {
+            while tasks.try_join_next().is_some() {}
+            match kind {
+                StreamKind::Control => {
+                    r.stop(STREAM_CODE_BAD_KIND);
+                    w.reset(STREAM_CODE_BAD_KIND);
+                    h.close(CLOSE_PROTOCOL_ERROR, "second control stream");
+                    return;
+                }
+                StreamKind::BlobGet | StreamKind::BlobPut => {
+                    let Ok(slot) = slots.clone().try_acquire_owned() else {
+                        r.stop(STREAM_CODE_REFUSED);
+                        w.reset(STREAM_CODE_REFUSED);
+                        continue;
+                    };
+                    let (m, q) = (self.clone(), quota.clone());
+                    tasks.spawn(async move {
+                        m.serve_blob(kind, w, r, session, &q).await;
+                        drop(slot);
+                    });
+                }
+                _ => {
+                    r.stop(STREAM_CODE_BAD_KIND);
+                    w.reset(STREAM_CODE_BAD_KIND);
+                }
+            }
         }
     }
 

@@ -220,6 +220,37 @@ of `config` the join needs. Both transports feed one `session::Manager`.
 - **After the join:** `Ping` → `Pong`; a malformed or empty message, or a
   Hello/Authenticate, removes the user with a protocol error (207); idle
   60 s → timeout (203); a full outbound queue → slow consumer.
+- **Blob streams** (`session/blobs.rs`, `state/requests/blobs.rs`; Go:
+  `session/blob_server.go`, `blobs.go`, `blob_limits.go`, `blob_gc.go`,
+  `state/handle_blobs.go`, `blobs_support.go`), over WebTransport and the
+  relay alike. After the join, client bidirectional streams of kind 0x01
+  (fetch) and 0x02 (upload) are served, at most 4 at once per session (a
+  fifth is reset with code 3); a second control stream closes the session
+  with a protocol error. A fetch answers `BlobHeader` (`INVALID_ARGUMENT`
+  for a hash that is not 32 bytes, `NOT_FOUND`, or `OK` and the content). An
+  upload is checked in Go's order with Go's codes and messages: the header
+  (purpose, 32-byte hash, non-empty, the size limit of its purpose →
+  `BLOB_TOO_LARGE`, `mime.ParseMediaType` and the allowed types, UTF-8
+  charset), then the state's permission check before any body byte
+  (own avatar or comment; another user's needs ResetUserContent and can still
+  only be cleared; Write for a description; TextMessage for an attachment),
+  then the session's `-blob-upload-bytes-per-minute` bucket and the
+  server-wide `-blob-uploads-in-flight-bytes`, then exactly `size` bytes and
+  the FIN under the throughput floor (8 KiB/s after 10 s, checked every 5 s),
+  the hash and `http.DetectContentType` (ported in full), and the store's
+  `-blob-store-max-bytes` and pending limits. The state then sets the avatar
+  (broadcast with the uploader as actor, persisted, remembered by key for a
+  guest), the comment or the description (through the `UserStateChange` and
+  `ChannelUpdate` paths), or records the attachment; a refused fresh upload
+  is deleted again. Uploads of one hash are serialised. The garbage
+  collection runs on its own thread: expired pending uploads every minute,
+  unreferenced blobs unused for `-blob-gc-age` (6 h) every hour, after
+  forgetting guest avatars unused for `-guest-avatar-retention` (30 days).
+  Not ported: Go's account expiry (`-account-retention`), which runs in the
+  same loop; the `-blob-gc-age` and `-guest-avatar-retention` flags (the
+  defaults are used); the per-session blob byte counters of the status page.
+  Tests: `tests/blobs.rs` (15, both transports for the avatar round trip, the
+  refusals and the in-flight cap).
 
 Not ported yet, and visible to clients: every request after the join except
 `Ping` (answered `UNIMPLEMENTED`), voice and video relaying (`ServerConfig`
@@ -405,11 +436,12 @@ embedded (`NEO_WEB_DIST`, no `-web-dir`):
   script and style (`200`, the right type), `/api/v1/info`, no console error
   or failed request: all 16 checks pass.
 - `relay-e2e` (`web/integration/relay-e2e.mjs` through `run.sh`, Caddy in
-  docker for scenarios 4 and 5): joins, voice, chat, the transport switches
-  and recoveries, and the address check behind the proxy (the join line is
-  Go's slog form, `msg="user joined" … addr=…`, which the suite reads) pass
-  over both transports. The avatar checks need blob streams, which the
-  session layer has not ported yet (see "Sessions" above).
+  docker for scenarios 4 and 5): every check passes, all six scenarios:
+  joins, voice, chat, the transport switches and recoveries, the avatar
+  uploaded through Caddy and seen by the other browser (blob streams, see
+  "Blob streams" under "Sessions" above), and the address check behind the
+  proxy (the join line is Go's slog form, `msg="user joined" … addr=…`,
+  which the suite reads).
 
 ## Tests
 

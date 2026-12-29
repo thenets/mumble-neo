@@ -276,6 +276,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Expired uploads every minute, unused blobs every hour (Go: RunBlobGC).
+    sessions.spawn_blob_gc(std::time::Duration::from_secs(3600));
     let assets = if a.web_dir.is_empty() {
         assets::Assets::Embedded
     } else {

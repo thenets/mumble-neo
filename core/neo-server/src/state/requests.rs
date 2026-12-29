@@ -18,6 +18,7 @@ use super::*;
 use pb::client_message::Msg;
 use pb::server_message::Msg as Out;
 
+mod blobs;
 mod video;
 
 /// Bounds the addressees of one text message.

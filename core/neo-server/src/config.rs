@@ -41,6 +41,15 @@ pub struct Config {
     pub max_avatar_bytes: u32,
     pub max_attachment_bytes: u32,
     pub blob_uploads_in_flight_bytes: u64,
+    /// Blob upload bytes per minute per session (0 = unlimited).
+    pub blob_upload_bytes_per_minute: u32,
+    /// Total stored blob bytes (0 = unlimited).
+    pub blob_store_max_bytes: u64,
+    /// Unreferenced blobs not stored or fetched for this long are deleted.
+    pub blob_gc_age: std::time::Duration,
+    /// A guest's remembered avatar is forgotten after this long without the
+    /// guest connecting.
+    pub guest_avatar_retention: std::time::Duration,
     pub max_comment_length: u32,
     pub inline_text_threshold: u32,
     pub max_registered_users: u32,
@@ -95,6 +104,10 @@ impl Default for Config {
             max_avatar_bytes: 128 << 10,
             max_attachment_bytes: 4 << 20,
             blob_uploads_in_flight_bytes: 64 << 20,
+            blob_upload_bytes_per_minute: 8 << 20,
+            blob_store_max_bytes: 1 << 30,
+            blob_gc_age: std::time::Duration::from_secs(6 * 3600),
+            guest_avatar_retention: std::time::Duration::from_secs(30 * 24 * 3600),
             max_comment_length: 5000,
             inline_text_threshold: 128,
             max_registered_users: 1000,
@@ -168,6 +181,9 @@ pub const FLAGS: &[(&str, bool)] = &[
     ("max-avatar-bytes", false),
     ("max-attachment-bytes", false),
     ("max-comment-length", false),
+    ("blob-uploads-in-flight-bytes", false),
+    ("blob-upload-bytes-per-minute", false),
+    ("blob-store-max-bytes", false),
     ("inline-text-threshold", false),
     ("max-registered-users", false),
     ("message-limit", false),
@@ -282,6 +298,7 @@ impl Config {
             "blob-uploads-in-flight-bytes" => {
                 self.blob_uploads_in_flight_bytes = parse_u64(value).map_err(bad)?
             }
+            "blob-store-max-bytes" => self.blob_store_max_bytes = parse_u64(value).map_err(bad)?,
             _ => {
                 let slot = match name {
                     "max-users" => &mut self.max_users,
@@ -290,6 +307,7 @@ impl Config {
                     "max-avatar-bytes" => &mut self.max_avatar_bytes,
                     "max-attachment-bytes" => &mut self.max_attachment_bytes,
                     "max-comment-length" => &mut self.max_comment_length,
+                    "blob-upload-bytes-per-minute" => &mut self.blob_upload_bytes_per_minute,
                     "inline-text-threshold" => &mut self.inline_text_threshold,
                     "max-registered-users" => &mut self.max_registered_users,
                     "message-limit" => &mut self.message_limit,
