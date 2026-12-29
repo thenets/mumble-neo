@@ -73,7 +73,10 @@ e2e() { add "$1" e2e "E2E_TARGET=${E2E_TARGET[$1]} web/integration/run.sh"; unse
 lab() { add "$1" labs "make -s --no-print-directory $1 $2=\$(scripts/free-port.sh)"; }
 
 [ -n "${E2E_TARGET[relay]:-}" ] && e2e relay
-add go unit 'make -s --no-print-directory go-test'
+# The Go reference's own tests, with its in-process server as in CI's go job:
+# NEO_SERVER_BIN (exported below for every suite) names the Rust release
+# binary, which the parity scripts compare with Go by name.
+add go unit 'env -u NEO_SERVER_BIN make -s --no-print-directory go-test'
 # Seconds: nothing private in the tracked files, and the guard's self-test.
 add public-guard unit 'make -s --no-print-directory public-guard'
 # Seconds: the committed third-party notices match what `make notices` writes.
