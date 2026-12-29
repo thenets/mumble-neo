@@ -16,24 +16,20 @@
 //! 0x15 streams, one per GOP, whose header carries the sender and this
 //! viewer's own GOP counter.
 //!
-//! Each viewer walks the client layers like Go's forwarder (`forward.go`,
-//! `cap.go`): it starts on the smallest layer, tries the next larger one
-//! after a calm period (`UP_STABLE`, doubled after a try that failed soon),
-//! goes one layer down when its queue overflows (the queue is dropped and
-//! the stream reset with 0x12 at once), moves off a layer the sharer paused,
-//! and never above its cap (`CameraViewCap`: the largest layer by short side
-//! and bitrate, and on each layer the temporal layers by frame rate and
-//! bitrate, [`Cap`]). A switch happens at the new layer's keyframe, which
-//! the relay asks the sharer for; frames of the old layer still queued then
-//! are dropped and its stream reset with 0x11. A viewer that stops watching
-//! has its stream reset with 0x13 and its queue dropped at once.
+//! Each viewer starts on the smallest client layer and adapts both spatial
+//! and temporal layers. Queue age triggers early down steps. Overflows
+//! and failed writes also reset the stream with 0x12. Up steps wait for
+//! a calm period and use a bandwidth estimate when one is available.
+//! A switch to a larger layer keeps the current stream flowing while the
+//! larger keyframe is written on a separate stream. The viewer's cap and
+//! the sharer's active layers constrain which rungs are available.
 //!
 //! Each viewer's task keeps Go's bandwidth estimate (`adapt.go`
 //! `estimator`, [`Estimator`]): the bytes of the writes inside a run of
 //! back-to-back writes, once the run has gone `SAMPLE_SKIP` (two round
 //! trips when longer), over the time those writes took. The status window
 //! reports it, and an up step waits while a fresh estimate (measured within
-//! `ESTIMATE_MAX_AGE`) is short of `UP_HEADROOM` times the next layer's base
+//! `ESTIMATE_MAX_AGE`) is short of `UP_HEADROOM` times the next rung's
 //! bitrate (Go `up`); without a fresh one the step is a probe.
 //!
 //! With a [`Transcoding`] (`-video-transcode`) a share whose state owner
@@ -44,12 +40,7 @@
 //! `crate::transcode`) fed that client layer makes its frames while it has
 //! viewers.
 //!
-//! **Simpler than Go:** no queue-delay down step, no stepping between
-//! temporal layers (only the cap bounds them; a viewer refused a transcoder
-//! gets the smallest layer's lowest temporal layer until its next layer
-//! step), and the switch up is break-before-make.
-
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -57,7 +48,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use neo_wire::StreamKind;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, watch};
 
 use crate::voice::{self, Bucket, Sink, SinkError};
 use crate::vp9::Gop;
@@ -709,6 +700,7 @@ enum Item {
         key: bool,
         temporal: u8,
         bytes: Arc<Vec<u8>>,
+        at: Instant,
         /// The queue's epoch when it was queued; a later flush drops it.
         epoch: u64,
     },
@@ -720,27 +712,142 @@ enum Item {
     },
 }
 
+struct Down {
+    w: BoxUniWrite,
+    layer: usize,
+    gop: u32,
+}
+
+struct Probe {
+    layer: usize,
+    gop: u32,
+    at: Instant,
+    cancel: watch::Sender<u32>,
+    tail: VecDeque<Item>,
+    bytes: usize,
+}
+
+/// All forwarders of one viewer share its connection.
+#[derive(Default)]
+struct Link {
+    steps: Mutex<(Option<Instant>, Option<Instant>)>,
+    bytes: AtomicUsize,
+    limit: AtomicUsize,
+}
+
+impl Link {
+    fn down(&self, now: Instant) {
+        let mut steps = self.steps.lock().unwrap();
+        steps.0 = steps.0.max(Some(now));
+    }
+
+    fn try_up(&self, now: Instant, calm: Instant, wait: Duration) -> bool {
+        let mut steps = self.steps.lock().unwrap();
+        if steps
+            .0
+            .is_some_and(|down| down > calm && now.duration_since(down) < wait)
+            || steps
+                .1
+                .is_some_and(|up| now.duration_since(up) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        steps.1 = Some(now);
+        true
+    }
+
+    fn over(&self, extra: usize) -> bool {
+        let limit = self.limit.load(Ordering::Relaxed);
+        limit > 0 && self.bytes.load(Ordering::Relaxed) + extra > limit
+    }
+}
+
 /// What one viewer has queued, shared by the relay and the viewer's task.
 #[derive(Default)]
 struct Queue {
+    link: Arc<Link>,
     /// Bumped by each flush: items of an older epoch are dropped unwritten.
     epoch: u64,
     /// Bytes of queued frames the task has not taken yet.
     bytes: usize,
-    /// The layer of the frame the task is writing, if any.
-    writing: Option<usize>,
+    writing: Option<(usize, Instant)>,
+    key_writing: bool,
+    items: VecDeque<Item>,
+    probe: Option<Probe>,
+    prepared: Option<Down>,
+}
+
+impl Queue {
+    fn set_bytes(&mut self, bytes: usize) {
+        if bytes >= self.bytes {
+            self.link
+                .bytes
+                .fetch_add(bytes - self.bytes, Ordering::Relaxed);
+        } else {
+            self.link
+                .bytes
+                .fetch_sub(self.bytes - bytes, Ordering::Relaxed);
+        }
+        self.bytes = bytes;
+    }
+
+    fn delay(&self, now: Instant) -> Duration {
+        let waiting = self.items.iter().find_map(|i| match i {
+            Item::Frame { at, .. } => Some(*at),
+            _ => None,
+        });
+        waiting
+            .into_iter()
+            .chain(self.writing.map(|(_, at)| at))
+            .chain(self.probe.as_ref().map(|p| p.at))
+            .min()
+            .map_or(Duration::ZERO, |at| now.duration_since(at))
+    }
+
+    fn abort_probe(&mut self, code: u32) {
+        if let Some(p) = self.probe.take() {
+            self.set_bytes(self.bytes - p.bytes);
+            p.cancel.send_replace(code);
+        }
+    }
+
+    fn trim(&mut self, max: usize) {
+        let mut dropped = 0;
+        self.items.retain(|item| {
+            if let Item::Frame {
+                key: false,
+                temporal,
+                bytes,
+                ..
+            } = item
+                && usize::from(*temporal) > max
+            {
+                dropped += bytes.len();
+                return false;
+            }
+            true
+        });
+        self.set_bytes(self.bytes - dropped);
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.set_bytes(0);
+    }
 }
 
 struct Forwarder {
     viewer: u32,
-    tx: mpsc::UnboundedSender<Item>,
+    sender: u32,
+    out: Arc<dyn Out>,
+    ready: Arc<Notify>,
     queue: Arc<Mutex<Queue>>,
     /// The epoch of the last flush and the code its task resets the stream
     /// it had open with; a write in progress is abandoned at once.
     flushed: Arc<watch::Sender<(u64, u32)>>,
     limit: usize,
-    /// The highest temporal layer forwarded now: the cap's ceiling on the
-    /// current layer, except that a raise waits for a keyframe. Read again
+    /// The highest temporal layer forwarded now. Read again
     /// as each queued frame is written, so a lower cap drops what is already
     /// queued above it.
     ceil_t: Arc<AtomicUsize>,
@@ -751,9 +858,9 @@ struct Forwarder {
     ladder: Arc<Mutex<Ladder>>,
 }
 
-/// Which layer a viewer gets (Go `forwarder`'s layer ladder, without the
-/// queue-delay steps and the temporal steps).
+/// Which spatial and temporal rungs the viewer targets and receives.
 struct Ladder {
+    link: Arc<Link>,
     cap: Cap,
     /// The layers, the client ones and the transcoded one (`tc`).
     layers: usize,
@@ -781,9 +888,11 @@ struct Ladder {
     up_wait: Duration,
     /// Keyframes to ask for with the next frame relayed (a bit per layer).
     ask: u8,
-    /// Each layer's base temporal layer bitrate (Go `need(l, 0)`): an up
-    /// step needs a fresh estimate of `UP_HEADROOM` times it.
-    base_need: [f64; ALL_LAYERS],
+    /// Estimated bitrate by spatial and temporal rung (Go `need`).
+    rates: [[f64; 3]; ALL_LAYERS],
+    top_t: [usize; ALL_LAYERS],
+    fps: u32,
+    camera: bool,
     /// The viewer's bandwidth estimate, fed by its task's writes.
     est: Estimator,
     /// Counted among the transcoded layer's viewers (its target or layer
@@ -793,15 +902,17 @@ struct Ladder {
     tc_held: bool,
     tc_retry: Option<Instant>,
     restart_every: Duration,
-    /// Refused a transcoder: only the lowest temporal layer of the
-    /// smallest client layer, until the next layer step (Go: `maxT` 0).
-    low_t: bool,
+    target_t: usize,
+    max_t: usize,
     /// The viewer stopped watching.
     stopped: bool,
 }
 
 /// The calm period before an up step (Go `Tuning.UpStable`).
 const UP_STABLE: Duration = Duration::from_secs(5);
+const UP_QUEUE_DELAY: Duration = Duration::from_millis(150);
+const DOWN_DELAY: Duration = Duration::from_millis(400);
+const DOWN_HOLD: Duration = Duration::from_secs(1);
 /// A down step this soon after an up step doubles the wait before the next
 /// up step, up to `UP_MAX_WAIT` (Go `UpRetryWindow`, `UpMaxWait`).
 const UP_RETRY_WINDOW: Duration = Duration::from_secs(10);
@@ -836,6 +947,7 @@ impl Ladder {
         let layers = live.layers.len().clamp(1, ALL_LAYERS);
         let client_layers = live.client_layers.clamp(1, layers);
         let mut l = Ladder {
+            link: Arc::default(),
             cap,
             layers,
             client_layers,
@@ -851,7 +963,10 @@ impl Ladder {
             last_down: None,
             up_wait: UP_STABLE,
             ask: 0,
-            base_need: [0.0; ALL_LAYERS],
+            rates: [[0.0; 3]; ALL_LAYERS],
+            top_t: [0; ALL_LAYERS],
+            fps: live.framerate,
+            camera: live.kind == Kind::Camera,
             est: Estimator::default(),
             tc_held: false,
             tc_retry: None,
@@ -859,15 +974,18 @@ impl Ladder {
                 .tc_conf
                 .as_ref()
                 .map_or(TRANSCODE_RESTART_EVERY, |c| c.restart_every),
-            low_t: false,
+            target_t: 0,
+            max_t: 0,
             stopped: false,
         };
         l.apply(live, cap);
         l.target = l.target.max(l.cap_layer);
-        for (i, n) in l.base_need.iter_mut().enumerate() {
-            if let Some(layer) = live.layers.get(i) {
-                let t = layer.temporal.clamp(1, MAX_TEMPORAL_LAYERS) as usize;
-                *n = f64::from(layer.bitrate) * temporal_share(t, 0);
+        l.target_t = l.want_t[l.target];
+        for (i, layer) in live.layers.iter().enumerate() {
+            let n = layer.temporal.clamp(1, MAX_TEMPORAL_LAYERS) as usize;
+            l.top_t[i] = n - 1;
+            for (t, rate) in l.rates[i].iter_mut().enumerate().take(n) {
+                *rate = f64::from(layer.bitrate) * temporal_share(n, t);
             }
         }
         l
@@ -897,13 +1015,23 @@ impl Ladder {
         l + 1 < self.layers && (Some(l + 1) != self.tc || self.tc_retry.is_none_or(|r| now >= r))
     }
 
-    /// The highest temporal layer forwarded on `layer` from its keyframe.
-    fn ceil(&self, layer: usize) -> usize {
-        if self.low_t && layer + 1 == self.client_layers {
-            0
-        } else {
-            self.want_t[layer]
+    fn floor(&self, layer: usize, now: Instant) -> usize {
+        if !self.camera || !self.below(layer, now) {
+            return 0;
         }
+        let ceil = self.want_t[layer];
+        (0..ceil)
+            .find(|&t| f64::from(self.fps) / f64::from(1u32 << (self.top_t[layer] - t)) >= 15.0)
+            .unwrap_or(ceil)
+    }
+
+    fn fit(&self, layer: usize, estimate: f64, headroom: f64, cautious: bool) -> Option<usize> {
+        if estimate <= 0.0 {
+            return Some(if cautious { 0 } else { self.want_t[layer] });
+        }
+        (0..=self.want_t[layer])
+            .rev()
+            .find(|&t| self.rates[layer][t] * headroom <= estimate)
     }
 
     /// Records whether the viewer needs the transcoded layer now (its
@@ -940,27 +1068,44 @@ impl Ladder {
         for from in [self.cap_layer, 0] {
             if let Some(l) = (from..self.client_layers).find(|&l| active & bit(l) != 0) {
                 self.target = l;
+                self.target_t = self.fit(l, self.est.estimate(), 1.0, true).unwrap_or(0);
                 return Some(l);
             }
         }
         None
     }
 
-    /// One step down after an overflow (Go `down(now, true)`): cancel a
-    /// switch up still waiting for its keyframe, else target the next
-    /// smaller layer (the transcoded one under the smallest client layer,
-    /// unless it was refused lately). A first step down soon after a step
-    /// up is that probe failing: the next one waits longer. Whether it
-    /// stepped.
-    fn down(&mut self, now: Instant) -> bool {
+    /// Back out of an unmade up switch or step down the ladder. Queue-age
+    /// steps wait for the previous step and any pending down switch.
+    fn down(&mut self, now: Instant, forced: bool) -> bool {
+        if !forced
+            && (self
+                .last_down
+                .is_some_and(|t| now.duration_since(t) < DOWN_HOLD)
+                || self.cur.is_some_and(|layer| self.target > layer))
+        {
+            return false;
+        }
         let unmade = match self.cur {
             Some(c) if self.target < c => {
                 self.target = c;
+                self.target_t = self.max_t;
                 true
+            }
+            Some(c) if self.target == c && self.max_t > self.floor(c, now) => {
+                self.max_t -= 1;
+                self.target_t = self.max_t;
+                false
+            }
+            _ if self.cur != Some(self.target) && self.target_t > self.floor(self.target, now) => {
+                self.target_t -= 1;
+                false
             }
             _ if self.below(self.target, now) => {
                 self.target += 1;
-                self.low_t = false;
+                self.target_t = self
+                    .fit(self.target, self.est.estimate(), 1.0, true)
+                    .unwrap_or(0);
                 false
             }
             _ => return false,
@@ -976,14 +1121,13 @@ impl Ladder {
             };
         }
         self.last_down = Some(now);
+        self.link.down(now);
         self.calm = now;
         true
     }
 
-    /// One step up after a calm period (Go `up`): target the next larger
-    /// layer, within the cap and not paused, unless a fresh estimate is
-    /// short of `UP_HEADROOM` times its base bitrate (without one the step
-    /// is a probe); the layer to ask a keyframe of.
+    /// Step up a temporal rung or target the next larger active layer
+    /// after the link has been calm. Returns the target after a step.
     fn up(&mut self, now: Instant, active: u8) -> Option<usize> {
         if self.dropping || self.cur != Some(self.target) {
             return None;
@@ -1001,23 +1145,42 @@ impl Ladder {
         {
             self.up_wait = UP_STABLE;
         }
-        if now.duration_since(self.calm) < self.up_wait || self.target == 0 {
+        if now.duration_since(self.calm) < self.up_wait {
             return None;
         }
-        let next = self.target - 1;
-        if next < self.cap_layer || (next < self.client_layers && active & bit(next) == 0) {
-            return None;
+        let estimate = if self.est.fresh(now, ESTIMATE_MAX_AGE) {
+            self.est.estimate()
+        } else {
+            0.0
+        };
+        if self.max_t < self.want_t[self.target] {
+            let t = self.max_t + 1;
+            if estimate > 0.0 && self.rates[self.target][t] * UP_HEADROOM > estimate {
+                return None;
+            }
+            if !self.link.try_up(now, self.calm, self.up_wait) {
+                return None;
+            }
+            self.max_t = t;
+            self.target_t = t;
+        } else {
+            let next = self.target.checked_sub(1)?;
+            if next < self.cap_layer || (next < self.client_layers && active & bit(next) == 0) {
+                return None;
+            }
+            let t = self.fit(next, estimate, UP_HEADROOM, false)?;
+            if t < self.floor(next, now) {
+                return None;
+            }
+            if !self.link.try_up(now, self.calm, self.up_wait) {
+                return None;
+            }
+            self.target = next;
+            self.target_t = t;
         }
-        if self.est.fresh(now, ESTIMATE_MAX_AGE)
-            && self.base_need[next] * UP_HEADROOM > self.est.estimate()
-        {
-            return None;
-        }
-        self.target = next;
-        self.low_t = false;
         self.last_up = Some(now);
         self.calm = now;
-        Some(next)
+        Some(self.target)
     }
 }
 
@@ -1074,8 +1237,9 @@ impl Fw {
         l.tc_retry = Some(now + l.restart_every);
         if l.target == tc {
             l.target = tc - 1;
-            l.low_t = true;
+            l.target_t = 0;
             if l.cur == Some(l.target) {
+                l.max_t = 0;
                 self.ceil_t.store(0, Ordering::SeqCst);
             }
         }
@@ -1126,17 +1290,22 @@ impl Forwarder {
         sender: u32,
         limit: usize,
         cap: Cap,
+        link: Arc<Link>,
     ) -> Option<Arc<Forwarder>> {
         let rt = tokio::runtime::Handle::try_current().ok()?;
-        let (tx, rx) = mpsc::unbounded_channel();
-        let ladder = Ladder::new(live, cap, Instant::now());
+        let mut ladder = Ladder::new(live, cap, Instant::now());
+        ladder.link = link.clone();
         let (cancel, cancelled) = watch::channel(false);
         let target = ladder.target;
         let (flushed, flushes) = watch::channel((0, 0));
+        let mut queue = Queue::default();
+        queue.link = link;
         let f = Arc::new(Forwarder {
             viewer,
-            tx,
-            queue: Arc::new(Mutex::new(Queue::default())),
+            sender,
+            out: out.clone(),
+            ready: Arc::new(Notify::new()),
+            queue: Arc::new(Mutex::new(queue)),
             flushed: Arc::new(flushed),
             limit,
             ceil_t: Arc::new(AtomicUsize::new(ladder.want_t[target])),
@@ -1151,7 +1320,7 @@ impl Forwarder {
             ladder: f.ladder.clone(),
             ceil_t: f.ceil_t.clone(),
             cancelled,
-            rx,
+            ready: f.ready.clone(),
             out,
             viewer,
             sender,
@@ -1163,8 +1332,7 @@ impl Forwarder {
     }
 
     /// Applies a viewer's new cap (Go `setCap`): a lower temporal ceiling at
-    /// once (queued frames above it are dropped as they come up), a higher
-    /// one at the next keyframe; a target larger than the cap allows comes
+    /// once (queued frames above it are discarded); a target larger than the cap allows comes
     /// down to the layer the viewer is on when that one is allowed, else to
     /// the largest allowed layer, at its next keyframe (asked for with the
     /// next frame relayed: `publish` runs under the state owner's lock, so
@@ -1177,18 +1345,26 @@ impl Forwarder {
         if l.cap == cap || l.stopped {
             return false;
         }
+        let previous = l.want_t;
         l.apply(live, cap);
         if l.target < l.cap_layer {
-            match l.cur {
-                Some(c) if c >= l.cap_layer => l.target = c,
-                _ => {
-                    l.target = l.cap_layer;
-                    l.ask |= l.key_bit(l.target);
-                }
-            }
+            l.target = l.cur.filter(|&c| c >= l.cap_layer).unwrap_or(l.cap_layer);
+            l.target_t = l.fit(l.target, l.est.estimate(), 1.0, false).unwrap_or(0);
+            l.ask |= l.key_bit(l.target);
         }
+        l.target_t = l.target_t.min(l.want_t[l.target]);
+        let mut q = self.queue.lock().unwrap();
         if let Some(cur) = l.cur {
-            self.ceil_t.fetch_min(l.ceil(cur), Ordering::SeqCst);
+            l.max_t = l.max_t.min(l.want_t[cur]);
+            self.ceil_t.store(l.max_t, Ordering::SeqCst);
+            q.trim(l.max_t);
+        }
+        if q.probe
+            .as_ref()
+            .is_some_and(|p| p.layer != l.target || l.want_t[p.layer] < previous[p.layer])
+        {
+            q.abort_probe(RESET_SUPERSEDED);
+            l.ask |= l.key_bit(l.target);
         }
         l.hold_tc()
     }
@@ -1202,6 +1378,7 @@ impl Forwarder {
 
     fn flush(&self, q: &mut Queue, code: u32) {
         flush(&self.flushed, q, code);
+        self.ready.notify_one();
     }
 
     /// Bytes queued and not taken by the task yet.
@@ -1218,6 +1395,7 @@ impl Forwarder {
         let _ = self.cancel.send(true);
         let mut l = self.ladder.lock().unwrap();
         l.stopped = true;
+        self.queue.lock().unwrap().abort_probe(RESET_ENDED);
         l.hold_tc()
     }
 
@@ -1231,7 +1409,8 @@ impl Forwarder {
     /// frame of a larger layer still being written) drops them first. A
     /// frame that does not fit in the queue drops all of it and steps down.
     fn push(
-        &self,
+        self: &Arc<Self>,
+        live: &Arc<Live>,
         layer: usize,
         gop: u32,
         key: bool,
@@ -1242,25 +1421,54 @@ impl Forwarder {
         let mut out = Pushed::default();
         let now = Instant::now();
         let mut l = self.ladder.lock().unwrap();
+        if l.stopped {
+            return out;
+        }
+        let mut q = self.queue.lock().unwrap();
         out.asks |= std::mem::take(&mut l.ask);
         if let Some(t) = l.check_paused(active) {
             out.asks |= bit(t);
         }
-        let queue_it = if key {
+        let probing = key
+            && layer == l.target
+            && l.cur.is_some_and(|c| layer < c)
+            && l.in_gop.is_some()
+            && !l.dropping;
+        let queue_it = if probing {
+            if !q.key_writing
+                && q.prepared.is_none()
+                && !q
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, Item::Frame { key: true, .. }))
+                && q.bytes + bytes.len() <= self.limit
+            {
+                self.start_probe(live, &mut q, layer, gop, bytes.clone(), now);
+                l.est.break_run();
+            } else {
+                out.asks |= l.key_bit(layer);
+            }
+            false
+        } else if key {
             let accept =
                 layer == l.target || (!l.dropping && l.cur == Some(layer) && l.target < layer);
             if accept {
+                q.abort_probe(RESET_SUPERSEDED);
                 if l.cur != Some(layer) {
                     if l.cur.is_some() {
                         l.calm = now; // a switch
                         out.switched = true;
                     }
                     l.cur = Some(layer);
+                    l.max_t = l.target_t.min(l.want_t[layer]);
+                }
+                if l.target == layer {
+                    l.target_t = l.max_t;
                 }
                 l.in_gop = Some(gop);
                 l.dropping = false;
                 // Every temporal layer may start at a keyframe.
-                self.ceil_t.store(l.ceil(layer), Ordering::SeqCst);
+                self.ceil_t.store(l.max_t, Ordering::SeqCst);
             }
             accept
         } else {
@@ -1269,38 +1477,70 @@ impl Forwarder {
                 && l.in_gop == Some(gop)
                 && usize::from(temporal) <= self.ceil_t.load(Ordering::SeqCst)
         };
-        if queue_it {
+        let probe_tail = !key
+            && usize::from(temporal) <= l.target_t
+            && q.probe
+                .as_ref()
+                .is_some_and(|p| p.layer == layer && p.gop == gop);
+        if queue_it || probe_tail {
             let n = bytes.len();
-            let mut q = self.queue.lock().unwrap();
-            if key && (q.bytes > 0 || q.writing.is_some_and(|w| w < layer)) {
+            if key && (q.bytes > 0 || q.writing.is_some_and(|(w, _)| w < layer)) {
                 self.flush(&mut q, RESET_SUPERSEDED);
                 out.superseded = true;
             }
-            if q.bytes > 0 && q.bytes + n > self.limit {
+            if q.bytes > 0 && (q.bytes + n > self.limit || q.link.over(n)) {
                 self.flush(&mut q, RESET_CONGESTION);
-                drop(q);
                 l.dropping = true;
                 l.in_gop = None;
-                out.stepped_down = l.down(now);
+                out.stepped_down = l.down(now, true);
+                self.ceil_t.store(l.max_t, Ordering::SeqCst);
                 out.congested = true;
                 out.asks |= l.key_bit(l.target);
                 out.tc_changed = l.hold_tc();
                 return out;
             }
-            q.bytes += n;
-            let _ = self.tx.send(Item::Frame {
+            let bytes_queued = q.bytes + n;
+            q.set_bytes(bytes_queued);
+            let item = Item::Frame {
                 layer,
                 gop,
                 key,
                 temporal,
                 bytes: bytes.clone(),
+                at: now,
                 epoch: q.epoch,
-            });
+            };
+            if probe_tail {
+                let p = q.probe.as_mut().unwrap();
+                p.tail.push_back(item);
+                p.bytes += n;
+            } else {
+                q.items.push_back(item);
+                self.ready.notify_one();
+            }
         }
-        if let Some(t) = l.up(now, active) {
-            out.asks |= l.key_bit(t);
+        let delay = q.delay(now);
+        if delay > UP_QUEUE_DELAY {
+            l.calm = now;
+        }
+        if delay > DOWN_DELAY && l.down(now, false) {
+            out.stepped_down = true;
+            if l.cur != Some(l.target) {
+                out.asks |= l.key_bit(l.target);
+            }
+            q.trim(l.max_t);
+        } else if delay <= DOWN_DELAY
+            && let Some(t) = l.up(now, active)
+        {
+            if l.cur != Some(t) {
+                out.asks |= l.key_bit(t);
+            }
             out.stepped_up = true;
         }
+        if q.probe.as_ref().is_some_and(|p| p.layer != l.target) {
+            q.abort_probe(RESET_SUPERSEDED);
+        }
+        self.ceil_t.store(l.max_t, Ordering::SeqCst);
         out.tc_changed = l.hold_tc();
         out
     }
@@ -1309,17 +1549,26 @@ impl Forwarder {
     /// does the viewer's, if it is the GOP forwarded now.
     fn end(&self, layer: usize, gop: u32, code: u32) {
         let mut l = self.ladder.lock().unwrap();
-        if l.cur != Some(layer) || l.in_gop != Some(gop) {
-            return;
-        }
-        l.in_gop = None;
-        let q = self.queue.lock().unwrap();
-        let _ = self.tx.send(Item::End {
+        let mut q = self.queue.lock().unwrap();
+        let item = Item::End {
             layer,
             gop,
             code,
             epoch: q.epoch,
-        });
+        };
+        if let Some(p) = &mut q.probe
+            && p.layer == layer
+            && p.gop == gop
+        {
+            p.tail.push_back(item);
+            return;
+        }
+        if l.cur != Some(layer) || l.in_gop != Some(gop) {
+            return;
+        }
+        l.in_gop = None;
+        q.items.push_back(item);
+        self.ready.notify_one();
     }
 
     /// The layer wanted.
@@ -1338,9 +1587,167 @@ impl Forwarder {
 /// Drops everything queued for a viewer: its task abandons the frame it is
 /// writing and resets its stream with `code`. Callers hold the queue lock.
 fn flush(flushed: &watch::Sender<(u64, u32)>, q: &mut Queue, code: u32) {
+    q.abort_probe(code);
+    if let Some(mut down) = q.prepared.take() {
+        down.w.reset(code);
+    }
+    q.items.clear();
     q.epoch += 1;
-    q.bytes = 0;
+    q.set_bytes(0);
     flushed.send_replace((q.epoch, code));
+}
+
+async fn put_video(w: &mut BoxUniWrite, bytes: &[u8]) -> bool {
+    matches!(
+        tokio::time::timeout(WRITE_TIMEOUT, async {
+            w.write_all(bytes).await?;
+            w.flush().await
+        })
+        .await,
+        Ok(Ok(()))
+    )
+}
+
+fn video_head(live: &Live, viewer: u32, sender: u32, layer: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut head = Vec::with_capacity(bytes.len() + 16);
+    put_varint(&mut head, u64::from(sender));
+    head.extend_from_slice(&live.id.to_be_bytes());
+    head.push(layer as u8);
+    head.extend_from_slice(&live.next_down_gop(viewer).to_be_bytes());
+    head.extend_from_slice(bytes);
+    head
+}
+
+async fn abort_code(cancel: &mut watch::Receiver<u32>) -> u32 {
+    cancel
+        .wait_for(|code| *code != 0)
+        .await
+        .map_or(RESET_ENDED, |code| *code)
+}
+
+impl Forwarder {
+    fn probe_failed(&self, live: &Arc<Live>, layer: usize, gop: u32) {
+        let mut l = self.ladder.lock().unwrap();
+        let mut q = self.queue.lock().unwrap();
+        if !q
+            .probe
+            .as_ref()
+            .is_some_and(|p| p.layer == layer && p.gop == gop)
+        {
+            return;
+        }
+        q.abort_probe(RESET_CONGESTION);
+        l.est.break_run();
+        if l.down(Instant::now(), true) {
+            Stats::bump(&live.stats.steps_down);
+        }
+        let changed = l.hold_tc();
+        drop(q);
+        drop(l);
+        if changed {
+            live.tc_update(&[self.fw()]);
+        }
+    }
+
+    fn commit_probe(&self, mut down: Down, key_bytes: usize, live: &Arc<Live>) {
+        let mut l = self.ladder.lock().unwrap();
+        let mut q = self.queue.lock().unwrap();
+        let wanted = q
+            .probe
+            .as_ref()
+            .is_some_and(|p| p.layer == down.layer && p.gop == down.gop);
+        if !wanted || l.stopped || live.closed() {
+            down.w.reset(if l.stopped || live.closed() {
+                RESET_ENDED
+            } else {
+                RESET_SUPERSEDED
+            });
+            return;
+        }
+        let mut p = q.probe.take().unwrap();
+        // Retire the old stream only after the larger keyframe is written.
+        self.flush(&mut q, 0);
+        for item in &mut p.tail {
+            match item {
+                Item::Frame { epoch, .. } | Item::End { epoch, .. } => *epoch = q.epoch,
+            }
+        }
+        l.calm = Instant::now();
+        l.cur = Some(p.layer);
+        l.in_gop = (!matches!(p.tail.back(), Some(Item::End { .. }))).then_some(p.gop);
+        l.max_t = l.target_t;
+        l.est.break_run();
+        self.ceil_t.store(l.max_t, Ordering::SeqCst);
+        q.set_bytes(p.bytes - key_bytes);
+        q.items = p.tail;
+        q.prepared = Some(down);
+        Stats::bump(&live.stats.switches);
+        let changed = l.hold_tc();
+        drop(q);
+        drop(l);
+        if changed {
+            live.tc_update(&[self.fw()]);
+        }
+    }
+
+    fn start_probe(
+        self: &Arc<Self>,
+        live: &Arc<Live>,
+        q: &mut Queue,
+        layer: usize,
+        gop: u32,
+        bytes: Arc<Vec<u8>>,
+        at: Instant,
+    ) {
+        q.abort_probe(RESET_SUPERSEDED);
+        let (cancel, mut cancelled) = watch::channel(0);
+        q.set_bytes(q.bytes + bytes.len());
+        q.probe = Some(Probe {
+            layer,
+            gop,
+            at,
+            cancel,
+            tail: VecDeque::new(),
+            bytes: bytes.len(),
+        });
+        let (f, live, out) = (Arc::downgrade(self), live.clone(), self.out.clone());
+        let (viewer, sender) = (self.viewer, self.sender);
+        tokio::spawn(async move {
+            let open = tokio::select! {
+                biased;
+                _ = abort_code(&mut cancelled) => return,
+                open = tokio::time::timeout(WRITE_TIMEOUT, out.open(live.kind)) => open,
+            };
+            let mut down = match open {
+                Ok(Ok(w)) => Down { w, layer, gop },
+                _ => {
+                    if let Some(f) = f.upgrade() {
+                        f.probe_failed(&live, layer, gop);
+                    }
+                    return;
+                }
+            };
+            let head = video_head(&live, viewer, sender, layer, &bytes);
+            let success = tokio::select! {
+                biased;
+                code = abort_code(&mut cancelled) => {
+                    down.w.reset(code);
+                    return;
+                }
+                ok = put_video(&mut down.w, &head) => ok,
+            };
+            if let Some(f) = f.upgrade() {
+                if success {
+                    f.commit_probe(down, bytes.len(), &live);
+                } else {
+                    down.w.reset(RESET_CONGESTION);
+                    f.probe_failed(&live, layer, gop);
+                }
+            } else {
+                down.w.reset(RESET_ENDED);
+            }
+        });
+    }
 }
 
 fn put_varint(dst: &mut Vec<u8>, mut v: u64) {
@@ -1360,7 +1767,7 @@ struct Task {
     ladder: Arc<Mutex<Ladder>>,
     ceil_t: Arc<AtomicUsize>,
     cancelled: watch::Receiver<bool>,
-    rx: mpsc::UnboundedReceiver<Item>,
+    ready: Arc<Notify>,
     out: Arc<dyn Out>,
     viewer: u32,
     sender: u32,
@@ -1395,16 +1802,27 @@ async fn flushed_after(flushes: &mut watch::Receiver<(u64, u32)>, epoch: u64) {
 /// A write to the viewer failed (its deadline, the viewer reset the
 /// stream): the GOP is lost, the queue dropped, the viewer steps down and a
 /// keyframe of its target is asked for (Go `lost`).
-fn lost(live: &Arc<Live>, fw: &Fw, queue: &Mutex<Queue>, flushed: &watch::Sender<(u64, u32)>) {
+fn lost(
+    live: &Arc<Live>,
+    fw: &Fw,
+    queue: &Mutex<Queue>,
+    flushed: &watch::Sender<(u64, u32)>,
+    epoch: u64,
+) {
     let (target, tc_changed) = {
         let mut l = fw.ladder.lock().unwrap();
+        let mut q = queue.lock().unwrap();
+        if q.epoch != epoch || l.stopped {
+            return;
+        }
         l.dropping = true;
         l.in_gop = None;
         l.est.break_run();
-        flush(flushed, &mut queue.lock().unwrap(), RESET_CONGESTION);
-        if l.down(Instant::now()) {
+        flush(flushed, &mut q, RESET_CONGESTION);
+        if l.down(Instant::now(), true) {
             Stats::bump(&live.stats.steps_down);
         }
+        fw.ceil_t.store(l.max_t, Ordering::SeqCst);
         (l.target, l.hold_tc())
     };
     Stats::bump(&live.stats.congested);
@@ -1434,26 +1852,11 @@ async fn forward(t: Task) {
         ladder,
         ceil_t,
         mut cancelled,
-        mut rx,
+        ready,
         out,
         viewer,
         sender,
     } = t;
-    struct Down {
-        w: BoxUniWrite,
-        layer: usize,
-        gop: u32,
-    }
-    async fn put(w: &mut BoxUniWrite, b: &[u8]) -> bool {
-        matches!(
-            tokio::time::timeout(WRITE_TIMEOUT, async {
-                w.write_all(b).await?;
-                w.flush().await
-            })
-            .await,
-            Ok(Ok(()))
-        )
-    }
     let mut ended = live.stop.subscribe();
     let mut cur: Option<Down> = None;
     // `None` from a step: the viewer is gone.
@@ -1491,20 +1894,54 @@ async fn forward(t: Task) {
     // The last flush whose reset was applied.
     let mut seen = 0;
     'run: loop {
-        if rx.is_empty() {
-            // Waiting for the next frame: the link may drain meanwhile.
-            ladder.lock().unwrap().est.break_run();
-        }
-        let Some(Some(item)) = or_gone!(rx.recv()) else {
+        if *cancelled.borrow() || *ended.borrow() {
             break 'run;
+        }
+        let (prepared, item, newest, code) = {
+            let mut q = queue.lock().unwrap();
+            let prepared = q.prepared.take();
+            let item = q.items.pop_front();
+            if let Some(Item::Frame {
+                layer,
+                key,
+                bytes,
+                at,
+                ..
+            }) = &item
+            {
+                let remaining = q.bytes - bytes.len();
+                q.set_bytes(remaining);
+                q.writing = Some((*layer, *at));
+                q.key_writing = *key;
+            }
+            let (epoch, code) = *flushes.borrow();
+            (prepared, item, epoch, code)
         };
-        let (newest, code) = *flushes.borrow();
         if newest > seen {
             seen = newest;
             if let Some(mut d) = cur.take() {
-                d.w.reset(code);
+                if code == 0 {
+                    match step!(newest, d.w.shutdown()) {
+                        Step::Done(_) => {}
+                        Step::Gone => d.w.reset(RESET_ENDED),
+                        Step::Flushed => d.w.reset(flushes.borrow().1.max(RESET_SUPERSEDED)),
+                    }
+                } else {
+                    d.w.reset(code);
+                }
             }
         }
+        if let Some(down) = prepared {
+            cur = Some(down);
+        }
+        let Some(item) = item else {
+            // Waiting for the next frame: the link may drain meanwhile.
+            ladder.lock().unwrap().est.break_run();
+            if or_gone!(ready.notified()).is_none() {
+                break 'run;
+            }
+            continue;
+        };
         let epoch = match &item {
             Item::Frame { epoch, .. } | Item::End { epoch, .. } => *epoch,
         };
@@ -1527,7 +1964,7 @@ async fn forward(t: Task) {
                                 d.w.reset(RESET_ENDED);
                                 break 'run;
                             }
-                            Step::Flushed => d.w.reset(flushes.borrow().1),
+                            Step::Flushed => d.w.reset(flushes.borrow().1.max(RESET_SUPERSEDED)),
                         }
                     } else {
                         d.w.reset(code);
@@ -1542,14 +1979,6 @@ async fn forward(t: Task) {
                 bytes,
                 ..
             } => {
-                {
-                    let mut q = queue.lock().unwrap();
-                    if q.epoch != epoch {
-                        continue; // flushed meanwhile
-                    }
-                    q.bytes = q.bytes.saturating_sub(bytes.len());
-                    q.writing = Some(layer);
-                }
                 // The bytes written and when the write started, for the
                 // estimate (Go `doneWriting`).
                 let mut wrote: Option<(usize, Instant)> = None;
@@ -1567,7 +1996,7 @@ async fn forward(t: Task) {
                                     break 'frame Outcome::Gone;
                                 }
                                 Step::Flushed => {
-                                    d.w.reset(flushes.borrow().1);
+                                    d.w.reset(flushes.borrow().1.max(RESET_SUPERSEDED));
                                     break 'frame Outcome::Flushed;
                                 }
                             }
@@ -1581,20 +2010,15 @@ async fn forward(t: Task) {
                             Step::Done(Ok(Ok(w))) => w,
                             Step::Done(_) => break 'frame Outcome::Lost,
                         };
-                        let mut head = Vec::with_capacity(bytes.len() + 16);
-                        put_varint(&mut head, u64::from(sender));
-                        head.extend_from_slice(&live.id.to_be_bytes());
-                        head.push(layer as u8);
-                        head.extend_from_slice(&live.next_down_gop(viewer).to_be_bytes());
-                        head.extend_from_slice(&bytes);
+                        let head = video_head(&live, viewer, sender, layer, &bytes);
                         let start = Instant::now();
-                        match step!(epoch, put(&mut w, &head)) {
+                        match step!(epoch, put_video(&mut w, &head)) {
                             Step::Gone => {
                                 w.reset(RESET_ENDED);
                                 Outcome::Gone
                             }
                             Step::Flushed => {
-                                w.reset(flushes.borrow().1);
+                                w.reset(flushes.borrow().1.max(RESET_SUPERSEDED));
                                 Outcome::Flushed
                             }
                             Step::Done(true) => {
@@ -1611,7 +2035,7 @@ async fn forward(t: Task) {
                         && same(d)
                     {
                         let start = Instant::now();
-                        match step!(epoch, put(&mut d.w, &bytes)) {
+                        match step!(epoch, put_video(&mut d.w, &bytes)) {
                             Step::Gone => Outcome::Gone,
                             Step::Done(true) => {
                                 wrote = Some((bytes.len(), start));
@@ -1619,7 +2043,7 @@ async fn forward(t: Task) {
                             }
                             Step::Flushed => {
                                 if let Some(mut d) = cur.take() {
-                                    d.w.reset(flushes.borrow().1);
+                                    d.w.reset(flushes.borrow().1.max(RESET_SUPERSEDED));
                                 }
                                 Outcome::Flushed
                             }
@@ -1634,7 +2058,12 @@ async fn forward(t: Task) {
                         Outcome::Ok
                     }
                 };
-                queue.lock().unwrap().writing = None;
+                let probing = {
+                    let mut q = queue.lock().unwrap();
+                    q.writing = None;
+                    q.key_writing = false;
+                    q.probe.is_some()
+                };
                 {
                     // A frame not written ends the run of back-to-back
                     // writes.
@@ -1642,20 +2071,22 @@ async fn forward(t: Task) {
                     let skip = SAMPLE_SKIP.max(2 * out.rtt());
                     let mut l = ladder.lock().unwrap();
                     match wrote {
-                        Some((n, start)) => l.est.write(n, start, end, skip, SAMPLE_BYTES),
-                        None => l.est.break_run(),
+                        Some((n, start)) if !probing && newest == flushes.borrow().0 => {
+                            l.est.write(n, start, end, skip, SAMPLE_BYTES)
+                        }
+                        _ => l.est.break_run(),
                     }
                 }
                 match outcome {
                     Outcome::Ok => {}
                     Outcome::Gone => break 'run,
-                    Outcome::Flushed => seen = flushes.borrow().0,
+                    Outcome::Flushed => {}
                     Outcome::Lost => {
                         let fw = Fw {
                             ladder: ladder.clone(),
                             ceil_t: ceil_t.clone(),
                         };
-                        lost(&live, &fw, &queue, &flushed)
+                        lost(&live, &fw, &queue, &flushed, epoch)
                     }
                 }
             }
@@ -1665,10 +2096,8 @@ async fn forward(t: Task) {
         d.w.reset(RESET_ENDED);
     }
     // Nothing queued is written any more.
-    rx.close();
-    while rx.try_recv().is_ok() {}
     let mut q = queue.lock().unwrap();
-    q.bytes = 0;
+    flush(&flushed, &mut q, RESET_ENDED);
     q.writing = None;
 }
 
@@ -1685,6 +2114,7 @@ struct Entry {
 struct Snap {
     by_id: HashMap<u32, Entry>,
     by_sender: HashMap<(u32, Kind), u32>,
+    links: HashMap<u32, Arc<Link>>,
 }
 
 #[derive(Default)]
@@ -1814,7 +2244,7 @@ fn relay_frame(live: &Arc<Live>, fwd: &[Arc<Forwarder>], layer: usize, gop: u32,
         // order for every viewer.
         let st = &live.stats;
         for w in fwd {
-            let p = w.push(layer, gop, f.key, f.temporal, &bytes, active);
+            let p = w.push(live, layer, gop, f.key, f.temporal, &bytes, active);
             asks |= p.asks;
             for (c, n) in [
                 (&st.congested, p.congested),
@@ -2368,6 +2798,7 @@ impl Relay {
         let old = self.snap();
         let mut lives = self.lives.lock().unwrap();
         let mut next = Snap::default();
+        let mut link_limits = HashMap::<u32, usize>::new();
         // Viewers whose need of the transcoded layer changed.
         let mut changed: Vec<(Arc<Live>, Fw)> = Vec::new();
         for s in input.shares {
@@ -2443,6 +2874,12 @@ impl Relay {
             let mut fwd = Vec::new();
             for v in &s.viewers {
                 let Some(out) = v.out.clone() else { continue };
+                let bound = link_limits.entry(v.session).or_default();
+                *bound = (*bound).max(2 * limit);
+                let link = next
+                    .links
+                    .entry(v.session)
+                    .or_insert_with(|| old.links.get(&v.session).cloned().unwrap_or_default());
                 let kept = before.and_then(|e| e.fwd.iter().find(|f| f.viewer == v.session));
                 match kept {
                     Some(f) => {
@@ -2452,9 +2889,15 @@ impl Relay {
                         fwd.push(f.clone());
                     }
                     None => {
-                        if let Some(f) =
-                            Forwarder::spawn(&live, v.session, out, s.sender, limit, v.cap)
-                        {
+                        if let Some(f) = Forwarder::spawn(
+                            &live,
+                            v.session,
+                            out,
+                            s.sender,
+                            limit,
+                            v.cap,
+                            link.clone(),
+                        ) {
                             // A cap that only the transcoded layer meets:
                             // its transcoder starts now, not at the first
                             // relayed frame.
@@ -2476,6 +2919,9 @@ impl Relay {
                     fwd,
                 },
             );
+        }
+        for (viewer, limit) in link_limits {
+            next.links[&viewer].limit.store(limit, Ordering::Relaxed);
         }
         let mut ended = Vec::new();
         lives.retain(|id, live| {
@@ -2882,6 +3328,7 @@ mod tests {
     struct W {
         log: Arc<Mutex<Log>>,
         gate: Arc<Gate>,
+        larger: Option<Arc<Gate>>,
         first: bool,
     }
 
@@ -2891,11 +3338,18 @@ mod tests {
             cx: &mut Context<'_>,
             buf: &[u8],
         ) -> Poll<std::io::Result<usize>> {
-            if !self.gate.open.load(Ordering::SeqCst) {
-                self.gate.wakers.lock().unwrap().push(cx.waker().clone());
+            let gate = if self.first && buf[5] == 0 {
+                self.larger.as_ref().unwrap_or(&self.gate)
+            } else {
+                &self.gate
+            };
+            let mut wakers = gate.wakers.lock().unwrap();
+            if !gate.open.load(Ordering::SeqCst) {
+                wakers.push(cx.waker().clone());
                 self.log.lock().unwrap().blocked += 1;
                 return Poll::Pending;
             }
+            drop(wakers);
             let mut log = self.log.lock().unwrap();
             log.writes.push(buf.len());
             if self.first {
@@ -2923,6 +3377,7 @@ mod tests {
     struct O {
         log: Arc<Mutex<Log>>,
         gate: Arc<Gate>,
+        larger: Option<Arc<Gate>>,
     }
 
     #[async_trait]
@@ -2932,6 +3387,7 @@ mod tests {
             Ok(Box::new(W {
                 log: self.log.clone(),
                 gate: self.gate.clone(),
+                larger: self.larger.clone(),
                 first: true,
             }))
         }
@@ -2944,11 +3400,16 @@ mod tests {
     }
 
     fn viewer() -> Viewer {
+        viewer_with_probe_gate(None)
+    }
+
+    fn viewer_with_probe_gate(larger: Option<Arc<Gate>>) -> Viewer {
         let log = Arc::new(Mutex::new(Log::default()));
         let gate = Arc::new(Gate::default());
         let out: Arc<dyn Out> = Arc::new(O {
             log: log.clone(),
             gate: gate.clone(),
+            larger,
         });
         Viewer { log, gate, out }
     }
@@ -3119,7 +3580,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_lower_cap_applies_to_queued_frames_and_a_higher_one_at_the_next_keyframe() {
+    async fn a_lower_cap_applies_to_queued_frames_and_a_raise_allows_up_steps() {
         let r = Relay::new();
         let v = viewer();
         let fps = |max_fps| Cap {
@@ -3143,13 +3604,13 @@ mod tests {
         let head = v.log.lock().unwrap().writes[0];
         assert_eq!(v.log.lock().unwrap().writes, vec![head, encoded(200)]);
 
-        // Raised again: not in the middle of the GOP (temporal layer 2
-        // frames may refer to ones the viewer never got) ...
+        // Raising the cap allows another temporal rung once the link is calm.
         r.publish(input(Some((&v, Cap::default())), 3, 0, true));
         send(&r, 1, &frame(false, 2, 300));
         send(&r, 1, &frame(false, 1, 200));
         until("the t1 write", || v.log.lock().unwrap().writes.len() >= 3).await;
-        // ... but from the next keyframe.
+        let fwd = r.snap().by_id[&7].fwd[0].clone();
+        fwd.ladder.lock().unwrap().calm -= UP_STABLE;
         send(&r, 2, &frame(true, 0, 100));
         send(&r, 2, &frame(false, 2, 300));
         until("the next GOP", || v.log.lock().unwrap().writes.len() >= 5).await;
@@ -3260,7 +3721,7 @@ mod tests {
         assert_eq!(l.up(t0 + s(30), both), None, "one step at a time");
         // The probe fails before its keyframe came: the switch is cancelled
         // and the next probe waits twice as long (at most 2 * UP_STABLE).
-        l.down(t0 + s(6));
+        l.down(t0 + s(6), true);
         assert_eq!(l.target, 1);
         assert_eq!(l.up_wait, s(10));
         assert_eq!(l.up(t0 + s(15), both), None);
@@ -3268,7 +3729,7 @@ mod tests {
         // The switch is made, then fails soon after: down a layer, and the
         // wait doubles again.
         l.cur = Some(0);
-        l.down(t0 + s(18));
+        l.down(t0 + s(18), true);
         assert_eq!(l.target, 1);
         assert_eq!(l.up_wait, s(20));
         l.cur = Some(1);
@@ -3309,13 +3770,14 @@ mod tests {
         // The smallest layer is the floor.
         let mut l = Ladder::new(&live, Cap::default(), t0);
         l.cur = Some(1);
-        l.down(t0 + s(1));
+        l.down(t0 + s(1), true);
         assert_eq!((l.target, l.last_down), (1, None));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_viewer_starts_on_the_smallest_layer_and_steps_up_at_the_larger_ones_keyframe() {
-        let v = viewer();
+        let larger = Arc::new(Gate::default());
+        let v = viewer_with_probe_gate(Some(larger.clone()));
         v.gate.open();
         let (r, asks, fwd) = relay2(&v, Cap::default());
         assert_eq!(fwd.target(), 1);
@@ -3350,14 +3812,32 @@ mod tests {
         until("the next GOP", || v.log.lock().unwrap().writes.len() >= 5).await;
         send_l(&r, 0, 2, &frame(true, 0, 400));
         send_l(&r, 0, 2, &frame(false, 0, 300));
-        send_l(&r, 1, 2, &frame(false, 0, 50)); // not any more
-        until("the switch", || v.log.lock().unwrap().writes.len() >= 7).await;
+        until("the larger keyframe to block", || {
+            v.log.lock().unwrap().blocked > 0
+        })
+        .await;
+        send_l(&r, 1, 2, &frame(false, 0, 50));
+        until("the old GOP to continue", || {
+            v.log.lock().unwrap().writes.len() == 6
+        })
+        .await;
+        assert_eq!(fwd.layer(), Some(1));
+        let old_epoch = fwd.queue.lock().unwrap().epoch;
+        larger.open();
+        until("the larger GOP to drain", || {
+            v.log.lock().unwrap().writes.len() == 8
+        })
+        .await;
+        let live = r.snap().by_id[&7].live.clone();
+        lost(&live, &fwd.fw(), &fwd.queue, &fwd.flushed, old_epoch);
+        assert_eq!(r.stats(Kind::Camera).snapshot().congested, 0);
+        send_l(&r, 1, 2, &frame(false, 0, 50));
         tokio::time::sleep(Duration::from_millis(50)).await;
         let log = v.log.lock().unwrap();
         assert_eq!(log.layers, vec![1, 1, 0]);
         assert_eq!(log.opened, 3);
-        assert_eq!(log.writes.len(), 7, "{:?}", log.writes);
-        assert_eq!(log.writes[6], encoded(300));
+        assert_eq!(log.writes.len(), 8, "{:?}", log.writes);
+        assert_eq!(log.writes[7], encoded(300));
         assert!(log.resets.is_empty(), "{:?}", log.resets);
         assert_eq!(fwd.layer(), Some(0));
     }
@@ -3422,6 +3902,36 @@ mod tests {
         assert_eq!(log.writes[1], encoded(150));
         assert_eq!(log.opened, 2);
         assert_eq!(fwd.queued(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queue_age_drops_the_top_temporal_rung_before_the_byte_limit() {
+        let r = Relay::new();
+        let v = viewer();
+        r.publish(input(Some((&v, Cap::default())), 3, 0, true));
+        let fwd = r.snap().by_id[&7].fwd[0].clone();
+        send(&r, 1, &frame(true, 0, 100));
+        until("the keyframe to block", || {
+            v.log.lock().unwrap().blocked > 0
+        })
+        .await;
+        {
+            let mut q = fwd.queue.lock().unwrap();
+            q.writing.as_mut().unwrap().1 -= DOWN_DELAY + Duration::from_millis(1);
+        }
+        send(&r, 1, &frame(false, 2, 300));
+        send(&r, 1, &frame(false, 1, 200));
+        assert_eq!(fwd.queued(), encoded(200));
+        assert_eq!(fwd.layer(), Some(0));
+        assert_eq!(fwd.ceil_t.load(Ordering::SeqCst), 1);
+        let stats = r.stats(Kind::Camera).snapshot();
+        assert_eq!((stats.steps_down, stats.congested), (1, 0));
+        v.gate.open();
+        until("the lower temporal frame to drain", || {
+            v.log.lock().unwrap().writes.len() == 2
+        })
+        .await;
+        assert!(v.log.lock().unwrap().resets.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -774,21 +774,22 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   frames are dropped (Go `forwarder.stop`).
 - **Viewer caps.** `CameraViewCap.max_fps` and `max_bitrate` bound the
   temporal layers of the layer a viewer gets (the declared bitrate times Go's
-  `temporalShare`); a lower cap applies at once, queued frames included, a
-  higher one from the next keyframe. `max_short_side` and the base bitrate
+  `temporalShare`); a lower cap applies at once, queued frames included, and a
+  higher cap allows the viewer to climb again. `max_short_side` and the base bitrate
   bound the layer (Go `applyCap`): a target above a lowered cap comes down
   at the allowed layer's keyframe; a raised cap is reached by up steps.
-- **Layers.** A viewer walks the client layers like Go's forwarder: the
-  smallest first, one larger after 5 s without a step or switch (each up
-  step is a probe; a probe that fails within 10 s doubles the next wait, up
-  to 60 s), one smaller when its queue overflows or a write fails (queue
-  dropped and stream reset with 0x12 at once), off a layer the sharer paused
-  (no frame for 3 s, or its stream finished 300 ms ago with no next one),
-  switching at the new layer's keyframe. A keyframe that finds the viewer
-  behind drops what is queued (0x11), as does a switch down while a larger
-  frame is still being written. `publish` (called under the state lock)
-  never calls the hooks: the keyframe a cap change needs is asked for with
-  the next relayed frame.
+- **Layers.** A viewer starts on the smallest client layer. A frame waiting
+  over 400 ms triggers a temporal step down or a switch to a smaller layer
+  at its next keyframe. Cameras favor at least 15 fps when a smaller layer
+  is available. Overflow or a failed write also drops the GOP (0x12). An
+  up step waits for 5 s of calm, including queue delay no greater than
+  150 ms. A failed probe backs off the next step. Forwarders for the same
+  viewer share a queue budget and space probes at least 1 s apart. An upward
+  spatial probe writes the new GOP's keyframe on a separate stream while the
+  current GOP flows. It retires the old stream when the keyframe is written.
+  A layer goes inactive after 3 s without frames or 300 ms without a new
+  stream after FIN. `publish` defers keyframe requests until the next
+  relayed frame so it can run under the state lock.
 - **Bandwidth estimate.** Each viewer has Go's estimator (`adapt.go`): the
   forwarder times its writes; a run of back-to-back writes (broken when the
   viewer's queue goes empty or a write fails) counts once it has lasted the
@@ -799,11 +800,10 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   the new one; a write of 2400 bytes or more that took under 100 µs restarts
   the run. A sample more than 1.3 times the estimate is rising and does not
   refresh it. An up step is held back while a fresh estimate (under 10 s)
-  is below 1.3 times the next layer's base bitrate. The estimate is the
+  is below 1.3 times the next rung's bitrate. The estimate is the
   status window's `estimate_bits`; on a link that never fills the window
-  (loopback) it stays 0, as in Go. The round trip is the transport's
-  smoothed one (Go: its minimum). Still simpler than Go: no queue-delay
-  steps, no temporal steps, break-before-make switches up.
+  (loopback) it stays 0, as in Go. Rust uses the transport's smoothed
+  round-trip time, while Go uses its minimum.
 - **The transcoded layer** (`video.rs`, Go `video/transcode.go`). With
   `-video-transcode` on and a usable ffmpeg the state lists, after a
   share's client layers, Go's transcoded layer (screen shares: the
@@ -830,8 +830,7 @@ Checked against the Go reference (`server/internal/voice`, `video`):
   stops run on the runtime's blocking threads, not inside the relay's
   calls as in Go (so `publish`, which runs under the state lock, never
   waits for ffmpeg), and the source keyframe is asked for once the start
-  returns; the denied viewer's lowest temporal layer lasts until its next
-  layer step (there are no temporal steps); and since closes are not
+  returns. Since closes are not
   synchronous, `Manager::shutdown` (`Relay::shutdown`) closes every
   transcoder and waits for them before it returns, so no ffmpeg child
   outlives the server.

@@ -48,6 +48,15 @@ import (
 // harness uses; scripts/rust-port/server-bin.sh).
 const ServerBinEnv = "NEO_SERVER_BIN"
 
+// BinaryPID identifies the running test server and its process group.
+// A server running in-process has no PID of its own.
+func (s *Server) BinaryPID() int {
+	if s.proc == nil {
+		return 0
+	}
+	return s.proc.cmd.Process.Pid
+}
+
 // The transport knobs a binary reads from its environment, test-only (the Go
 // binary has no equivalent: its tests run it in-process). Durations are Go
 // duration strings, rates decimal numbers. The binary reads none of them

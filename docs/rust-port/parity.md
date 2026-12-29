@@ -166,7 +166,7 @@ lab and fake-engine suites.
 
 | Go behaviour | Rust | Evidence | Differences |
 | --- | --- | --- | --- |
-| Share and camera relay, layers, caps, viewers leaving, limits | ported | `video::tests`, `tests/session.rs`, `relay_bin.rs` `the_screen_share_camera_and_share_audio_limits_are_flags_like_go`; Go suite vs Rust `TestCameraEndToEnd`, `TestScreenShareEndToEnd`, `TestScreenShareModes`, `TestRelayScreenShare`; browser `camera-e2e` (89 ok), `screenshare-e2e` (88 ok) | the four Go tests that read the relay's internals skip against a binary; no temporal steps, break-before-make up switches, a simpler estimator (`server.md`, "Voice and video parity") |
+| Share and camera relay, layers, caps, viewers leaving, limits | ported | `video::tests`, `tests/session.rs`, `relay_bin.rs` `the_screen_share_camera_and_share_audio_limits_are_flags_like_go`; `server/test/parity` `TestMediaBinary` against both server binaries; browser `camera-e2e` and `screenshare-e2e` | `TestMediaBinary` observes decoded video over impaired links, cap changes, disconnects and stream resets, a 12-camera grid, and FFmpeg process cleanup. The older Go tests that inspect relay internals still require an in-process Go server. |
 | VP9 frame validation | ported | `vp9` unit tests (Go's golden vectors) | none |
 | Transcoded layer through ffmpeg | ported | `video::tests` (Go's `TestTranscodedLayer`, `TestTranscodeCap`, `TestTranscodeInvalidOutput`), `a_real_ffmpeg_is_probed_like_go`; Go suite vs Rust `TestScreenShareTranscodedLayer` | ffmpeg starts and stops on blocking threads; on Linux spawned from one thread (`server.md`) |
 
