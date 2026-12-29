@@ -304,12 +304,13 @@ pub fn is_member(
     matches != invert
 }
 
-/// Go's `strings.EqualFold`: Unicode simple folding. Lowercasing both sides is
-/// the same for every name an ACL holds (hex fingerprints, tokens).
+/// Go's `strings.EqualFold`: Unicode simple folding, character for character
+/// (`state::fold_key`). Not lowercasing: that misses the folds Go makes
+/// (`ſ`/`s`, `ς`/`σ`, `ϐ`/`β`) and adds ones it does not (`İ` and `i̇`), so
+/// an access token a Go server accepts as equivalent would be refused.
 fn eq_fold(a: &str, b: &str) -> bool {
-    a.chars()
-        .flat_map(char::to_lowercase)
-        .eq(b.chars().flat_map(char::to_lowercase))
+    use crate::state::fold_key;
+    a.chars().map(fold_key).eq(b.chars().map(fold_key))
 }
 
 /// `sub,offset,mindesc,maxdesc`. `None` is murmur's early RET_FALSE (the
@@ -915,6 +916,33 @@ mod tests {
                 is_member(&t, 2, 2, expr, &guest),
                 who_guest,
                 "{expr} for guest"
+            );
+        }
+        // Equivalent Unicode tokens, the table of Go's
+        // server/internal/acl/unicode_token_test.go (strings.EqualFold).
+        for (token, group, want) in [
+            ("ſecret", "#SECRET", true),
+            ("ΣΟΦΟΣ", "#σοφος", true),
+            ("ΣΟΦΟΣ", "#σοφοσ", true),
+            ("\u{212A}pass", "#kpass", true),
+            ("ϐeta", "#Βeta", true),
+            ("ẞ", "#ß", true),
+            ("tokén", "#TOKÉN", true),
+            ("İstanbul", "#istanbul", false),
+            ("i\u{307}stanbul", "#İstanbul", false),
+            ("straße", "#STRASSE", false),
+            ("token", "#tokén", false),
+        ] {
+            let holder = Subj {
+                user: 3,
+                channel: 2,
+                tokens: vec![token.into()],
+                ..Default::default()
+            };
+            assert_eq!(
+                is_member(&t, 2, 2, group, &holder),
+                want,
+                "token {token:?}, group {group:?}"
             );
         }
         // The empty name is false, even inverted.
