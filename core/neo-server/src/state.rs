@@ -16,12 +16,12 @@
 //! Requests of an admitted session are in `state/requests.rs`: user state
 //! changes, channel create / update / remove, text, permission queries,
 //! tokens, plugin data, voice targets, end-to-end keys, screen shares and
-//! cameras, blobs, and account administration (`RegisterUser`,
-//! `UserListGet`, `UserListUpdate`, `KeyList`, `KeyRemove`).
+//! cameras, blobs, account administration (`RegisterUser`, `UserListGet`,
+//! `UserListUpdate`, `KeyList`, `KeyRemove`), ACLs (`AclGet`, `AclSet`,
+//! `QueryUsers`), moderation (`Kick`, `BanListGet`, `BanListSet`) and
+//! statistics (`Ping`, `UserStatsGet`).
 //!
-//! Not ported yet: the other requests (`AclGet`, `AclSet`, `QueryUsers`,
-//! `Kick`, `BanListGet`, `BanListSet`, `ServerConfigSet`, `ServerStatusGet`,
-//! `UserStatsGet`).
+//! Not ported yet: the other requests (`ServerConfigSet`, `ServerStatusGet`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -143,6 +143,24 @@ pub trait Conn: Send + Sync {
     fn video(&self) -> Option<Arc<dyn crate::video::Out>> {
         None
     }
+    /// The transport's counters for `Pong` and `UserStats` (zero when the
+    /// connection keeps none).
+    fn stats(&self) -> ConnStats {
+        ConnStats::default()
+    }
+}
+
+/// A session's transport counters (Go: `state.ConnStats`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnStats {
+    /// Voice datagrams received from the client.
+    pub datagrams_recv: u32,
+    /// Voice frames missing from the client's datagram sequence.
+    pub datagrams_lost: u32,
+    /// The transport's smoothed round trip time (zero when unknown).
+    pub rtt: std::time::Duration,
+    /// The client's current inbound voice rate.
+    pub bytes_per_sec: u32,
 }
 
 /// What the session layer hands over once it has verified the signature.
@@ -244,6 +262,11 @@ pub struct Client {
     /// The live screen share and the live camera, if any.
     pub share: Option<Live>,
     pub camera: Option<Live>,
+    /// The client's most recent `Ping` (shown as `UserStats.from_client`).
+    pub last_ping: Option<pb::Ping>,
+    /// The datagram counter at the last look and when the client last
+    /// spoke (ns), sampled by `Ping` and `UserStatsGet` (Go: `speechSample`).
+    pub speech: Option<(u32, i64)>,
 }
 
 impl acl::Subject for Client {
@@ -992,6 +1015,8 @@ impl State {
             camera: None,
             listening: BTreeMap::new(),
             can_enter: BTreeMap::new(),
+            last_ping: None,
+            speech: None,
         };
         if !registered {
             match store.guest_avatar(&fp) {
@@ -1298,6 +1323,19 @@ impl State {
     /// sees why) with `UserRemoved`, closes the connection with 200+reason (or
     /// `code`), and records last-seen data for a registered user.
     fn remove(&mut self, session: u32, reason: RemoveReason, msg: &str, code: Option<CloseCode>) {
+        self.remove_by(session, reason, msg, 0, code);
+    }
+
+    /// [`State::remove`] with the session responsible (kick, ban; 0 = the
+    /// server), named as the `UserRemoved` actor (Go: `removeBy`).
+    fn remove_by(
+        &mut self,
+        session: u32,
+        reason: RemoveReason,
+        msg: &str,
+        actor: u32,
+        code: Option<CloseCode>,
+    ) {
         let Some(c) = self.clients.remove(&session) else {
             return;
         };
@@ -1316,7 +1354,7 @@ impl State {
             msg: Some(pb::server_message::Msg::UserRemoved(pb::UserRemoved {
                 session,
                 reason: remove_reason(reason) as i32,
-                actor: 0,
+                actor,
                 message: msg.to_string(),
             })),
             ..Default::default()

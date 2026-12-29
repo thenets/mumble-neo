@@ -11,11 +11,13 @@
 //! * screen shares and cameras (`requests/video.rs`), blobs
 //!   (`requests/blobs.rs`);
 //! * `RegisterUser`, `UserListGet`, `UserListUpdate`, `KeyList`,
-//!   `KeyRemove` (`requests/accounts.rs`; `KeyLinkCreate` is in `state.rs`).
+//!   `KeyRemove` (`requests/accounts.rs`; `KeyLinkCreate` is in `state.rs`);
+//! * `AclGet`, `AclSet`, `QueryUsers` (`requests/acls.rs`);
+//! * `Kick`, `BanListGet`, `BanListSet` (`requests/bans.rs`);
+//! * `Ping`, `UserStatsGet` (`requests/stats.rs`).
 //!
-//! Not ported yet (answered `UNIMPLEMENTED` by the session layer): `AclGet`,
-//! `AclSet`, `QueryUsers`, `Kick`, `BanListGet`, `BanListSet`,
-//! `ServerConfigSet`, `ServerStatusGet` and `UserStatsGet`.
+//! Not ported yet (answered `UNIMPLEMENTED` by the session layer):
+//! `ServerConfigSet` and `ServerStatusGet`.
 //!
 //! A handler validates everything first, persists second, then changes the
 //! memory and broadcasts the deltas, as in Go. A failure is a [`Status`], which
@@ -28,7 +30,10 @@ use pb::client_message::Msg;
 use pb::server_message::Msg as Out;
 
 mod accounts;
+mod acls;
+mod bans;
 mod blobs;
+mod stats;
 mod video;
 
 /// Bounds the addressees of one text message.
@@ -202,6 +207,14 @@ impl State {
                 | Msg::UserListUpdate(_)
                 | Msg::KeyList(_)
                 | Msg::KeyRemove(_)
+                | Msg::AclGet(_)
+                | Msg::AclSet(_)
+                | Msg::QueryUsers(_)
+                | Msg::Kick(_)
+                | Msg::BanListGet(_)
+                | Msg::BanListSet(_)
+                | Msg::Ping(_)
+                | Msg::UserStatsGet(_)
         )
     }
 
@@ -243,6 +256,14 @@ impl State {
             Msg::UserListUpdate(m) => self.user_list_update(&call, m),
             Msg::KeyList(m) => self.key_list(&mut call, m),
             Msg::KeyRemove(m) => self.key_remove(&call, m),
+            Msg::AclGet(m) => self.acl_get(&mut call, m),
+            Msg::AclSet(m) => self.acl_set(&call, m),
+            Msg::QueryUsers(m) => self.query_users(&mut call, m),
+            Msg::Kick(m) => self.kick(&call, m),
+            Msg::BanListGet(_) => self.ban_list_get(&mut call),
+            Msg::BanListSet(m) => self.ban_list_set(&call, m),
+            Msg::Ping(m) => self.ping(&mut call, m),
+            Msg::UserStatsGet(m) => self.user_stats_get(&mut call, m),
             _ => Err(status(pb::Code::Unimplemented, "this request")),
         };
         self.finish(&call, out);

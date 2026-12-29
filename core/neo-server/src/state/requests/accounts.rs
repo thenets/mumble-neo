@@ -10,7 +10,7 @@ use super::*;
 
 impl State {
     /// The sessions of registered account `uid`, by session id (none for 0).
-    fn clients_of_user(&self, uid: UserId) -> Vec<u32> {
+    pub(super) fn clients_of_user(&self, uid: UserId) -> Vec<u32> {
         if uid == 0 {
             return Vec::new();
         }
@@ -46,7 +46,7 @@ impl State {
     }
 
     /// Maps a store error to the request's status (Go: `storeStatus`).
-    fn store_status(&self, what: &str, e: StoreError) -> Status {
+    pub(super) fn store_status(&self, what: &str, e: StoreError) -> Status {
         match e {
             StoreError::Conflict => status(pb::Code::Conflict, format!("{what}: conflict")),
             StoreError::NotFound => status(pb::Code::NotFound, format!("{what}: not found")),

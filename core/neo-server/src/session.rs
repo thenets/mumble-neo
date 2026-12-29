@@ -12,24 +12,25 @@
 //! (`identity.Verify` over the transcript, the end-to-end agreement key), the
 //! admission and the snapshot, one outbound queue per session drained by one
 //! writer that batches frames, the reject and close codes, the idle timeout,
-//! and the replies a client needs to stay connected: `Ping` is answered with
-//! `Pong`, `KeyLinkCreate` with a `KeyLinkCode`, and the requests
-//! [`State::request`] serves (user and channel changes, text, permission
-//! queries, tokens, plugin data, voice targets, end-to-end keys, screen
-//! shares and cameras, account administration: `RegisterUser`,
-//! `UserListGet`, `UserListUpdate`, `KeyList`, `KeyRemove`), under Go's
-//! per-session rate limits (text, plugin data, Ping, and a flood bucket for
-//! the rest).
+//! and the replies a client needs to stay connected: `KeyLinkCreate` is
+//! answered with a `KeyLinkCode`, and the requests [`State::request`] serves
+//! (`Ping`, user and channel changes, text, permission queries, tokens,
+//! plugin data, voice targets, end-to-end keys, screen shares and cameras,
+//! account administration: `RegisterUser`, `UserListGet`, `UserListUpdate`,
+//! `KeyList`, `KeyRemove`; ACLs: `AclGet`, `AclSet`, `QueryUsers`;
+//! moderation: `Kick`, `BanListGet`, `BanListSet`; `UserStatsGet`), under
+//! Go's per-session rate limits (text, plugin data, Ping, and a flood bucket
+//! for the rest). The voice counters `Pong` and `UserStats` report (datagrams
+//! received and lost, the byte rate) are kept per session (`link_stats.rs`).
 //!
 //! Blob streams (fetch 0x01, upload 0x02, at most `MAX_BLOB_STREAMS` at once
 //! per session) are served by [`blobs`]; a second control stream closes the
 //! session with a protocol error.
 //!
-//! **Not ported yet:** every other request of an admitted session
-//! (`state/dispatch.go` and the `handle_*` files: `AclGet`, `AclSet`,
-//! `QueryUsers`, `Kick`, `BanListGet`, `BanListSet`, `ServerConfigSet`,
-//! `ServerStatusGet`, `UserStatsGet`) is answered with `CODE_UNIMPLEMENTED`,
-//! as Go answers a message it does not know; the status counters.
+//! **Not ported yet:** the other requests of an admitted session
+//! (`state/dispatch.go` and the `handle_*` files: `ServerConfigSet`,
+//! `ServerStatusGet`) are answered with `CODE_UNIMPLEMENTED`, as Go answers a
+//! message it does not know; the status counters.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -51,7 +52,9 @@ use crate::ratelimit::Bucket;
 use crate::video::{self, BoxUniRead, BoxUniWrite, UniRead, UniWrite};
 
 mod blobs;
+mod link_stats;
 pub use blobs::UploadPacing;
+use link_stats::LinkStats;
 
 /// The control flood limit for requests other than Ping, text and plugin data.
 const CONTROL_RATE: f64 = 20.0;
@@ -572,6 +575,10 @@ struct Handle {
     video: Arc<dyn video::Out>,
     /// `Hello.max_datagram_size`, capped; shared with `voice`.
     max_dgram: Arc<AtomicUsize>,
+    /// The client's inbound voice counters, kept by the readers.
+    link: Arc<LinkStats>,
+    /// The transport's smoothed round trip time.
+    rtt: Box<dyn Fn() -> Duration + Send + Sync>,
 }
 
 /// Opens a session's video streams on its transport.
@@ -617,6 +624,17 @@ impl Conn for Handle {
 
     fn video(&self) -> Option<Arc<dyn video::Out>> {
         Some(self.video.clone())
+    }
+
+    fn stats(&self) -> state::ConnStats {
+        let (datagrams_recv, datagrams_lost, bytes_per_sec) =
+            self.link.snapshot(std::time::Instant::now());
+        state::ConnStats {
+            datagrams_recv,
+            datagrams_lost,
+            rtt: (self.rtt)(),
+            bytes_per_sec,
+        }
     }
 }
 
@@ -917,6 +935,8 @@ impl Manager {
         let (fb_tx, fb_rx) = mpsc::channel(FALLBACK_QUEUE);
         let fb_down = Arc::new(AtomicBool::new(false));
         let max_dgram = Arc::new(AtomicUsize::new(0));
+        let link = Arc::new(LinkStats::default());
+        let rtt_of = t.clone();
         let h = Arc::new(Handle {
             tx,
             close: Mutex::new(None),
@@ -930,6 +950,8 @@ impl Manager {
             }),
             video: Arc::new(SessionOut(t.clone())),
             max_dgram,
+            link: link.clone(),
+            rtt: Box::new(move || rtt_of.rtt()),
         });
         let wtask = tokio::spawn(writer(t.clone(), h.clone(), rx, w));
 
@@ -938,8 +960,11 @@ impl Manager {
             self.admitted.fetch_add(1, Ordering::SeqCst);
             t.authenticated();
             let media = [
-                tokio::spawn(self.clone().read_datagrams(t.clone(), session)),
-                tokio::spawn(self.clone().accept_uni(t.clone(), session)),
+                tokio::spawn(
+                    self.clone()
+                        .read_datagrams(t.clone(), link.clone(), session),
+                ),
+                tokio::spawn(self.clone().accept_uni(t.clone(), link.clone(), session)),
                 tokio::spawn(fallback_writer(t.clone(), fb_rx, fb_down)),
                 tokio::spawn(self.clone().accept_bidi(t.clone(), h.clone(), session)),
             ];
@@ -1284,16 +1309,6 @@ impl Manager {
                         "handshake message after authentication".into(),
                     );
                 }
-                Some(Msg::Ping(p)) => {
-                    let pong = pb::Pong {
-                        client_time_us: p.client_time_us,
-                        server_time_us: ((self.now)() / 1000) as u64,
-                        dgram_recv: 0,
-                        dgram_lost: 0,
-                        quic_rtt_us: t.rtt().as_micros().min(u128::from(u32::MAX)) as u32,
-                    };
-                    self.reply(h, session, m.req, pb::server_message::Msg::Pong(pong));
-                }
                 Some(Msg::KeyLinkCreate(_)) => {
                     let made = self.state.lock().unwrap().key_link_create(session);
                     if m.req == 0 {
@@ -1336,7 +1351,12 @@ impl Manager {
     }
 
     /// Reads the session's datagrams: voice is routed, pings are echoed.
-    async fn read_datagrams<T: Transport>(self: Arc<Self>, t: Arc<T>, session: u32) {
+    async fn read_datagrams<T: Transport>(
+        self: Arc<Self>,
+        t: Arc<T>,
+        link: Arc<LinkStats>,
+        session: u32,
+    ) {
         while let Ok(b) = t.receive_datagram().await {
             if b.is_empty() {
                 continue;
@@ -1347,7 +1367,11 @@ impl Manager {
                         let _ = t.send_datagram(&b);
                     }
                 }
-                neo_wire::TYPE_VOICE | neo_wire::TYPE_SHARE_AUDIO => self.route_voice(session, &b),
+                neo_wire::TYPE_VOICE => {
+                    link.datagram(&b, std::time::Instant::now());
+                    self.route_voice(session, &b);
+                }
+                neo_wire::TYPE_SHARE_AUDIO => self.route_voice(session, &b),
                 _ => {}
             }
         }
@@ -1397,7 +1421,12 @@ impl Manager {
     /// streams carry voice bodies; at most one is read at a time: a new one
     /// replaces (stops) the previous, so a client can recover from a stream
     /// it gave up on.
-    async fn accept_uni<T: Transport>(self: Arc<Self>, t: Arc<T>, session: u32) {
+    async fn accept_uni<T: Transport>(
+        self: Arc<Self>,
+        t: Arc<T>,
+        link: Arc<LinkStats>,
+        session: u32,
+    ) {
         let mut current: Option<tokio::task::JoinHandle<()>> = None;
         // Dropped with this task, which aborts the video streams being read.
         let mut videos = tokio::task::JoinSet::new();
@@ -1416,8 +1445,12 @@ impl Manager {
                 c.abort();
             }
             let m = self.clone();
+            let link = link.clone();
             current = Some(tokio::spawn(async move {
                 while let Ok(body) = read_voice_body(&mut r).await {
+                    if body.first().is_some_and(|b| b >> 4 == neo_wire::TYPE_VOICE) {
+                        link.bytes(body.len(), std::time::Instant::now());
+                    }
                     m.route_voice(session, &body);
                 }
             }));

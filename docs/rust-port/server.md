@@ -217,7 +217,8 @@ of `config` the join needs. Both transports feed one `session::Manager`.
 - **Admin bootstrap token.** Armed at start on an empty store (or from
   `-admin-token`), redeemed once: creates the account and key, joins the
   `admin` group at the root, deletes the token.
-- **After the join:** `Ping` → `Pong`; a malformed or empty message, or a
+- **After the join:** `Ping` → `Pong` (with the link counters, see
+  "Statistics" below); a malformed or empty message, or a
   Hello/Authenticate, removes the user with a protocol error (207); idle
   60 s → timeout (203); a full outbound queue → slow consumer.
 - **Blob streams** (`session/blobs.rs`, `state/requests/blobs.rs`; Go:
@@ -269,19 +270,57 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   the removed key becomes a guest). An account holding an
   `-admin-fingerprints` key, online or not, can be renamed, deleted or lose
   keys only by a superuser.
+- **ACLs** (`state/requests/acls.rs`; Go: `handle_acl.go`, `acl_support.go`),
+  with Go's checks, codes and messages: `AclGet` and `AclSet` need Write in
+  the channel or in the root; `AclGet` answers the effective view (inherited
+  entries and groups marked, inherited members listed). `AclSet` refuses a
+  temporary channel (`TEMPORARY_CHANNEL`), checks the limits (512 entries,
+  256 groups, 4096 members), group names and expressions, permission bits and
+  duplicate groups, drops unknown user ids, keeps the editor's own Write and
+  Traverse with a here-only entry (by user id, or `$fingerprint` for a
+  guest) when the new ACL would take them away, stores the same rows as Go
+  (`acl` and `acl_groups`, the channel's `inherit_acl`), and re-evaluates
+  every session at once (permission flush, suppression, `can_enter`).
+  `QueryUsers` resolves ids and names (case folded) in request order, at
+  most 64 together.
+- **Moderation** (`state/requests/bans.rs`; Go: `handle_bans.go`,
+  `bans_support.go`): `Kick` (Kick, or Ban for a kick-ban; a protected
+  superuser is `ADMIN_PROTECTED`; the target is removed `KICKED` (201) or
+  `BANNED` (202) with the caller as actor). A kick-ban bans the key and the
+  address (`/32` or `/128`) from the start of the current second, every
+  other key of a registered account, and drops the account's link codes and
+  its other sessions. `BanListGet` and `BanListSet` need Ban; the list is
+  checked entry by entry (`ban N: …`), addresses are normalised to their
+  prefix (4-in-6 to IPv4), fingerprints to lower case, an existing entry
+  keeps its author, a new one is the caller's; a moderator cannot add a
+  protected superuser's fingerprint; everyone the new list matches is
+  removed, except the caller and protected superusers. The join enforces the
+  same list.
+- **Statistics** (`state/requests/stats.rs`, `session/link_stats.rs`; Go:
+  `handle_stats.go`, `stats_support.go`, the session's datagram counters):
+  `Ping` keeps the client's figures and answers `Pong` with the server's
+  clock, the voice datagrams received and lost (sequence gaps, as Go
+  counts them) and the round-trip time. `UserStatsGet` shows online and idle
+  time; link statistics to yourself, a user in your channel or a holder of
+  Ban or Register in the root; client details (key, client, OS, address)
+  to yourself and those holders unless `stats_only`; anyone else needs
+  Enter in the target's channel.
 
-Not ported yet, and visible to clients: the requests `AclGet`, `AclSet`,
-`QueryUsers`, `Kick`, `BanListGet`, `BanListSet`, `ServerConfigSet`,
-`ServerStatusGet` and `UserStatsGet` (answered `UNIMPLEMENTED`, or ignored
-when `req` is 0), and Go's account expiry (`-account-retention`). One known
+Not ported yet, and visible to clients: the requests `ServerConfigSet` and
+`ServerStatusGet` (answered `UNIMPLEMENTED`, or ignored when `req` is 0),
+and Go's account expiry (`-account-retention`). Differences from Go in the
+ported requests: the client address in `UserStats` is always the
+transport's (Go leaves it out when it does not parse), and a ban's
+`start_unix` far outside the representable range saturates. One known
 difference: Go's RE2 `\w` is ASCII,
 and the port compiles the regex with Unicode off to match, but non-ASCII
 literals and `.` over multi-byte characters behave differently.
 
-Tests: `tests/session.rs` (68 tests with the real client transport over the
+Tests: `tests/session.rs` (84 tests with the real client transport over the
 relay: handshake, snapshot contents and versions, every reject code, bans,
-registered users, bootstrap token, replacement, shutdown) and the unit tests
-in the four modules.
+registered users, bootstrap token, replacement, shutdown, ACL edits and
+their effect, `#token` groups matched with Go's case folding, kicks, ban
+lists, ping and user statistics) and the unit tests in the modules.
 
 ## Voice and video parity (`voice.rs`, `video.rs`)
 

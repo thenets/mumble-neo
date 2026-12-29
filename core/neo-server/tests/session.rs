@@ -4659,3 +4659,1640 @@ fn a_protected_administrators_account_is_left_to_superusers() {
         assert_eq!(f.store.user_count().unwrap(), 1, "only mod is left");
     });
 }
+
+// --- ACLs (state/handle_acl.go, acl_support.go) --------------------------------
+
+const SEC: i64 = 1_000_000_000;
+
+fn gentry(group: &str, here: bool, subs: bool, grant: i64, deny: i64) -> pb::AclEntry {
+    pb::AclEntry {
+        apply_here: here,
+        apply_subs: subs,
+        group: Some(group.into()),
+        grant: grant as u64,
+        deny: deny as u64,
+        ..Default::default()
+    }
+}
+
+fn uentry(uid: i64, here: bool, subs: bool, grant: i64, deny: i64) -> pb::AclEntry {
+    pb::AclEntry {
+        apply_here: here,
+        apply_subs: subs,
+        user_id: Some(uid as u32),
+        grant: grant as u64,
+        deny: deny as u64,
+        ..Default::default()
+    }
+}
+
+fn acl_set(ch: u32, inherit: bool, groups: Vec<pb::Group>, acls: Vec<pb::AclEntry>) -> Req {
+    Req::AclSet(pb::AclSet {
+        channel_id: ch,
+        inherit_acls: inherit,
+        groups,
+        acls,
+    })
+}
+
+fn acl_get(ch: u32) -> Req {
+    Req::AclGet(pb::AclGet { channel_id: ch })
+}
+
+fn tokens(t: &[&str]) -> Req {
+    Req::Tokens(pb::TokensSet {
+        tokens: t.iter().map(|s| s.to_string()).collect(),
+    })
+}
+
+/// Grants `perm` in the root (here and below) to the group expression.
+fn grant_root(s: &Store, group: &str, perm: i64) {
+    let mut root = s
+        .acls()
+        .unwrap()
+        .remove(&0)
+        .unwrap_or_else(store::default_root_acl);
+    root.inherit_acl = true;
+    root.entries.push(store::AclEntry {
+        apply_here: true,
+        apply_subs: true,
+        group: group.into(),
+        grant: perm,
+        ..Default::default()
+    });
+    s.set_acl(0, &root).unwrap();
+}
+
+/// What the store holds for a channel's ACL (empty when nothing).
+fn stored_acl(s: &Store, ch: i64) -> store::ChannelAcl {
+    s.acls().unwrap().remove(&ch).unwrap_or_default()
+}
+
+/// The newest `can_enter` heard for channel `ch`.
+fn last_can_enter(v: &[pb::ServerMessage], ch: u32) -> Option<bool> {
+    channels(v)
+        .into_iter()
+        .filter(|c| c.channel_id == ch)
+        .filter_map(|c| c.can_enter)
+        .next_back()
+}
+
+/// The newest `enter_restricted` heard for channel `ch`.
+fn last_restricted(v: &[pb::ServerMessage], ch: u32) -> Option<bool> {
+    channels(v)
+        .into_iter()
+        .filter(|c| c.channel_id == ch)
+        .filter_map(|c| c.enter_restricted)
+        .next_back()
+}
+
+fn the_flush(v: &[pb::ServerMessage]) -> &pb::PermissionInfo {
+    v.iter()
+        .find_map(|m| match &m.msg {
+            Some(Rsp::Permission(p)) if p.flush => Some(p),
+            _ => None,
+        })
+        .expect("a PermissionInfo{flush}")
+}
+
+/// Joins with access tokens in Authenticate.
+async fn join_with_tokens(f: &Fixture, name: &str, toks: &[&str]) -> (Client, u32) {
+    let mut c = Client::open(f).await;
+    c.auth(&Auth {
+        username: name.into(),
+        tokens: toks.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    })
+    .await;
+    let s = sync(&c.snapshot().await).0.session;
+    (c, s)
+}
+
+impl Client {
+    async fn acl(&mut self, ch: u32) -> pb::AclState {
+        match self.exchange(acl_get(ch)).await.pop().unwrap().msg {
+            Some(Rsp::Acl(a)) => a,
+            other => panic!("expected AclState, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_acl_set_changes_behaviour_at_once_and_lifting_it_restores_it() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            s.put_channel(&chan(1, 0, "Quiet")).unwrap();
+            s.put_channel(&chan(2, 0, "Locked")).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        let say = |ch: u32| {
+            Req::Text(pb::TextMessageSend {
+                channel_ids: vec![ch],
+                message: "hi".into(),
+                ..Default::default()
+            })
+        };
+        bob.ok(move_to(1)).await;
+        bob.ok(say(1)).await;
+        admin.quiet().await;
+
+        // Speak and TextMessage denied in Quiet: everyone flushes, bob is
+        // suppressed for everyone to see, and his text is refused.
+        let v = admin
+            .ok(acl_set(
+                1,
+                true,
+                vec![],
+                vec![gentry(
+                    "all",
+                    true,
+                    true,
+                    0,
+                    acl::PERM_SPEAK | acl::PERM_TEXT_MESSAGE,
+                )],
+            ))
+            .await;
+        assert!(flushed(&v), "the editor is told to flush");
+        assert_eq!(user_deltas(&v, sb).last().unwrap().suppress, Some(true));
+        let heard = bob.quiet().await;
+        assert!(flushed(&heard));
+        assert_eq!(user_deltas(&heard, sb).last().unwrap().suppress, Some(true));
+        let r = bob.result(say(1)).await;
+        assert_eq!(
+            (r.code, r.permission, r.channel_id, r.message.as_str()),
+            (
+                code(pb::Code::PermissionDenied),
+                acl::PERM_TEXT_MESSAGE as u64,
+                1,
+                "permission denied: TextMessage"
+            )
+        );
+        let stored = stored_acl(&f.store, 1);
+        assert_eq!(stored.entries.len(), 1);
+        assert_eq!(stored.entries[0].group, "all");
+
+        // Enter denied in Locked: can_enter and enter_restricted at once.
+        admin
+            .ok(acl_set(
+                2,
+                true,
+                vec![],
+                vec![gentry("all", true, false, 0, acl::PERM_ENTER)],
+            ))
+            .await;
+        let heard = bob.quiet().await;
+        assert_eq!(last_can_enter(&heard, 2), Some(false));
+        assert_eq!(last_restricted(&heard, 2), Some(true));
+        assert_eq!(bob.code(move_to(2)).await, code(pb::Code::PermissionDenied));
+
+        // Lifting both restores everything.
+        admin.ok(acl_set(1, true, vec![], vec![])).await;
+        admin.ok(acl_set(2, true, vec![], vec![])).await;
+        let heard = bob.quiet().await;
+        assert_eq!(
+            user_deltas(&heard, sb).last().unwrap().suppress,
+            Some(false)
+        );
+        assert_eq!(last_can_enter(&heard, 2), Some(true));
+        assert_eq!(last_restricted(&heard, 2), Some(false));
+        bob.ok(move_to(2)).await;
+        bob.ok(say(2)).await;
+        assert!(stored_acl(&f.store, 1).entries.is_empty());
+    });
+}
+
+#[test]
+fn granting_speak_to_one_registered_user_unsuppresses_only_them() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            seed_account(s, 100, "carol");
+            s.put_channel(&chan(1, 0, "Stage")).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        admin
+            .ok(acl_set(
+                1,
+                true,
+                vec![],
+                vec![gentry("all", true, false, 0, acl::PERM_SPEAK)],
+            ))
+            .await;
+        let (mut carol, sc) = join_seeded(&f, 100, "carol").await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        for (c, s) in [(&mut carol, sc), (&mut bob, sb)] {
+            let v = c.ok(move_to(1)).await;
+            assert_eq!(user_deltas(&v, s)[0].suppress, Some(true));
+        }
+        admin.quiet().await;
+        admin
+            .ok(acl_set(
+                1,
+                true,
+                vec![],
+                vec![
+                    gentry("all", true, false, 0, acl::PERM_SPEAK),
+                    uentry(1, true, false, acl::PERM_SPEAK, 0),
+                ],
+            ))
+            .await;
+        let heard = bob.quiet().await;
+        assert_eq!(
+            user_deltas(&heard, sc).last().unwrap().suppress,
+            Some(false)
+        );
+        assert!(
+            user_deltas(&heard, sb).iter().all(|u| u.suppress.is_none()),
+            "bob stays suppressed"
+        );
+    });
+}
+
+#[test]
+fn acl_get_shows_inherited_entries_and_groups_and_round_trips_unchanged() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            let carol = seed_account(s, 101, "carol");
+            seed_root_admin(s, carol);
+            s.put_channel(&chan(1, 0, "Room")).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        admin
+            .ok(acl_set(
+                1,
+                true,
+                vec![pb::Group {
+                    name: "mods".into(),
+                    inherit: true,
+                    inheritable: true,
+                    add: vec![1],
+                    ..Default::default()
+                }],
+                vec![gentry("mods", true, true, acl::PERM_MUTE_DEAFEN, 0)],
+            ))
+            .await;
+        let got = admin.acl(1).await;
+        assert_eq!((got.channel_id, got.inherit_acls), (1, true));
+        // The root's @admin Write and @auth MakeTempChannel (subs) are
+        // inherited, its @all SelfRegister (root only) is not.
+        let (inherited, own): (Vec<&pb::AclEntry>, Vec<&pb::AclEntry>) =
+            got.acls.iter().partition(|e| e.inherited);
+        let names = |v: &[&pb::AclEntry]| -> Vec<String> {
+            v.iter().map(|e| e.group.clone().unwrap()).collect()
+        };
+        assert_eq!(names(&inherited), ["admin", "auth"]);
+        assert_eq!(names(&own), ["mods"]);
+        assert!(got.acls[0].inherited && !got.acls.last().unwrap().inherited);
+        let group = |n: &str| got.groups.iter().find(|g| g.name == n).unwrap().clone();
+        let admin_g = group("admin");
+        assert!(admin_g.inherited && admin_g.add.is_empty());
+        assert_eq!(admin_g.inherited_members, [1]);
+        let mods = group("mods");
+        assert!(!mods.inherited && mods.inherit && mods.inheritable);
+        assert_eq!(mods.add, [1]);
+
+        // Sending the AclState straight back changes nothing: inherited
+        // entries and echoed inherited groups are dropped.
+        let before = stored_acl(&f.store, 1);
+        admin
+            .ok(acl_set(
+                1,
+                got.inherit_acls,
+                got.groups.clone(),
+                got.acls.clone(),
+            ))
+            .await;
+        assert_eq!(stored_acl(&f.store, 1), before);
+        assert_eq!(admin.acl(1).await, got);
+    });
+}
+
+#[test]
+fn acl_requests_need_write_and_the_root_admin_group_edits_every_channel() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            let carol = seed_account(s, 101, "carol");
+            seed_root_admin(s, carol);
+            seed_account(s, 102, "dave");
+            s.put_channel(&chan(1, 0, "Room")).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut bob, _) = join_as(&f, "bob").await;
+        let (mut carol, _) = join_seeded(&f, 101, "carol").await;
+        let (mut dave, _) = join_seeded(&f, 102, "dave").await;
+        for (req, ch) in [
+            (acl_get(1), 1),
+            (acl_set(1, true, vec![], vec![]), 1),
+            (acl_get(0), 0),
+        ] {
+            let r = bob.result(req).await;
+            assert_eq!(
+                (r.code, r.permission, r.channel_id, r.message.as_str()),
+                (
+                    code(pb::Code::PermissionDenied),
+                    acl::PERM_WRITE as u64,
+                    ch,
+                    "permission denied: Write"
+                )
+            );
+        }
+        let r = bob.result(acl_get(999)).await;
+        assert_eq!(
+            (r.code, r.channel_id, r.message.as_str()),
+            (code(pb::Code::NotFound), 999, "no such channel")
+        );
+        carol.acl(1).await;
+
+        // carol adds dave to the root's admin group with AclSet: dave is
+        // told to flush (with his new root mask) and may edit ACLs at once.
+        let mut root = carol.acl(0).await;
+        for g in &mut root.groups {
+            if g.name == store::ADMIN_GROUP {
+                g.add.push(2);
+            }
+        }
+        assert_eq!(
+            dave.code(acl_get(1)).await,
+            code(pb::Code::PermissionDenied)
+        );
+        dave.quiet().await;
+        carol
+            .ok(acl_set(0, root.inherit_acls, root.groups, root.acls))
+            .await;
+        let heard = dave.quiet().await;
+        let flush = the_flush(&heard).clone();
+        assert_eq!(flush.channel_id, 0);
+        let mask = dave.perms(0).await;
+        assert_eq!(
+            flush.permissions as i64, mask,
+            "the flush carries the root mask"
+        );
+        let admin_bits = acl::PERM_KICK | acl::PERM_BAN | acl::PERM_MUTE_DEAFEN;
+        assert_eq!(mask & admin_bits, admin_bits);
+        dave.acl(1).await;
+        assert_eq!(root_admins(&f.store), [1, 2]);
+    });
+}
+
+#[test]
+fn an_editor_who_drops_their_own_write_keeps_it_in_that_channel() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            let carol = seed_account(s, 101, "carol");
+            seed_root_admin(s, carol);
+            seed_account(s, 103, "owner");
+            s.put_channel(&chan(1, 0, "Room")).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut root, _) = join_admin(&f).await;
+        let entries = || {
+            vec![
+                gentry("all", true, true, 0, acl::PERM_WRITE),
+                uentry(2, true, true, acl::PERM_WRITE, 0),
+            ]
+        };
+        root.ok(acl_set(1, true, vec![], entries())).await;
+        let (mut carol, _) = join_seeded(&f, 101, "carol").await;
+        let (mut owner, _) = join_seeded(&f, 103, "owner").await;
+        let (mut bob, _) = join_as(&f, "bob").await;
+        // Write in the root is enough, whatever the channel says.
+        assert_eq!(carol.perms(1).await & acl::PERM_WRITE, 0);
+        carol.acl(1).await;
+        carol.ok(acl_set(1, true, vec![], entries())).await;
+        assert_eq!(bob.code(acl_get(1)).await, code(pb::Code::PermissionDenied));
+
+        // The owner denies everyone (themselves included) Write: a here-only
+        // entry keeps them Write and Traverse.
+        owner
+            .ok(acl_set(
+                1,
+                true,
+                vec![],
+                vec![gentry("all", true, true, 0, acl::PERM_WRITE)],
+            ))
+            .await;
+        let es = stored_acl(&f.store, 1).entries;
+        assert_eq!(es.len(), 2);
+        assert_eq!(
+            es[1],
+            store::AclEntry {
+                apply_here: true,
+                apply_subs: false,
+                user_id: Some(2),
+                group: String::new(),
+                grant: acl::PERM_WRITE | acl::PERM_TRAVERSE,
+                deny: 0,
+            }
+        );
+        owner.acl(1).await;
+
+        // An unregistered editor (Write through a #token) gets a
+        // $fingerprint entry.
+        let (mut tok, _) = join_as(&f, "tok").await;
+        root.ok(acl_set(
+            1,
+            true,
+            vec![],
+            vec![gentry("#keys", true, false, acl::PERM_WRITE, 0)],
+        ))
+        .await;
+        tok.ok(tokens(&["keys"])).await;
+        tok.ok(acl_set(1, true, vec![], vec![])).await;
+        let es = stored_acl(&f.store, 1).entries;
+        assert_eq!(es.len(), 1);
+        assert_eq!(es[0].group, format!("${}", tok.fingerprint()));
+        assert_ne!(tok.perms(1).await & acl::PERM_WRITE, 0);
+    });
+}
+
+#[test]
+fn acl_set_input_is_checked_like_go_and_a_refusal_changes_nothing() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            seed_account(s, 104, "carol");
+            s.put_channel(&chan(1, 0, "Room")).unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let set = |groups: Vec<pb::Group>, acls: Vec<pb::AclEntry>| acl_set(1, true, groups, acls);
+        let named = |n: &str| pb::Group {
+            name: n.into(),
+            ..Default::default()
+        };
+        let invalid = |r: pb::Result, msg: &str| {
+            assert_eq!(
+                (r.code, r.message.as_str()),
+                (code(pb::Code::InvalidArgument), msg)
+            );
+        };
+        let neither = pb::AclEntry {
+            apply_here: true,
+            grant: acl::PERM_SPEAK as u64,
+            ..Default::default()
+        };
+        let both = pb::AclEntry {
+            user_id: Some(1),
+            ..gentry("all", true, false, 0, 0)
+        };
+        for e in [neither, both] {
+            invalid(
+                admin.result(set(vec![], vec![e])).await,
+                "an ACL entry needs exactly one of user_id and group",
+            );
+        }
+        for e in [
+            gentry("all", true, false, acl::PERM_CACHED, 0),
+            gentry("all", true, false, 0, 1 << 40),
+        ] {
+            invalid(
+                admin.result(set(vec![], vec![e])).await,
+                "unknown permission bits",
+            );
+        }
+        for expr in [
+            "",
+            "!",
+            "~!#",
+            "a,b",
+            "sub,x",
+            "sub,1,2,3,4",
+            "#$x",
+            "has space",
+        ] {
+            invalid(
+                admin
+                    .result(set(vec![], vec![gentry(expr, true, false, 0, 0)]))
+                    .await,
+                &format!("invalid group expression {expr:?}"),
+            );
+        }
+        // Quoted as Go's %q does it.
+        invalid(
+            admin
+                .result(set(vec![], vec![gentry("ctl\u{1}", true, false, 0, 0)]))
+                .await,
+            "invalid group expression \"ctl\\x01\"",
+        );
+        let fp_expr = format!("${}", fp_of(5));
+        for expr in [
+            "all",
+            "auth",
+            "in",
+            "out",
+            "none",
+            "strong",
+            "~in",
+            "!~sub,1",
+            "sub",
+            "sub,-1,2,3",
+            "sub,,1",
+            "!#tok",
+            "#my token",
+            fp_expr.as_str(),
+            "admin",
+            "~mods",
+            "!admin",
+        ] {
+            admin
+                .ok(set(vec![], vec![gentry(expr, true, false, 0, 0)]))
+                .await;
+        }
+        for name in [
+            "", "all", "Auth", "sub", "#x", "!x", "~x", "$x", "a,b", "a b",
+        ] {
+            invalid(
+                admin.result(set(vec![named(name)], vec![])).await,
+                &format!("invalid group name {name:?}"),
+            );
+        }
+        invalid(
+            admin
+                .result(set(vec![named("x"), named("x")], vec![]))
+                .await,
+            "group \"x\" defined twice",
+        );
+        invalid(
+            admin
+                .result(set(vec![], vec![gentry("all", true, false, 0, 0); 513]))
+                .await,
+            "at most 512 ACL entries",
+        );
+        invalid(
+            admin
+                .result(set(
+                    (0..257).map(|i| named(&format!("g{i}"))).collect(),
+                    vec![],
+                ))
+                .await,
+            "at most 256 groups",
+        );
+        let big = |i: usize| pb::Group {
+            name: format!("big{i}"),
+            add: vec![0; 1500],
+            ..Default::default()
+        };
+        invalid(
+            admin.result(set((0..3).map(big).collect(), vec![])).await,
+            "at most 4096 group members in total",
+        );
+
+        // A refused request leaves the ACL as it was.
+        admin.ok(set(vec![], vec![])).await;
+        let r = admin
+            .result(set(
+                vec![named("x"), named("x")],
+                vec![gentry("all", true, false, 0, acl::PERM_SPEAK)],
+            ))
+            .await;
+        assert_eq!(r.code, code(pb::Code::InvalidArgument));
+        assert!(stored_acl(&f.store, 1).entries.is_empty());
+
+        // Unknown user ids are dropped (murmur's removeInvalidUserIDs),
+        // duplicates collapse, inherited entries are ignored, grants and
+        // denies are kept as given, inherit_acls is stored.
+        admin
+            .ok(acl_set(
+                1,
+                false,
+                vec![pb::Group {
+                    name: "crew".into(),
+                    inheritable: true,
+                    add: vec![1, 9999, 1],
+                    remove: vec![9998],
+                    ..Default::default()
+                }],
+                vec![
+                    uentry(9999, true, false, acl::PERM_SPEAK, 0),
+                    pb::AclEntry {
+                        inherited: true,
+                        ..gentry("all", true, false, 0, acl::PERM_ENTER)
+                    },
+                    uentry(1, true, true, acl::PERM_KICK, acl::PERM_SPEAK),
+                ],
+            ))
+            .await;
+        let got = stored_acl(&f.store, 1);
+        assert!(!got.inherit_acl);
+        let room = f.store.channels().unwrap();
+        assert!(!room.iter().find(|c| c.id == 1).unwrap().inherit_acl);
+        assert_eq!(
+            got.entries,
+            [store::AclEntry {
+                apply_here: true,
+                apply_subs: true,
+                user_id: Some(1),
+                group: String::new(),
+                grant: acl::PERM_KICK,
+                deny: acl::PERM_SPEAK,
+            }]
+        );
+        assert_eq!(
+            got.groups,
+            [store::Group {
+                name: "crew".into(),
+                inherit: false,
+                inheritable: true,
+                add: vec![1],
+                remove: vec![],
+            }]
+        );
+        assert!(!admin.acl(1).await.inherit_acls);
+
+        // A temporary channel has no editable ACL, but can be read.
+        let r = admin
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                parent: 0,
+                name: "tmp".into(),
+                temporary: true,
+                ..Default::default()
+            }))
+            .await;
+        let r = admin
+            .result(acl_set(r.channel_id, true, vec![], vec![]))
+            .await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (
+                code(pb::Code::TemporaryChannel),
+                "temporary channels have no editable ACL"
+            )
+        );
+    });
+}
+
+#[test]
+fn query_users_resolves_ids_and_names_in_request_order() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            seed_account(s, 105, "Carol");
+            seed_account(s, 106, "dave");
+        },
+    );
+    rt().block_on(async {
+        let (mut bob, _) = join_as(&f, "bob").await;
+        let query = |ids: Vec<u32>, names: Vec<&str>| {
+            Req::QueryUsers(pb::QueryUsers {
+                ids,
+                names: names.into_iter().map(String::from).collect(),
+            })
+        };
+        let mut ask = async |q: Req| match bob.exchange(q).await.pop().unwrap().msg {
+            Some(Rsp::QueryUsers(r)) => (r.ids, r.names),
+            other => panic!("expected QueryUsersResult, got {other:?}"),
+        };
+        assert_eq!(
+            ask(query(vec![2, 777, 1], vec!["carol", "nobody", "DAVE"])).await,
+            (
+                vec![2, 1, 1, 2],
+                vec!["dave".into(), "Carol".into(), "Carol".into(), "dave".into()]
+            )
+        );
+        let mut full = vec![0; 63];
+        full[62] = 2;
+        assert_eq!(
+            ask(query(full, vec!["carol"])).await,
+            (vec![2, 1], vec!["dave".into(), "Carol".into()])
+        );
+        // The cap is small: the lookups run under the state lock.
+        for (ids, names) in [(65, 0), (40, 25)] {
+            let r = bob.result(query(vec![1; ids], vec!["x"; names])).await;
+            assert_eq!(
+                (r.code, r.message.as_str()),
+                (code(pb::Code::InvalidArgument), "at most 64 ids and names")
+            );
+        }
+    });
+}
+
+/// Whether `c` holds Enter and MakeChannel in `ch`: by its permission query,
+/// and by entering the channel and making one below it (then back to the
+/// root). The query and the actions must agree.
+async fn uses_channel(c: &mut Client, ch: u32, sub: &str) -> bool {
+    let both = acl::PERM_ENTER | acl::PERM_MAKE_CHANNEL;
+    let mask = c.perms(ch).await;
+    assert!(
+        mask & both == both || mask & both == 0,
+        "Enter and MakeChannel come together here: {mask:#x}"
+    );
+    let granted = mask & both == both;
+    let enter = c.result(move_to(ch)).await;
+    let make = c
+        .result(Req::ChannelCreate(pb::ChannelCreate {
+            parent: ch,
+            name: sub.into(),
+            ..Default::default()
+        }))
+        .await;
+    if granted {
+        assert_eq!(enter.code, code(pb::Code::Ok), "enter: {enter:?}");
+        assert_eq!(make.code, code(pb::Code::Ok), "make: {make:?}");
+        c.ok(move_to(0)).await;
+    } else {
+        let denied = |r: &pb::Result| (r.code, r.permission, r.channel_id);
+        let want = |p: i64| (code(pb::Code::PermissionDenied), p as u64, ch);
+        assert_eq!(denied(&enter), want(acl::PERM_ENTER));
+        assert_eq!(denied(&make), want(acl::PERM_MAKE_CHANNEL));
+    }
+    granted
+}
+
+/// The required end-to-end check of effective permissions with access
+/// tokens: an AclSet grants Enter and MakeChannel to `#token` groups and
+/// denies them otherwise; a token that Go's `strings.EqualFold` takes as the
+/// same spelling gets them (permission query and the actions themselves), a
+/// spelling it does not fold together does not, and replacing the tokens
+/// takes them away and gives them back, flushing the permission cache.
+#[test]
+fn unicode_equivalent_tokens_grant_acl_permissions_and_lose_them_on_replacement() {
+    let f = req_fixture(|_| {}, |s| s.put_channel(&chan(1, 0, "Club")).unwrap());
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let both = acl::PERM_ENTER | acl::PERM_MAKE_CHANNEL;
+        let groups = [
+            "#\u{17f}ecret",                        // "ſecret", long s
+            "#\u{3c3}\u{3bf}\u{3c6}\u{3bf}\u{3c2}", // "σοφος", final sigma
+            "#STRASSE",
+            "#i",
+        ];
+        let mut entries = vec![gentry("all", true, false, 0, both)];
+        entries.extend(groups.iter().map(|g| gentry(g, true, false, both, 0)));
+        admin.ok(acl_set(1, true, vec![], entries)).await;
+        let stored: Vec<String> = stored_acl(&f.store, 1)
+            .entries
+            .iter()
+            .map(|e| e.group.clone())
+            .collect();
+        assert_eq!(stored[1..], groups.map(String::from), "stored as given");
+
+        // Equivalent spellings under EqualFold: granted.
+        let (mut one, _) = join_as(&f, "one").await;
+        assert!(!uses_channel(&mut one, 1, "no").await, "no token yet");
+        let v = one.ok(tokens(&["SECRET"])).await;
+        assert!(flushed(&v));
+        assert_eq!(last_can_enter(&v, 1), Some(true));
+        assert!(uses_channel(&mut one, 1, "one").await, "SECRET is ſecret");
+        let (mut two, _) =
+            join_with_tokens(&f, "two", &["\u{3a3}\u{39f}\u{3a6}\u{39f}\u{3a3}"]).await;
+        assert!(uses_channel(&mut two, 1, "two").await, "ΣΟΦΟΣ is σοφος");
+
+        // Spellings that are not simple case folds of each other: denied.
+        for (name, tok) in [
+            ("three", "stra\u{df}e"), // "straße" is not STRASSE
+            ("four", "\u{130}"),      // dotted capital I is not i
+            ("five", "\u{131}"),      // nor is the dotless i
+        ] {
+            let (mut c, _) = join_with_tokens(&f, name, &[tok]).await;
+            assert!(
+                !uses_channel(&mut c, 1, name).await,
+                "{tok:?} must not match"
+            );
+        }
+
+        // Replaced tokens: the permissions go, with a flush and can_enter.
+        let v = one.ok(tokens(&["other"])).await;
+        assert!(flushed(&v), "a new set flushes the cache");
+        assert_eq!(the_flush(&v).channel_id, 0);
+        assert_eq!(last_can_enter(&v, 1), Some(false));
+        assert!(
+            !uses_channel(&mut one, 1, "one-b").await,
+            "lost with the token"
+        );
+        // ...and come back with another equivalent spelling.
+        let v = one.ok(tokens(&["\u{17f}ECRET", "other"])).await;
+        assert!(flushed(&v));
+        assert_eq!(last_can_enter(&v, 1), Some(true));
+        assert!(uses_channel(&mut one, 1, "one-c").await, "ſECRET is ſecret");
+        // The same set in other spellings is no change: no flush.
+        let v = one.ok(tokens(&["SECRET", "OTHER"])).await;
+        assert!(v.is_empty(), "an equal set needs no flush: {v:?}");
+        assert!(uses_channel(&mut one, 1, "one-d").await);
+
+        // Dropping every token takes them away from a joiner's set too.
+        let v = two.ok(tokens(&[])).await;
+        assert!(flushed(&v));
+        assert!(!uses_channel(&mut two, 1, "two-b").await);
+    });
+}
+
+// --- moderation (state/handle_bans.go, bans_support.go) ----------------------
+
+fn kick(session: u32, ban: bool, reason: &str) -> Req {
+    Req::Kick(pb::Kick {
+        session,
+        reason: reason.into(),
+        ban,
+        ban_duration_s: 0,
+    })
+}
+
+fn ban_list_set(bans: Vec<pb::Ban>) -> Req {
+    Req::BanListSet(pb::BanListSet { bans })
+}
+
+fn removed(v: &[pb::ServerMessage], session: u32) -> Option<&pb::UserRemoved> {
+    v.iter().find_map(|m| match &m.msg {
+        Some(Rsp::UserRemoved(r)) if r.session == session => Some(r),
+        _ => None,
+    })
+}
+
+/// A server whose admin fingerprint is `fixed_identity(ADMIN_SEED)` and
+/// whose clock the test moves.
+fn clock_fixture(
+    clock: Arc<std::sync::atomic::AtomicI64>,
+    seed: impl FnOnce(&Store) + 'static,
+) -> Fixture {
+    let fp = fp_of(ADMIN_SEED);
+    Fixture::with(Setup {
+        config: Some(Box::new(move |c| c.admin_fingerprints = vec![fp])),
+        store: Some(Box::new(seed)),
+        options: Some(Box::new(move |o| {
+            o.now = Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst));
+        })),
+        ..Default::default()
+    })
+}
+
+impl Client {
+    /// Reads up to this client's own UserRemoved; it and the close code.
+    async fn removal(&mut self, me: u32) -> (pb::UserRemoved, u32) {
+        loop {
+            if let Some(Rsp::UserRemoved(r)) = self.hear().await.msg
+                && r.session == me
+            {
+                return (r, self.closed_code().await);
+            }
+        }
+    }
+
+    async fn ban_list(&mut self) -> Vec<pb::Ban> {
+        match self
+            .exchange(Req::BanListGet(pb::BanListGet {}))
+            .await
+            .pop()
+            .unwrap()
+            .msg
+        {
+            Some(Rsp::BanList(l)) => l.bans,
+            other => panic!("expected BanList, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_kick_removes_the_user_for_everyone_and_does_not_keep_them_out() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut admin, sadm) = join_admin(&f).await;
+        let (mut victim, sv) = join_as(&f, "victim").await;
+        let (mut watcher, _) = join_as(&f, "watcher").await;
+        admin.quiet().await;
+        let v = admin.ok(kick(sv, false, "be nice")).await;
+        for heard in [v, watcher.quiet().await] {
+            let r = removed(&heard, sv).expect("UserRemoved");
+            assert_eq!(
+                (r.reason, r.actor, r.message.as_str()),
+                (pb::RemoveReason::Kicked as i32, sadm, "be nice")
+            );
+        }
+        let (r, close) = victim.removal(sv).await;
+        assert_eq!((r.reason, close), (pb::RemoveReason::Kicked as i32, 201));
+        assert!(
+            f.store.bans().unwrap().is_empty(),
+            "a plain kick bans nobody"
+        );
+        join_as(&f, "victim").await;
+    });
+}
+
+#[test]
+fn kicks_need_kick_or_ban_and_spare_protected_superusers() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            grant_root(s, &format!("${}", fp_of(111)), acl::PERM_KICK);
+            grant_root(s, &format!("${}", fp_of(112)), acl::PERM_BAN);
+            grant_root(
+                s,
+                &format!("${}", fp_of(113)),
+                acl::PERM_KICK | acl::PERM_BAN,
+            );
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, sadm) = join_admin(&f).await;
+        let (mut bob, _) = join_as(&f, "bob").await;
+        let (mut kicker, sk) = join_seeded(&f, 111, "kicker").await;
+        let (mut banner, sbanner) = join_seeded(&f, 112, "banner").await;
+        let (mut m, smod) = join_seeded(&f, 113, "mod").await;
+        let (mut victim, sv) = join_as(&f, "victim").await;
+
+        let denied = |r: pb::Result, perm: i64, msg: &str| {
+            assert_eq!(
+                (r.code, r.permission, r.channel_id, r.message.as_str()),
+                (code(pb::Code::PermissionDenied), perm as u64, 0, msg)
+            );
+        };
+        denied(
+            bob.result(kick(sv, false, "")).await,
+            acl::PERM_KICK,
+            "permission denied: Kick",
+        );
+        denied(
+            bob.result(kick(sv, true, "")).await,
+            acl::PERM_BAN,
+            "permission denied: Ban",
+        );
+        let r = bob.result(kick(9999, false, "")).await;
+        assert_eq!(
+            (r.code, r.session, r.message.as_str()),
+            (code(pb::Code::NotFound), 9999, "no such session")
+        );
+        denied(
+            bob.result(Req::BanListGet(pb::BanListGet {})).await,
+            acl::PERM_BAN,
+            "permission denied: Ban",
+        );
+        denied(
+            bob.result(ban_list_set(vec![])).await,
+            acl::PERM_BAN,
+            "permission denied: Ban",
+        );
+        // Kick alone does not allow a ban...
+        denied(
+            kicker.result(kick(sv, true, "")).await,
+            acl::PERM_BAN,
+            "permission denied: Ban",
+        );
+        assert_eq!(f.mgr.sessions(), 6);
+        // ...and Ban alone allows a plain kick, as in murmur.
+        banner.ok(kick(sv, false, "out")).await;
+        let (r, close) = victim.removal(sv).await;
+        assert_eq!(
+            (r.reason, r.actor, r.message.as_str(), close),
+            (pb::RemoveReason::Kicked as i32, sbanner, "out", 201)
+        );
+
+        // A protected superuser cannot be kicked or banned by a moderator.
+        let r = m.result(kick(sadm, true, "coup")).await;
+        assert_eq!(
+            (r.code, r.session, r.message.as_str()),
+            (
+                code(pb::Code::AdminProtected),
+                sadm,
+                "the user is a protected administrator"
+            )
+        );
+        assert!(f.store.bans().unwrap().is_empty());
+        // A superuser kicks anyone.
+        admin.ok(kick(smod, false, "")).await;
+        assert_eq!(m.removal(smod).await.1, 201);
+
+        // Kicking yourself is allowed (no reply: the session is gone).
+        kicker.say(5, kick(0, false, "bye")).await;
+        let (r, close) = kicker.removal(sk).await;
+        assert_eq!(
+            (r.reason, r.actor, r.message.as_str(), close),
+            (pb::RemoveReason::Kicked as i32, sk, "bye", 201)
+        );
+    });
+}
+
+#[test]
+fn a_kick_ban_keeps_the_key_and_the_address_out_until_it_expires() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let t0 = 1_800_000_000_i64;
+    // Half a second into a second: the ban starts at the whole second.
+    let clock = Arc::new(AtomicI64::new(t0 * SEC + SEC / 2));
+    let f = clock_fixture(clock.clone(), |_| {});
+    rt().block_on(async {
+        let (mut admin, sadm) = join_admin(&f).await;
+        let (mut watcher, _) = join_as(&f, "watcher").await;
+        let (mut victim, sv) = join_seeded(&f, 120, "victim").await;
+        watcher.quiet().await;
+        admin
+            .ok(Req::Kick(pb::Kick {
+                session: sv,
+                reason: "spam".into(),
+                ban: true,
+                ban_duration_s: 3600,
+            }))
+            .await;
+        let r = removed(&watcher.quiet().await, sv).cloned().unwrap();
+        assert_eq!(
+            (r.reason, r.actor, r.message.as_str()),
+            (pb::RemoveReason::Banned as i32, sadm, "spam")
+        );
+        assert_eq!(victim.removal(sv).await.1, 202);
+
+        // Stored: one entry, the key and the /32 of the address.
+        assert_eq!(
+            f.store.bans().unwrap(),
+            [Ban {
+                address: "127.0.0.1/32".into(),
+                fingerprint: fp_of(120),
+                name: "victim".into(),
+                reason: "spam".into(),
+                start: t0 * SEC,
+                duration: 3600 * SEC,
+                banned_by: "admin".into(),
+            }]
+        );
+        // The same key, and another key from the same address, are refused
+        // with the end of the ban.
+        for id in [Some(120), None] {
+            let mut c = match id {
+                Some(seed) => Client::open_with(&f, fixed_identity(seed)).await,
+                None => Client::open(&f).await,
+            };
+            c.auth(&Auth::named("victim2")).await;
+            let (rj, close) = c.rejected().await;
+            assert_eq!(
+                (rj.reason, rj.message.as_str(), rj.ban_expires_unix, close),
+                (
+                    pb::RejectReason::Banned as i32,
+                    "you are banned: spam",
+                    t0 + 3600,
+                    106
+                )
+            );
+        }
+        // BanList shows it in 4-byte form.
+        let bl = admin.ban_list().await;
+        assert_eq!(
+            bl,
+            [pb::Ban {
+                address: vec![127, 0, 0, 1],
+                mask_bits: 32,
+                fingerprint: fp_of(120),
+                name: "victim".into(),
+                reason: "spam".into(),
+                start_unix: t0,
+                duration_s: 3600,
+                banned_by: "admin".into(),
+            }]
+        );
+        // Once it expires, they are back.
+        clock.store((t0 + 3600) * SEC, Ordering::SeqCst);
+        join_seeded(&f, 120, "victim").await;
+    });
+}
+
+#[test]
+fn kick_banning_a_registered_user_bans_every_key_and_drops_its_link_codes() {
+    let f = req_fixture(
+        |_| {},
+        |s| {
+            let uid = seed_account(s, 121, "victim");
+            s.add_key(&UserKey {
+                fingerprint: fp_of(122),
+                user_id: uid,
+                ..Default::default()
+            })
+            .unwrap();
+        },
+    );
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut victim, sv) = join_seeded(&f, 121, "victim").await;
+        let kc = victim.key_link_code(5).await;
+        admin.ok(kick(sv, true, "spam")).await;
+        let bans = f.store.bans().unwrap();
+        let got: Vec<(&str, &str, &str)> = bans
+            .iter()
+            .map(|b| {
+                (
+                    b.address.as_str(),
+                    b.fingerprint.as_str(),
+                    b.banned_by.as_str(),
+                )
+            })
+            .collect();
+        let (fp1, fp2) = (fp_of(121), fp_of(122));
+        assert_eq!(
+            got,
+            [
+                ("127.0.0.1/32", fp1.as_str(), "admin"),
+                ("", fp2.as_str(), "admin")
+            ]
+        );
+        assert_eq!(bans[1].reason, "spam");
+
+        // Keep the keys banned but not the address, so other keys may try.
+        let by_key = |fp: &str| pb::Ban {
+            fingerprint: fp.into(),
+            ..Default::default()
+        };
+        admin
+            .ok(ban_list_set(vec![by_key(&fp1), by_key(&fp2)]))
+            .await;
+        let mut phone = Client::open_with(&f, fixed_identity(122)).await;
+        phone.auth(&Auth::named("phone")).await;
+        assert_eq!(
+            phone.rejected().await.0.reason,
+            pb::RejectReason::Banned as i32
+        );
+        // The account's link code went with the ban.
+        let mut laptop = Client::open(&f).await;
+        laptop
+            .auth(&Auth {
+                username: "laptop".into(),
+                link_code: kc.code,
+                ..Default::default()
+            })
+            .await;
+        let (rj, _) = laptop.rejected().await;
+        assert_eq!(
+            (rj.reason, rj.message.as_str()),
+            (
+                pb::RejectReason::InvalidLinkCode as i32,
+                "the link code is invalid or expired"
+            )
+        );
+
+        // An unregistered user is banned by key and address only.
+        let (_other, so) = join_as(&f, "other").await;
+        admin.ok(kick(so, true, "")).await;
+        assert_eq!(f.store.bans().unwrap().len(), 3);
+    });
+}
+
+#[test]
+fn ban_list_set_checks_every_entry_and_a_refusal_changes_nothing() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let keep = pb::Ban {
+            fingerprint: fp_of(130),
+            ..Default::default()
+        };
+        admin.ok(ban_list_set(vec![keep.clone()])).await;
+        let before = f.store.bans().unwrap();
+        for (bad, msg) in [
+            (
+                pb::Ban::default(),
+                "ban 1: a ban needs an address or a fingerprint",
+            ),
+            (
+                pb::Ban {
+                    address: vec![1, 2, 3],
+                    ..Default::default()
+                },
+                "ban 1: address must be 4 or 16 bytes",
+            ),
+            (
+                pb::Ban {
+                    address: vec![10, 0, 0, 0],
+                    mask_bits: 33,
+                    ..Default::default()
+                },
+                "ban 1: mask 33 is too long for the address",
+            ),
+            (
+                pb::Ban {
+                    address: vec![0; 16],
+                    mask_bits: 129,
+                    ..Default::default()
+                },
+                "ban 1: mask 129 is too long for the address",
+            ),
+            (
+                pb::Ban {
+                    mask_bits: 24,
+                    ..Default::default()
+                },
+                "ban 1: mask without an address",
+            ),
+            (
+                pb::Ban {
+                    fingerprint: "abc".into(),
+                    ..Default::default()
+                },
+                "ban 1: fingerprint must be 64 hex digits",
+            ),
+            (
+                pb::Ban {
+                    fingerprint: "g".repeat(64),
+                    ..Default::default()
+                },
+                "ban 1: fingerprint must be 64 hex digits",
+            ),
+        ] {
+            let ok = pb::Ban {
+                fingerprint: fp_of(131),
+                ..Default::default()
+            };
+            let r = admin.result(ban_list_set(vec![ok, bad])).await;
+            assert_eq!(
+                (r.code, r.message.as_str()),
+                (code(pb::Code::InvalidArgument), msg)
+            );
+        }
+        assert_eq!(f.store.bans().unwrap(), before, "all or nothing");
+        assert_eq!(admin.ban_list().await.len(), 1);
+    });
+}
+
+#[test]
+fn ban_list_set_normalises_credits_its_authors_and_removes_who_it_bans() {
+    use std::sync::atomic::AtomicI64;
+    let t0 = 1_800_000_000_i64;
+    let clock = Arc::new(AtomicI64::new(t0 * SEC));
+    let f = clock_fixture(clock, |s| {
+        grant_root(s, &format!("${}", fp_of(132)), acl::PERM_BAN);
+    });
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let mapped = "::ffff:203.0.113.0".parse::<std::net::Ipv6Addr>().unwrap();
+        let v6 = "2001:db8:1::".parse::<std::net::Ipv6Addr>().unwrap();
+        admin
+            .ok(ban_list_set(vec![
+                pb::Ban {
+                    address: mapped.octets().to_vec(),
+                    mask_bits: 120,
+                    reason: "net".into(),
+                    duration_s: 60,
+                    start_unix: t0 - 30,
+                    ..Default::default()
+                },
+                // Mask 0 is a single host.
+                pb::Ban {
+                    address: vec![192, 0, 2, 77],
+                    name: "host".into(),
+                    ..Default::default()
+                },
+                pb::Ban {
+                    fingerprint: fp_of(131).to_uppercase(),
+                    reason: "key".into(),
+                    banned_by: "forged".into(),
+                    ..Default::default()
+                },
+                pb::Ban {
+                    address: v6.octets().to_vec(),
+                    mask_bits: 48,
+                    ..Default::default()
+                },
+            ]))
+            .await;
+        let stored = f.store.bans().unwrap();
+        let addrs: Vec<&str> = stored.iter().map(|b| b.address.as_str()).collect();
+        assert_eq!(
+            addrs,
+            ["203.0.113.0/24", "192.0.2.77/32", "", "2001:db8:1::/48"]
+        );
+        assert_eq!(stored[2].fingerprint, fp_of(131));
+        assert_eq!(
+            (stored[0].start, stored[1].start),
+            ((t0 - 30) * SEC, t0 * SEC)
+        );
+        assert!(stored.iter().all(|b| b.banned_by == "admin"));
+        let mut eve = Client::open_with(&f, fixed_identity(131)).await;
+        eve.auth(&Auth::named("eve")).await;
+        let rj = eve.rejected().await.0;
+        assert_eq!(
+            (rj.reason, rj.message.as_str(), rj.ban_expires_unix),
+            (pb::RejectReason::Banned as i32, "you are banned: key", 0)
+        );
+        let bl = admin.ban_list().await;
+        let shown: Vec<(usize, u32)> = bl.iter().map(|b| (b.address.len(), b.mask_bits)).collect();
+        assert_eq!(shown, [(4, 24), (4, 32), (0, 0), (16, 48)]);
+
+        // A moderator edits the list: an existing entry keeps its author,
+        // a new one is the moderator's, whatever the client sent.
+        let (mut m, smod) = join_seeded(&f, 132, "mod").await;
+        let mut edited = m.ban_list().await;
+        assert_eq!(edited, bl);
+        edited[0].reason = "edited".into();
+        edited[1].banned_by = "forged".into();
+        edited.push(pb::Ban {
+            address: vec![192, 0, 2, 9],
+            banned_by: "forged".into(),
+            ..Default::default()
+        });
+        m.ok(ban_list_set(edited)).await;
+        let stored = f.store.bans().unwrap();
+        let by: Vec<(&str, &str)> = stored
+            .iter()
+            .map(|b| (b.reason.as_str(), b.banned_by.as_str()))
+            .collect();
+        assert_eq!(
+            by,
+            [
+                ("edited", "admin"),
+                ("", "admin"),
+                ("key", "admin"),
+                ("", "admin"),
+                ("", "mod")
+            ]
+        );
+
+        // Banning online users removes them (BANNED, the caller as actor),
+        // but neither the caller nor a protected superuser.
+        let (mut a, sa) = join_as(&f, "a").await;
+        let (mut c, sc) = join_seeded(&f, 133, "c").await;
+        m.quiet().await;
+        m.ok(ban_list_set(vec![
+            pb::Ban {
+                fingerprint: fp_of(133),
+                reason: "key".into(),
+                ..Default::default()
+            },
+            pb::Ban {
+                address: vec![127, 0, 0, 0],
+                mask_bits: 8,
+                reason: "range".into(),
+                ..Default::default()
+            },
+        ]))
+        .await;
+        for (cl, s, why) in [(&mut c, sc, "key"), (&mut a, sa, "range")] {
+            let (r, close) = cl.removal(s).await;
+            assert_eq!(
+                (r.reason, r.actor, r.message.as_str(), close),
+                (pb::RemoveReason::Banned as i32, smod, why, 202)
+            );
+        }
+        let heard = admin.quiet().await;
+        assert!(removed(&heard, sa).is_some() && removed(&heard, sc).is_some());
+        assert!(removed(&heard, smod).is_none());
+        assert_eq!(f.mgr.sessions(), 2, "the moderator and the superuser stay");
+
+        // An empty list clears it.
+        m.ok(ban_list_set(vec![])).await;
+        assert!(f.store.bans().unwrap().is_empty());
+        join_as(&f, "back").await;
+    });
+}
+
+#[test]
+fn a_moderator_cannot_ban_a_superuser_but_may_keep_an_older_entry() {
+    let moderator = |s: &Store| {
+        grant_root(
+            s,
+            &format!("${}", fp_of(140)),
+            acl::PERM_KICK | acl::PERM_BAN,
+        );
+    };
+    let f = req_fixture(|_| {}, moderator);
+    rt().block_on(async {
+        let (_admin, sadm) = join_admin(&f).await;
+        let (mut m, _) = join_seeded(&f, 140, "mod").await;
+        let r = m
+            .result(ban_list_set(vec![pb::Ban {
+                fingerprint: fp_of(ADMIN_SEED),
+                reason: "coup".into(),
+                ..Default::default()
+            }]))
+            .await;
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (
+                code(pb::Code::AdminProtected),
+                "ban 0: the fingerprint is a protected administrator's"
+            )
+        );
+        assert_eq!(
+            m.code(kick(sadm, true, "")).await,
+            code(pb::Code::AdminProtected)
+        );
+        assert!(f.store.bans().unwrap().is_empty());
+        assert_eq!(f.mgr.sessions(), 2);
+    });
+
+    // A list that already names the superuser (from before
+    // -admin-fingerprints) can still be edited; the ban does not apply.
+    let f = req_fixture(
+        |_| {},
+        move |s| {
+            moderator(s);
+            s.set_bans(&[Ban {
+                fingerprint: fp_of(ADMIN_SEED),
+                start: 1,
+                ..Default::default()
+            }])
+            .unwrap();
+        },
+    );
+    rt().block_on(async {
+        join_admin(&f).await;
+        let (mut m, _) = join_seeded(&f, 140, "mod").await;
+        let fp = |seed: u8| pb::Ban {
+            fingerprint: fp_of(seed),
+            ..Default::default()
+        };
+        m.ok(ban_list_set(vec![fp(ADMIN_SEED), fp(141)])).await;
+        assert_eq!(f.store.bans().unwrap().len(), 2);
+        join_admin(&f).await;
+    });
+}
+
+// --- statistics (state/handle_stats.go, stats_support.go) --------------------
+
+impl Client {
+    async fn stats(&mut self, session: u32, stats_only: bool) -> pb::UserStats {
+        let req = Req::UserStatsGet(pb::UserStatsGet {
+            session,
+            stats_only,
+        });
+        match self.exchange(req).await.pop().unwrap().msg {
+            Some(Rsp::UserStats(s)) => s,
+            other => panic!("expected UserStats, got {other:?}"),
+        }
+    }
+
+    async fn pong(&mut self, p: &pb::Ping) -> pb::Pong {
+        match self.exchange(Req::Ping(p.clone())).await.pop().unwrap().msg {
+            Some(Rsp::Pong(p)) => p,
+            other => panic!("expected Pong, got {other:?}"),
+        }
+    }
+
+    /// Pings until the server has counted `n` voice datagrams.
+    async fn pong_until(&mut self, p: &pb::Ping, n: u32) -> pb::Pong {
+        for _ in 0..50 {
+            let pong = self.pong(p).await;
+            if pong.dgram_recv >= n {
+                return pong;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the server never counted {n} datagrams");
+    }
+}
+
+#[test]
+fn ping_and_user_stats_report_the_link_and_follow_the_visibility_rules() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let t0 = 1_800_000_000_i64;
+    let clock = Arc::new(AtomicI64::new(t0 * SEC));
+    let f = clock_fixture(clock.clone(), |s| {
+        s.put_channel(&chan(1, 0, "Away")).unwrap();
+        s.put_channel(&chan(2, 0, "Locked")).unwrap();
+        // carol may not enter Locked; dave holds Register in the root.
+        s.set_acl(
+            2,
+            &store::ChannelAcl {
+                inherit_acl: true,
+                entries: vec![store::AclEntry {
+                    apply_here: true,
+                    group: format!("${}", fp_of(152)),
+                    deny: acl::PERM_ENTER,
+                    ..Default::default()
+                }],
+                groups: vec![],
+            },
+        )
+        .unwrap();
+        grant_root(s, &format!("${}", fp_of(153)), acl::PERM_REGISTER);
+    });
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut alice, sa) = join_seeded(&f, 150, "alice").await;
+        let (mut bob, _) = join_seeded(&f, 151, "bob").await;
+        let (mut carol, _) = join_seeded(&f, 152, "carol").await;
+        let (mut dave, _) = join_seeded(&f, 153, "dave").await;
+
+        // Pong: the client's time back, the server's clock, the counters.
+        let mine = pb::Ping {
+            client_time_us: 1,
+            dgram_recv: 7,
+            dgram_lost: 2,
+            rtt_ms: 15.5,
+            ..Default::default()
+        };
+        let p = alice.pong(&mine).await;
+        assert_eq!(
+            (
+                p.client_time_us,
+                p.server_time_us,
+                p.dgram_recv,
+                p.dgram_lost
+            ),
+            (1, (t0 * 1_000_000) as u64, 0, 0)
+        );
+        // Three voice datagrams with a gap of two frames between the last two.
+        let body = vec![9u8; 200];
+        for seq in [0u16, 2, 8] {
+            alice
+                .session
+                .send_datagram(voice_datagram(0, seq, &body))
+                .unwrap();
+        }
+        assert_eq!(alice.pong_until(&mine, 3).await.dgram_lost, 2);
+
+        // Its own stats, 90 s on, having just spoken: everything.
+        clock.fetch_add(90 * SEC, Ordering::SeqCst);
+        alice
+            .session
+            .send_datagram(voice_datagram(0, 10, &body))
+            .unwrap();
+        alice.pong_until(&mine, 4).await;
+        let us = alice.stats(0, false).await;
+        assert_eq!(
+            (us.session, us.online_secs, us.idle_secs, us.registered),
+            (sa, 90, 0, false)
+        );
+        assert_eq!(
+            (
+                us.fingerprint.as_str(),
+                us.client_name.as_str(),
+                us.client_version.as_str(),
+                us.os.as_str()
+            ),
+            (fp_of(150).as_str(), "session-test", "0", "test")
+        );
+        assert_eq!(us.address, [127, 0, 0, 1]);
+        assert_eq!(us.transport, pb::SessionTransport::Relay as i32);
+        assert_eq!(us.from_client.as_ref(), Some(&mine));
+        let fs = us.from_server.unwrap();
+        assert_eq!(
+            (fs.dgram_recv, fs.dgram_lost, fs.server_time_us),
+            (4, 2, ((t0 + 90) * 1_000_000) as u64)
+        );
+        assert!(us.bandwidth > 0, "voice was just received");
+
+        // Idle grows while the counter stands still.
+        clock.fetch_add(30 * SEC, Ordering::SeqCst);
+        let us = alice.stats(sa, false).await;
+        assert_eq!((us.online_secs, us.idle_secs), (120, 30));
+        // stats_only drops the details, keeps the counters.
+        let us = alice.stats(0, true).await;
+        assert!(us.fingerprint.is_empty() && us.client_name.is_empty() && us.address.is_empty());
+        assert!(us.from_server.is_some());
+
+        // A peer in the same channel: link stats, no details.
+        let us = bob.stats(sa, false).await;
+        assert!(us.fingerprint.is_empty() && us.os.is_empty() && us.address.is_empty());
+        assert_eq!(us.from_server.map(|p| p.dgram_recv), Some(4));
+        assert_eq!(us.from_client.map(|p| p.dgram_recv), Some(7));
+        assert_eq!(
+            (us.idle_secs, us.transport),
+            (30, pb::SessionTransport::Relay as i32)
+        );
+        // Elsewhere: no link stats either.
+        bob.ok(move_to(1)).await;
+        let us = bob.stats(sa, false).await;
+        assert_eq!(
+            us,
+            pb::UserStats {
+                session: sa,
+                online_secs: 120,
+                ..Default::default()
+            }
+        );
+        // A superuser sees everything from anywhere.
+        admin.ok(move_to(1)).await;
+        let us = admin.stats(sa, false).await;
+        assert_eq!((us.fingerprint, us.address.len()), (fp_of(150), 4));
+        assert!(us.from_server.is_some());
+        // Register in the root alone is enough for the details.
+        let us = dave.stats(sa, false).await;
+        assert_eq!(
+            (us.client_name.as_str(), us.address.len()),
+            ("session-test", 4)
+        );
+
+        // Without Enter in the target's channel a plain user is denied...
+        alice.ok(move_to(2)).await;
+        let r = carol
+            .result(Req::UserStatsGet(pb::UserStatsGet {
+                session: sa,
+                stats_only: false,
+            }))
+            .await;
+        assert_eq!(
+            (r.code, r.permission, r.channel_id, r.message.as_str()),
+            (
+                code(pb::Code::PermissionDenied),
+                acl::PERM_ENTER as u64,
+                2,
+                "permission denied: Enter"
+            )
+        );
+        // ...but may always look at itself.
+        assert_eq!(carol.stats(0, false).await.fingerprint, fp_of(152));
+        let r = bob
+            .result(Req::UserStatsGet(pb::UserStatsGet {
+                session: 9999,
+                stats_only: false,
+            }))
+            .await;
+        assert_eq!((r.code, r.session), (code(pb::Code::NotFound), 9999));
+    });
+}
