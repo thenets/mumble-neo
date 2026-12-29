@@ -12,6 +12,7 @@ import (
 	"github.com/quic-go/webtransport-go"
 	"github.com/thenets/mumble-neo/server/internal/config"
 	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/neotest"
 	"github.com/thenets/mumble-neo/server/internal/netimpair"
 	"github.com/thenets/mumble-neo/server/internal/pb"
 	"github.com/thenets/mumble-neo/server/internal/session"
@@ -198,9 +199,33 @@ func expectReset(t *testing.T, u *neoclient.VideoUp, err error, want uint32, wha
 
 func TestScreenShareRejects(t *testing.T) {
 	t.Parallel()
-	s := startServer(t, func(c *config.Config, _ *session.Options) { c.MaxVideoFrameBytes = 16 << 10 })
-	alice := s.sharer(t, "alice", 1)
-	bob := s.sharer(t, "bob", 2)
+	s := neotest.Start(t, neotest.Options{Configure: func(c *config.Config) {
+		c.MaxVideoFrameBytes = 16 << 10
+	}})
+	alice := s.Client(t, "alice", neoclient.Options{ScreenShare: true, AdminToken: s.BootstrapToken()})
+	bob := s.Client(t, "bob", neoclient.Options{ScreenShare: true})
+	// The public status counters work against either server. The monitor
+	// samples them asynchronously and rate-limits status requests.
+	awaitRelay := func(frames, invalid uint64) *pb.ServerStatusRelay {
+		ctx := ctxT(t)
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			status, err := neoclient.Call[*pb.ServerStatus](ctx, alice, &pb.ServerStatusGet{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := status.GetRelay()
+			if st != nil && st.Frames >= frames && st.Invalid >= invalid {
+				return st
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				t.Fatalf("relay never reached %d frames and %d invalid streams: %v", frames, invalid, st)
+			}
+		}
+	}
 	if err := bob.Watch(ctxT(t), alice.Session(), true); neoclient.CodeOf(err) != pb.Code_CODE_NOT_FOUND {
 		t.Fatalf("watch before the share: %v", err)
 	}
@@ -259,7 +284,6 @@ func TestScreenShareRejects(t *testing.T) {
 
 	// A stream that ends inside a frame is invalid too. The server read the
 	// FIN, so QUIC delivers no STOP_SENDING: watch the relay's counter.
-	before := s.m.Video().Stats().Invalid
 	id, err := alice.ShareStart(ctxT(t), start320(false))
 	if err != nil {
 		t.Fatal(err)
@@ -271,14 +295,10 @@ func TestScreenShareRejects(t *testing.T) {
 	if err := u.WriteRaw(wire.AppendVideoFrame(nil, k(key))[:100]); err != nil {
 		t.Fatal(err)
 	}
-	_ = u.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	for s.m.Video().Stats().Invalid == before {
-		if time.Now().After(deadline) {
-			t.Fatal("a stream ending inside a frame was not counted invalid")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if err := u.Close(); err != nil {
+		t.Fatal(err)
 	}
+	awaitRelay(0, uint64(len(cases))+1)
 
 	// Not the live share: 0x13 (and no strike).
 	id, err = alice.ShareStart(ctxT(t), start320(false))
@@ -288,47 +308,51 @@ func TestScreenShareRejects(t *testing.T) {
 	u, err = alice.WriteVideoGOP(id+100, 1, k(key))
 	expectReset(t, u, err, wire.VideoResetEnded, "another share id")
 	// gop must increase.
-	relayed := s.m.Video().Stats().Frames
+	if err := bob.Watch(ctxT(t), alice.Session(), true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := alice.SendVideoGOP(id, 5, k(key), d(delta)); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); s.m.Video().Stats().Frames < relayed+2; {
-		if time.Now().After(deadline) {
-			t.Fatal("valid GOP not relayed")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	bob.AwaitVideo(t, 5*time.Second, "complete two-frame GOP", func(gops []*neoclient.VideoGOP) bool {
+		return len(gops) == 1 && gops[0].Header.ShareID == id && gops[0].Done && len(gops[0].Frames) == 2
+	})
 	u, err = alice.WriteVideoGOP(id, 5, k(key))
 	expectReset(t, u, err, wire.VideoResetInvalid, "repeated gop")
 
-	// At most two 0x04 streams at once.
-	u1, err := alice.OpenVideoUp(id, 10)
-	if err != nil {
-		t.Fatal(err)
+	// A received keyframe proves that each stream was admitted. Keep both
+	// uploads open and wait for each in order before testing the third slot.
+	for _, gop := range []uint32{10, 11} {
+		u, err := alice.WriteVideoGOP(id, gop, wire.VideoFrame{Keyframe: true, TS: gop, Data: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer u.Abort()
+		bob.AwaitVideo(t, 5*time.Second, fmt.Sprintf("keyframe from open GOP %d", gop), func(gops []*neoclient.VideoGOP) bool {
+			for _, received := range gops {
+				if received.Header.ShareID == id && len(received.Frames) > 0 && received.Frames[0].TS == gop {
+					return true
+				}
+			}
+			return false
+		})
 	}
-	time.Sleep(50 * time.Millisecond) // headers in gop order
-	u2, err := alice.OpenVideoUp(id, 11)
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(100 * time.Millisecond) // both are being served
 	u3, err := alice.OpenVideoUp(id, 12)
 	expectReset(t, u3, err, uint32(transport.StreamCodeRefused), "third stream")
-	u1.Abort()
-	u2.Abort()
 
 	// Without the capability: video streams are refused, share audio ignored.
-	plain := neoclient.Join(t, s.url, s.opts("plain", 3))
+	plain := s.Client(t, "plain")
 	u, err = plain.WriteVideoGOP(1, 1, k(key))
 	expectReset(t, u, err, wire.VideoResetEnded, "no capability")
 	if _, err := plain.ShareStart(ctxT(t), start320(false)); neoclient.CodeOf(err) != pb.Code_CODE_INVALID_ARGUMENT {
 		t.Fatalf("start without capability: %v", err)
 	}
-	// Valid: the 2-frame GOP and the frames before the bad one in "second
-	// keyframe" (2) and "keyframe without K" (1). Invalid: every case, the
-	// truncated stream and the repeated gop.
-	if st := s.m.Video().Stats(); st.Frames != 5 || st.Invalid != uint64(len(cases))+2 || st.WrongShare != 1 {
-		t.Fatalf("relay stats %+v", st)
+	// Valid: three frames before malformed input, the 2-frame GOP, and
+	// one keyframe on each open upload. Invalid: every case, the truncated
+	// stream and the repeated GOP.
+	wantInvalid := uint64(len(cases)) + 2
+	if st := awaitRelay(7, wantInvalid); st.Frames != 7 || st.Invalid != wantInvalid || st.WrongShare != 1 {
+		t.Fatalf("relay stats %v", st)
 	}
 	if v := alice.Violations(); len(v) != 0 {
 		t.Fatalf("violations %v", v)

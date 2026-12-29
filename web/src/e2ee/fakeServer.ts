@@ -91,6 +91,8 @@ export class FakeE2eeServer {
   relay: Relay = (_to, m) => m
   /** Refuse requests (rate limit) while it returns true. */
   refuse: (from: number, msg: ClientMsgInit) => boolean = () => false
+  /** Delay a sender-key acknowledgement after forwarding its wrapped keys. */
+  senderKeysAck?: (from: number, keyId: number, reply: Promise<RequestOutcome>) => Promise<void> | undefined
 
   constructor(private readonly opts: Partial<Omit<E2eeDeps, 'request'>> = {}) {}
 
@@ -157,8 +159,12 @@ export class FakeE2eeServer {
     this.peers.get(to)?.e2ee.onMessage(out)
   }
 
-  private async request(from: number, msg: ClientMsgInit): Promise<RequestOutcome> {
-    await Promise.resolve()
+  private request(from: number, msg: ClientMsgInit): Promise<RequestOutcome> {
+    const reply: Promise<RequestOutcome> = Promise.resolve().then(() => this.respond(from, msg, reply))
+    return reply
+  }
+
+  private async respond(from: number, msg: ClientMsgInit, reply: Promise<RequestOutcome>): Promise<RequestOutcome> {
     if (this.refuse(from, msg)) return { ok: false, error: { code: 'rate-limited', message: 'rate limited' } }
     if (msg.case === 'senderKeys') {
       const v = msg.value
@@ -168,6 +174,8 @@ export class FakeE2eeServer {
           create(ServerMessageSchema, { msg: { case: 'senderKey', value: { sender: from, stream: v.stream ?? 0, keyId: v.keyId ?? 0, wrapped: e.wrapped ?? new Uint8Array() } } }),
         )
       }
+      const ack = this.senderKeysAck?.(from, v.keyId ?? 0, reply)
+      if (ack) await ack
     } else if (msg.case === 'keyRequest') {
       this.deliver(msg.value.session ?? 0, create(ServerMessageSchema, { msg: { case: 'keyRequest', value: { session: from } } }))
     }
