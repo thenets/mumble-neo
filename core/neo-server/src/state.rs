@@ -18,10 +18,9 @@
 //! tokens, plugin data, voice targets, end-to-end keys, screen shares and
 //! cameras, blobs, account administration (`RegisterUser`, `UserListGet`,
 //! `UserListUpdate`, `KeyList`, `KeyRemove`), ACLs (`AclGet`, `AclSet`,
-//! `QueryUsers`), moderation (`Kick`, `BanListGet`, `BanListSet`) and
-//! statistics (`Ping`, `UserStatsGet`).
-//!
-//! Not ported yet: the other requests (`ServerConfigSet`, `ServerStatusGet`).
+//! `QueryUsers`), moderation (`Kick`, `BanListGet`, `BanListSet`),
+//! statistics (`Ping`, `UserStatsGet`), runtime settings (`ServerConfigSet`)
+//! and the admin status window (`ServerStatusGet`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -95,6 +94,10 @@ pub struct Live {
     /// whether one is owed once `KEYFRAME_INTERVAL` has passed.
     pub last_keyframe: [Option<i64>; 2],
     pub pending: [bool; 2],
+    /// When it started (ns), and the keyframes the relay and new viewers
+    /// asked for before coalescing (for the status window; Go: `shareStat`).
+    pub started: i64,
+    pub keyframe_asks: u64,
 }
 
 impl Live {
@@ -1748,6 +1751,68 @@ pub fn add_admin_member(root: &ChannelAcl, uid: UserId) -> (ChannelAcl, bool) {
         changed = true;
     }
     (out, changed)
+}
+
+/// Registers the key `fp` (as `name`, when it is not registered yet) and
+/// adds its account to the root channel's admin group, directly in `st`
+/// (Go: `GrantAdmin`). It is the offline `mumble-neo admin grant` and does
+/// not touch a running server. Returns the account and whether it is new.
+pub fn grant_admin_in_store(
+    st: &Store,
+    fp: &str,
+    name: &str,
+    now: i64,
+) -> Result<(UserId, bool), String> {
+    let fp = store::norm_fp(fp);
+    if fp.len() != 64 || !fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(format!(
+            "{} is not a fingerprint (64 hex characters)",
+            crate::relay::go_quote(&fp)
+        ));
+    }
+    let (uid, created) = match st.key_by_fingerprint(&fp) {
+        Ok(k) => (k.user_id, false),
+        Err(StoreError::NotFound) => {
+            let name = sanitise_name(name);
+            if name.is_empty() {
+                return Err("the key is not registered: give a -name for the new account".into());
+            }
+            let u = RegisteredUser {
+                name: name.clone(),
+                created: now,
+                ..Default::default()
+            };
+            let k = UserKey {
+                fingerprint: fp.clone(),
+                added: now,
+                ..Default::default()
+            };
+            match st.create_user(&u, &k) {
+                Ok(uid) => (uid, true),
+                Err(StoreError::Conflict) => {
+                    return Err(format!(
+                        "the name {} is already registered",
+                        crate::relay::go_quote(&name)
+                    ));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut acls = st.acls().map_err(|e| e.to_string())?;
+    let chs = st.channels().map_err(|e| e.to_string())?;
+    let mut root = acls.remove(&store::ROOT_CHANNEL).unwrap_or_default();
+    root.inherit_acl = chs
+        .iter()
+        .find(|c| c.id == store::ROOT_CHANNEL)
+        .is_none_or(|c| c.inherit_acl);
+    let (next, changed) = add_admin_member(&root, uid);
+    if changed {
+        st.set_acl(store::ROOT_CHANNEL, &next)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok((uid, created))
 }
 
 /// `uvarint(len) || message`: one frame of the control stream.

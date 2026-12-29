@@ -18,19 +18,21 @@
 //! plugin data, voice targets, end-to-end keys, screen shares and cameras,
 //! account administration: `RegisterUser`, `UserListGet`, `UserListUpdate`,
 //! `KeyList`, `KeyRemove`; ACLs: `AclGet`, `AclSet`, `QueryUsers`;
-//! moderation: `Kick`, `BanListGet`, `BanListSet`; `UserStatsGet`), under
-//! Go's per-session rate limits (text, plugin data, Ping, and a flood bucket
-//! for the rest). The voice counters `Pong` and `UserStats` report (datagrams
-//! received and lost, the byte rate) are kept per session (`link_stats.rs`).
+//! moderation: `Kick`, `BanListGet`, `BanListSet`; `UserStatsGet`; runtime
+//! settings: `ServerConfigSet`; the status window: `ServerStatusGet`), under
+//! Go's per-session rate limits (text, plugin data, Ping, the status window,
+//! `QueryUsers`, and a flood bucket for the rest). The voice counters `Pong` and
+//! `UserStats` report (datagrams received and lost, the byte rate) are kept
+//! per session (`link_stats.rs`).
 //!
 //! Blob streams (fetch 0x01, upload 0x02, at most `MAX_BLOB_STREAMS` at once
 //! per session) are served by [`blobs`]; a second control stream closes the
 //! session with a protocol error.
 //!
-//! **Not ported yet:** the other requests of an admitted session
-//! (`state/dispatch.go` and the `handle_*` files: `ServerConfigSet`,
-//! `ServerStatusGet`) are answered with `CODE_UNIMPLEMENTED`, as Go answers a
-//! message it does not know; the status counters.
+//! **Not ported yet:** the status counters of Go's `monitor` (traffic per
+//! session and kind, load, problems, the log tail) that `ServerStatus` would
+//! carry. A request the state does not know is answered with
+//! `CODE_UNIMPLEMENTED`, as Go answers one.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,6 +83,10 @@ struct Limits {
     sender_keys: Bucket,
     sender_key_entries: Bucket,
     key_requests: Bucket,
+    /// ServerStatusGet: the status window asks every 1-2 s.
+    status: Bucket,
+    /// QueryUsers (the ACL editor resolving ids and names).
+    queries: Bucket,
 }
 
 /// Entries one `E2eeSenderKeys` may carry before the handler refuses it
@@ -1199,6 +1205,8 @@ impl Manager {
             sender_keys: Bucket::new(20.0, 64),
             sender_key_entries: Bucket::new(2048.0, SENDER_KEY_ENTRIES_BURST),
             key_requests: Bucket::new(5.0, 20),
+            status: Bucket::new(2.0, 5),
+            queries: Bucket::new(2.0, 10),
         };
         // Go's `lastActive`: only a request the limits let through counts as
         // activity, so a client that does nothing but send rate-limited
@@ -1273,6 +1281,8 @@ impl Manager {
                 Some(Msg::CameraStart(_) | Msg::CameraStop(_)) => limits.cameras.allow(now),
                 Some(Msg::CameraWatch(_)) => limits.camera_watch.allow(now),
                 Some(Msg::KeyRequest(_)) => limits.key_requests.allow(now),
+                Some(Msg::ServerStatusGet(_)) => limits.status.allow(now),
+                Some(Msg::QueryUsers(_)) => limits.queries.allow(now),
                 Some(Msg::SenderKeys(k)) => {
                     // More entries than a message may carry is refused by the
                     // handler, not charged here; the entries are charged only

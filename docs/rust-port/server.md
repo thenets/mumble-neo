@@ -26,6 +26,8 @@ server stays the reference.
   it is set shows, as `passwordRequired`), `-public-url`, `-web-dir`.
 - `-healthcheck` probes `/healthz` the way Go's does (certificate not
   verified), prints `ok`, exit 0, or exit 1.
+- `mumble-neo admin grant|users|channel|settings ...` works offline on
+  `<data-dir>/neo.db`, as Go's does (see "Offline administration" below).
 - The Go flags the harnesses pass (`-mumble-classic`, `-log-level`, ...) are
   accepted and ignored with a line on stderr; any other flag exits 2.
 
@@ -282,7 +284,7 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   (`acl` and `acl_groups`, the channel's `inherit_acl`), and re-evaluates
   every session at once (permission flush, suppression, `can_enter`).
   `QueryUsers` resolves ids and names (case folded) in request order, at
-  most 64 together.
+  most 64 together, under its own bucket (2/s, burst 10).
 - **Moderation** (`state/requests/bans.rs`; Go: `handle_bans.go`,
   `bans_support.go`): `Kick` (Kick, or Ban for a kick-ban; a protected
   superuser is `ADMIN_PROTECTED`; the target is removed `KICKED` (201) or
@@ -305,22 +307,68 @@ of `config` the join needs. Both transports feed one `session::Manager`.
   Ban or Register in the root; client details (key, client, OS, address)
   to yourself and those holders unless `stats_only`; anyone else needs
   Enter in the target's channel.
+- **Runtime settings** (`state/requests/settings.rs`, `config.rs`; Go:
+  `handle_settings.go`, `config/settings.go`): `ServerConfigSet` needs Write
+  in the root and is refused to a bridged session. The new configuration is
+  built whole and checked first (`INVALID_ARGUMENT` naming the field: a
+  value out of range, an unknown reset name, a field both set and reset, a
+  welcome text over `max_comment_length`), nothing applied on a refusal; an
+  empty request is OK and sends nothing. The values set are stored and the
+  reset ones deleted in one transaction, in the `config` table rows Go
+  writes (flag name, flag syntax), and a reset puts the flag's value back
+  (the welcome text re-reads `-welcome-text-file`). Then the change is in
+  effect at once (joins, text, channel nesting, recording, the session's
+  text bucket, voice routing for `max_bandwidth`); turning screen sharing or
+  cameras off ends every live one; everyone gets the complete new
+  `ServerConfig` (no state version, `actor` set, `welcome_text` only when it
+  changed) before the requester's Result.
+- **The status window** (`state/requests/status.rs`; Go: `handle_status.go`):
+  `ServerStatusGet` needs Write in the root (never a bridged session), has
+  its own bucket (2/s, burst 5), and answers `now_ms`, the overview (users,
+  `max_users`, channels, sessions by transport, shares and cameras with
+  their viewer counts) and each live share and camera by id (sharer, size,
+  frame rate, layers with the viewers fed each, viewers with their layer,
+  target and temporal ceiling from the relay, the keyframes asked for, its
+  age). Not ported: Go's `monitor` package (version, uptime, load, traffic
+  per session and kind, relay counters, problems, the log tail), so those
+  fields stay empty, as Go sends them with no monitor; `estimate_bits` is 0
+  (the relay keeps no bandwidth estimate).
 
-Not ported yet, and visible to clients: the requests `ServerConfigSet` and
-`ServerStatusGet` (answered `UNIMPLEMENTED`, or ignored when `req` is 0),
-and Go's account expiry (`-account-retention`). Differences from Go in the
-ported requests: the client address in `UserStats` is always the
-transport's (Go leaves it out when it does not parse), and a ban's
-`start_unix` far outside the representable range saturates. One known
-difference: Go's RE2 `\w` is ASCII,
+Not ported yet: Go's account expiry (`-account-retention`) and the status
+monitor above. Differences from Go in the ported requests: the client
+address in `UserStats` is always the transport's (Go leaves it out when it
+does not parse), and a ban's `start_unix` far outside the representable
+range saturates. One known difference: Go's RE2 `\w` is ASCII,
 and the port compiles the regex with Unicode off to match, but non-ASCII
 literals and `.` over multi-byte characters behave differently.
 
-Tests: `tests/session.rs` (84 tests with the real client transport over the
+Tests: `tests/session.rs` (92 tests with the real client transport over the
 relay: handshake, snapshot contents and versions, every reject code, bans,
 registered users, bootstrap token, replacement, shutdown, ACL edits and
 their effect, `#token` groups matched with Go's case folding, kicks, ban
-lists, ping and user statistics) and the unit tests in the modules.
+lists, ping and user statistics, runtime settings, the status window) and
+the unit tests in the modules (`state/requests/settings.rs` covers what the
+session tests cannot reach: bridged sessions and the QUIC and classic
+transports in the status and in `UserStats`).
+
+## Offline administration (`admin.rs`)
+
+`mumble-neo admin <grant|users|channel|settings> ...` is Go's
+`cmd/mumble-neo/admin.go`: the same subcommands, flags (`-data-dir`, which
+falls back to `MUMBLE_NEO_DATA_DIR` and then `data`, `-name`, `-parent`,
+`-reset`, read by Go's `flag` rules before or after the positional
+argument), output (`text/tabwriter` columns, `%q` quoting) and errors (on
+stderr as `mumble-neo: <error>`, exit 1; a flag error is followed by the
+usage). `grant` creates the data directory and the database when needed,
+registers the key (`-name` for a new account) and adds it to the root's
+`admin` group; `users`, `channel` and `settings` need an existing database.
+`settings` lists what `ServerConfigSet` stored and `-reset NAME,...|all`
+forgets entries by flag or field name. They work on the same database as
+Go's, so a running server (either one) must be restarted to see a change.
+One difference: a path in an error is printed as given (`./data/neo.db`),
+where Go cleans it (`data/neo.db`). Tests: the unit tests in `admin.rs`
+(Go's `admin_test.go` cases with the exact output) and `tests/admin_bin.rs`
+(the built binary: stdout, stderr and exit codes).
 
 ## Voice and video parity (`voice.rs`, `video.rs`)
 

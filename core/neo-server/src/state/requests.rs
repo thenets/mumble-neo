@@ -1,5 +1,5 @@
 //! The requests of an admitted session (Go: `state/dispatch.go` and the
-//! `handle_*` files it routes to), for the ones served so far:
+//! `handle_*` files it routes to), all of them:
 //!
 //! * `UserStateChange` (`handle_users.go`): move, mute / deafen / suppress /
 //!   priority, self flags, recording, comment, avatar reset, listening,
@@ -14,10 +14,13 @@
 //!   `KeyRemove` (`requests/accounts.rs`; `KeyLinkCreate` is in `state.rs`);
 //! * `AclGet`, `AclSet`, `QueryUsers` (`requests/acls.rs`);
 //! * `Kick`, `BanListGet`, `BanListSet` (`requests/bans.rs`);
-//! * `Ping`, `UserStatsGet` (`requests/stats.rs`).
+//! * `Ping`, `UserStatsGet` (`requests/stats.rs`);
+//! * `ServerConfigSet` (`requests/settings.rs`) and `ServerStatusGet`
+//!   (`requests/status.rs`; Go's `monitor` part of the status is not
+//!   ported).
 //!
-//! Not ported yet (answered `UNIMPLEMENTED` by the session layer):
-//! `ServerConfigSet` and `ServerStatusGet`.
+//! `KeyLinkCreate` is answered in `state.rs`, the handshake messages by the
+//! session layer; anything else is `UNIMPLEMENTED`, as in Go.
 //!
 //! A handler validates everything first, persists second, then changes the
 //! memory and broadcasts the deltas, as in Go. A failure is a [`Status`], which
@@ -33,7 +36,9 @@ mod accounts;
 mod acls;
 mod bans;
 mod blobs;
+mod settings;
 mod stats;
+mod status;
 mod video;
 
 /// Bounds the addressees of one text message.
@@ -215,6 +220,8 @@ impl State {
                 | Msg::BanListSet(_)
                 | Msg::Ping(_)
                 | Msg::UserStatsGet(_)
+                | Msg::ServerConfigSet(_)
+                | Msg::ServerStatusGet(_)
         )
     }
 
@@ -264,6 +271,8 @@ impl State {
             Msg::BanListSet(m) => self.ban_list_set(&call, m),
             Msg::Ping(m) => self.ping(&mut call, m),
             Msg::UserStatsGet(m) => self.user_stats_get(&mut call, m),
+            Msg::ServerConfigSet(m) => self.server_config_set(&call, m),
+            Msg::ServerStatusGet(_) => self.server_status_get(&mut call),
             _ => Err(status(pb::Code::Unimplemented, "this request")),
         };
         self.finish(&call, out);

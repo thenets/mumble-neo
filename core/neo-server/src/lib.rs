@@ -2,6 +2,7 @@
 
 pub mod acl;
 pub mod acme;
+pub mod admin;
 pub mod assets;
 pub mod certs;
 pub mod cli;

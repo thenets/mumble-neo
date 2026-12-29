@@ -166,6 +166,44 @@ pub const SETTINGS: &[&str] = &[
     "max-registered-users",
 ];
 
+/// Each runtime setting's flag name and its `ServerConfigSet` field name (Go:
+/// `Setting.Flag`, `Setting.Field`), in the order of [`SETTINGS`].
+pub const SETTING_FIELDS: &[(&str, &str)] = &[
+    ("server-name", "server_name"),
+    ("max-users", "max_users"),
+    ("registered-only", "registered_only"),
+    ("max-bandwidth", "max_bandwidth"),
+    ("allow-recording", "allow_recording"),
+    ("screen-share", "screen_share_enabled"),
+    ("text-message-length", "text_message_length"),
+    ("max-attachment-bytes", "max_attachment_bytes"),
+    ("max-avatar-bytes", "max_avatar_bytes"),
+    ("message-limit", "message_limit"),
+    ("message-burst", "message_burst"),
+    ("channel-nesting-limit", "channel_nesting_limit"),
+    (WELCOME_TEXT_FLAG, "welcome_text"),
+    ("camera", "camera_enabled"),
+    ("max-registered-users", "max_registered_users"),
+];
+
+/// The flag name of the runtime setting whose `ServerConfigSet` field is
+/// `field` (Go: `SettingByField`).
+pub fn setting_by_field(field: &str) -> Option<&'static str> {
+    SETTING_FIELDS
+        .iter()
+        .find(|(_, f)| *f == field)
+        .map(|(flag, _)| *flag)
+}
+
+/// The `ServerConfigSet` field name of the runtime setting `flag` (Go:
+/// `SettingByFlag`).
+pub fn setting_field(flag: &str) -> Option<&'static str> {
+    SETTING_FIELDS
+        .iter()
+        .find(|(f, _)| *f == flag)
+        .map(|(_, field)| *field)
+}
+
 /// The flags of [`Config::set_flag`] that `cli` passes on as they are, and
 /// whether each is a boolean (which takes no separate value on the command
 /// line). `-server-name`, `-max-users` and `-server-password` are not here:
@@ -340,6 +378,43 @@ impl Config {
         }
         if name == WELCOME_TEXT_FLAG {
             self.welcome_text_file.clear();
+        }
+        Ok(())
+    }
+
+    /// Parses `value` in the flag syntax of the runtime setting `name` (Go:
+    /// `SetSetting`). Setting the welcome text drops `-welcome-text-file`.
+    pub fn set_setting(&mut self, name: &str, value: &str) -> Result<(), String> {
+        if !SETTINGS.contains(&name) {
+            return Err(format!("-{name} is not a runtime setting"));
+        }
+        self.set_flag(name, value)
+    }
+
+    /// Puts the runtime setting `name` back to its value in `base`, the flag
+    /// configuration (Go: `ResetSetting`); the welcome text takes back the
+    /// file too.
+    pub fn reset_setting(&mut self, name: &str, base: &Config) -> Result<(), String> {
+        match name {
+            "server-name" => self.server_name = base.server_name.clone(),
+            "max-users" => self.max_users = base.max_users,
+            "registered-only" => self.registered_only = base.registered_only,
+            "max-bandwidth" => self.max_bandwidth = base.max_bandwidth,
+            "allow-recording" => self.allow_recording = base.allow_recording,
+            "screen-share" => self.screen_share = base.screen_share,
+            "text-message-length" => self.text_message_length = base.text_message_length,
+            "max-attachment-bytes" => self.max_attachment_bytes = base.max_attachment_bytes,
+            "max-avatar-bytes" => self.max_avatar_bytes = base.max_avatar_bytes,
+            "message-limit" => self.message_limit = base.message_limit,
+            "message-burst" => self.message_burst = base.message_burst,
+            "channel-nesting-limit" => self.channel_nesting_limit = base.channel_nesting_limit,
+            WELCOME_TEXT_FLAG => {
+                self.welcome_text = base.welcome_text.clone();
+                self.welcome_text_file = base.welcome_text_file.clone();
+            }
+            "camera" => self.camera = base.camera,
+            "max-registered-users" => self.max_registered_users = base.max_registered_users,
+            _ => return Err(format!("-{name} is not a runtime setting")),
         }
         Ok(())
     }
@@ -726,6 +801,36 @@ mod tests {
         assert_eq!(c.message_burst, 5);
         assert_eq!(c.welcome_text, "Welcome!");
         assert_eq!(skipped.len(), 3, "{skipped:?}");
+    }
+
+    #[test]
+    fn settings_are_found_by_field_and_reset_to_the_flags() {
+        assert_eq!(
+            SETTING_FIELDS.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+            SETTINGS.to_vec()
+        );
+        assert_eq!(setting_by_field("max_users"), Some("max-users"));
+        assert_eq!(
+            setting_by_field("screen_share_enabled"),
+            Some("screen-share")
+        );
+        assert_eq!(setting_by_field("max-users"), None);
+        assert_eq!(setting_field("camera"), Some("camera_enabled"));
+
+        let mut base = Config::default();
+        base.set_flag("welcome-text-file", "/nonexistent").unwrap();
+        base.max_users = 50;
+        let mut c = base.clone();
+        c.set_setting("max-users", "7").unwrap();
+        c.set_setting("welcome-text", "stored").unwrap();
+        assert_eq!((c.max_users, c.welcome_text_file.as_str()), (7, ""));
+        assert!(c.set_setting("listen", ":1").is_err());
+        assert!(c.set_setting("max-users", "x").is_err());
+        for name in SETTINGS {
+            c.reset_setting(name, &base).unwrap();
+        }
+        assert_eq!(c, base);
+        assert!(c.reset_setting("listen", &base).is_err());
     }
 
     #[test]

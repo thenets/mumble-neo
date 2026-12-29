@@ -91,6 +91,8 @@ fn new_live(
         viewers: BTreeMap::new(),
         last_keyframe: [None; 2],
         pending: [false; 2],
+        started: 0,
+        keyframe_asks: 0,
     }
 }
 
@@ -262,6 +264,7 @@ impl State {
             layers,
             m.temporal_layers,
         );
+        live.started = self.now();
         let c = self.clients.get_mut(&session).unwrap();
         if let Some(old) = c.share.take() {
             self.shares.remove(&old.id);
@@ -383,6 +386,8 @@ impl State {
             .as_mut()
             .unwrap();
         if s.viewers.insert(session, video::Cap::default()).is_none() {
+            // Go's relay asks for the new viewer's first keyframe.
+            s.keyframe_asks += 1;
             self.video_dirty = true;
         }
         // A viewer's first stream is of the smallest client layer.
@@ -483,6 +488,7 @@ impl State {
             layers,
             m.temporal_layers,
         );
+        live.started = self.now();
         let c = self.clients.get_mut(&session).unwrap();
         if let Some(old) = c.camera.take() {
             self.cameras.remove(&old.id);
@@ -586,6 +592,7 @@ impl State {
                 });
             match s.viewers.insert(session, cap) {
                 None => {
+                    s.keyframe_asks += 1;
                     self.video_dirty = true;
                     let last = s.layers.len() - 1;
                     self.request_keyframe(sub.session, Kind::Camera, last);
@@ -761,6 +768,18 @@ impl State {
         })
     }
 
+    /// The live screen share or camera with this id.
+    fn live_mut(&mut self, share: u32) -> Option<&mut Live> {
+        if let Some(s) = self.shares.get(&share) {
+            let c = self.clients.get_mut(s)?;
+            c.share.as_mut().filter(|l| l.id == share)
+        } else {
+            let s = self.cameras.get(&share)?;
+            let c = self.clients.get_mut(s)?;
+            c.camera.as_mut().filter(|l| l.id == share)
+        }
+    }
+
     /// The wake armed by `request_keyframe` ran.
     pub fn keyframe_tick(&mut self) {
         self.kf_armed = false;
@@ -770,6 +789,11 @@ impl State {
     /// The relay asks for a keyframe of a client layer of a share (a viewer
     /// fell behind or lost a stream).
     pub fn video_keyframe(&mut self, share: u32, layer: usize) {
+        // Counted for the status window before coalescing (Go:
+        // `countKeyframe`).
+        if let Some(live) = self.live_mut(share) {
+            live.keyframe_asks += 1;
+        }
         if let Some(&s) = self.shares.get(&share) {
             self.request_keyframe(s, Kind::Screen, layer);
         } else if let Some(&s) = self.cameras.get(&share) {

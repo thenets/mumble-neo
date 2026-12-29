@@ -2629,7 +2629,7 @@ fn leaving_records_when_a_registered_user_was_last_seen() {
 // --- after the join ----------------------------------------------------------
 
 #[test]
-fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
+fn ping_is_answered_and_a_failing_request_without_an_id_is_dropped() {
     let f = Fixture::start();
     rt().block_on(async {
         let mut c = Client::open(&f).await;
@@ -2659,8 +2659,9 @@ fn ping_is_answered_and_other_requests_say_they_are_not_implemented() {
         let m = c.hear().await;
         assert_eq!(m.req, 10);
         match m.msg {
+            // A guest may not read the status (it is an admin's).
             Some(pb::server_message::Msg::Result(r)) => {
-                assert_eq!(r.code, pb::Code::Unimplemented as i32);
+                assert_eq!(r.code, pb::Code::PermissionDenied as i32);
             }
             other => panic!("{other:?}"),
         }
@@ -6294,5 +6295,599 @@ fn ping_and_user_stats_report_the_link_and_follow_the_visibility_rules() {
             }))
             .await;
         assert_eq!((r.code, r.session), (code(pb::Code::NotFound), 9999));
+    });
+}
+
+// --- runtime settings and the status window (state/handle_settings.go, handle_status.go) ---
+
+fn config_set(m: pb::ServerConfigSet) -> Req {
+    Req::ServerConfigSet(m)
+}
+
+fn server_configs(v: &[pb::ServerMessage]) -> Vec<&pb::ServerConfig> {
+    v.iter()
+        .filter_map(|m| match &m.msg {
+            Some(Rsp::ServerConfig(c)) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stored_settings(s: &Store) -> std::collections::BTreeMap<String, String> {
+    s.config_values().unwrap()
+}
+
+fn settings_map(kv: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    kv.iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+impl Client {
+    async fn status(&mut self) -> pb::ServerStatus {
+        match self
+            .exchange(Req::ServerStatusGet(pb::ServerStatusGet {}))
+            .await
+            .pop()
+            .unwrap()
+            .msg
+        {
+            Some(Rsp::ServerStatus(s)) => s,
+            other => panic!("expected ServerStatus, got {other:?}"),
+        }
+    }
+
+    async fn start_share(&mut self) -> u32 {
+        match self
+            .exchange(share_start_msg(false))
+            .await
+            .pop()
+            .unwrap()
+            .msg
+        {
+            Some(Rsp::ScreenShareStarted(s)) => s.share_id,
+            other => panic!("expected ScreenShareStarted, got {other:?}"),
+        }
+    }
+}
+
+/// A client that has not joined yet is turned away with `reason`.
+async fn join_rejected(f: &Fixture, name: &str) -> i32 {
+    let mut c = Client::open(f).await;
+    c.auth(&Auth::named(name)).await;
+    c.rejected().await.0.reason
+}
+
+#[test]
+fn server_config_set_needs_write_in_root() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut bob, _) = join_as(&f, "bob").await;
+        let set = || {
+            config_set(pb::ServerConfigSet {
+                max_users: Some(5),
+                ..Default::default()
+            })
+        };
+        let r = bob.result(set()).await;
+        assert_eq!(
+            (r.code, r.permission, r.channel_id, r.message.as_str()),
+            (
+                code(pb::Code::PermissionDenied),
+                acl::PERM_WRITE as u64,
+                0,
+                "permission denied: Write"
+            )
+        );
+        assert_eq!(f.mgr.with_state(|s| s.config().max_users), 100);
+        assert!(stored_settings(&f.store).is_empty());
+
+        // Write in root through the ACL (not only a superuser) is enough.
+        admin
+            .ok(acl_set(
+                0,
+                true,
+                vec![],
+                vec![gentry("all", true, true, acl::PERM_WRITE, 0)],
+            ))
+            .await;
+        bob.ok(set()).await;
+        assert_eq!(f.mgr.with_state(|s| s.config().max_users), 5);
+    });
+}
+
+#[test]
+fn server_config_set_applies_at_once_and_reaches_everyone_before_the_result() {
+    let f = req_fixture(|c| c.welcome_text = "flag welcome".into(), |_| {});
+    rt().block_on(async {
+        let (mut alice, sa) = join_admin(&f).await;
+        let (mut bob, _) = join_as(&f, "bob").await;
+        alice.quiet().await;
+        let heard = alice
+            .ok(config_set(pb::ServerConfigSet {
+                server_name: Some("Den".into()),
+                max_users: Some(3),
+                text_message_length: Some(10),
+                allow_recording: Some(true),
+                max_bandwidth: Some(64000),
+                channel_nesting_limit: Some(1),
+                registered_only: Some(true),
+                welcome_text: Some("new **welcome**".into()),
+                ..Default::default()
+            }))
+            .await;
+        // The ServerConfig comes before the Result.
+        assert!(
+            matches!(heard[0].msg, Some(Rsp::ServerConfig(_))),
+            "{heard:?}"
+        );
+        let bob_heard = bob.quiet().await;
+        for (who, msgs) in [("alice", &heard), ("bob", &bob_heard)] {
+            let scs = server_configs(msgs);
+            assert_eq!(scs.len(), 1, "{who}: {msgs:?}");
+            let sc = scs[0];
+            assert_eq!(
+                (
+                    sc.server_name.as_str(),
+                    sc.max_users,
+                    sc.text_message_length,
+                    sc.allow_recording,
+                    sc.max_bandwidth,
+                    sc.channel_nesting_limit,
+                    sc.registered_only,
+                    sc.welcome_text.as_deref(),
+                    sc.actor
+                ),
+                (
+                    "Den",
+                    3,
+                    10,
+                    true,
+                    64000,
+                    1,
+                    true,
+                    Some("new **welcome**"),
+                    sa
+                ),
+                "{who}"
+            );
+            // Untouched values are still there: the message is complete.
+            assert_eq!(
+                (sc.message_burst, sc.max_comment_length),
+                (5, 5000),
+                "{who}"
+            );
+            assert!(sc.screen_share.as_ref().unwrap().enabled, "{who}");
+            assert_eq!(msgs[0].state_version, 0, "{who}: not a state delta");
+        }
+
+        // In effect for every check, at once.
+        assert_eq!(
+            bob.code(Req::Text(pb::TextMessageSend {
+                message: "longer than ten".into(),
+                channel_ids: vec![0],
+                ..Default::default()
+            }))
+            .await,
+            code(pb::Code::TextTooLong)
+        );
+        let a = alice
+            .result(Req::ChannelCreate(pb::ChannelCreate {
+                parent: 0,
+                name: "a".into(),
+                ..Default::default()
+            }))
+            .await;
+        assert_eq!(a.code, code(pb::Code::Ok));
+        assert_eq!(
+            alice
+                .code(Req::ChannelCreate(pb::ChannelCreate {
+                    parent: a.channel_id,
+                    name: "b".into(),
+                    ..Default::default()
+                }))
+                .await,
+            code(pb::Code::NestingLimit)
+        );
+        bob.ok(Req::UserState(pb::UserStateChange {
+            recording: Some(true),
+            ..Default::default()
+        }))
+        .await;
+        assert_eq!(
+            join_rejected(&f, "carol").await,
+            pb::RejectReason::RegisteredOnly as i32
+        );
+        alice
+            .ok(config_set(pb::ServerConfigSet {
+                registered_only: Some(false),
+                ..Default::default()
+            }))
+            .await;
+        let (_carol, _) = join_as(&f, "carol").await;
+        assert_eq!(
+            join_rejected(&f, "dave").await,
+            pb::RejectReason::ServerFull as i32
+        );
+        let (name, bw) = f.mgr.with_state(|s| {
+            let c = s.config();
+            (c.server_name.clone(), c.max_bandwidth)
+        });
+        assert_eq!((name.as_str(), bw), ("Den", 64000));
+
+        // A later joiner gets the new values and welcome text in its snapshot.
+        alice
+            .ok(config_set(pb::ServerConfigSet {
+                max_users: Some(10),
+                ..Default::default()
+            }))
+            .await;
+        let mut erin = Client::open(&f).await;
+        let snap = erin.join("erin").await;
+        let sc = server_config(&snap);
+        assert_eq!(
+            (
+                sc.max_users,
+                sc.server_name.as_str(),
+                sc.welcome_text.as_deref()
+            ),
+            (10, "Den", None)
+        );
+        assert_eq!(sync(&snap).0.welcome_text, "new **welcome**");
+
+        assert_eq!(
+            stored_settings(&f.store),
+            settings_map(&[
+                ("server-name", "Den"),
+                ("max-users", "10"),
+                ("text-message-length", "10"),
+                ("allow-recording", "true"),
+                ("max-bandwidth", "64000"),
+                ("channel-nesting-limit", "1"),
+                ("registered-only", "false"),
+                ("welcome-text", "new **welcome**"),
+            ])
+        );
+    });
+}
+
+#[test]
+fn server_config_set_checks_every_value_and_a_refusal_changes_nothing() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut alice, _) = join_admin(&f).await;
+        let m = |edit: &dyn Fn(&mut pb::ServerConfigSet)| {
+            let mut m = pb::ServerConfigSet::default();
+            edit(&mut m);
+            m
+        };
+        let cases = [
+            (
+                "max_users",
+                m(&|m| {
+                    m.server_name = Some("ok".into());
+                    m.max_users = Some(0);
+                }),
+            ),
+            (
+                "max_users",
+                m(&|m| m.max_users = Some(neo_server::config::MAX_USERS_LIMIT + 1)),
+            ),
+            ("server_name", m(&|m| m.server_name = Some(" ".into()))),
+            ("max_bandwidth", m(&|m| m.max_bandwidth = Some(10))),
+            (
+                "text_message_length",
+                m(&|m| m.text_message_length = Some(0)),
+            ),
+            (
+                "max_attachment_bytes",
+                m(&|m| m.max_attachment_bytes = Some(300 << 20)),
+            ),
+            (
+                "max_avatar_bytes",
+                m(&|m| m.max_avatar_bytes = Some(17 << 20)),
+            ),
+            ("message_burst", m(&|m| m.message_burst = Some(0))),
+            ("message_limit", m(&|m| m.message_limit = Some(5000))),
+            (
+                "channel_nesting_limit",
+                m(&|m| m.channel_nesting_limit = Some(0)),
+            ),
+            (
+                "welcome_text",
+                m(&|m| m.welcome_text = Some("x".repeat(5001))),
+            ),
+            ("bogus", m(&|m| m.reset_fields = vec!["bogus".into()])),
+            (
+                "max_users",
+                m(&|m| {
+                    m.max_users = Some(4);
+                    m.reset_fields = vec!["max_users".into()];
+                }),
+            ),
+        ];
+        for (field, m) in cases {
+            let mut heard = alice.exchange(config_set(m)).await;
+            let r = match heard.pop().unwrap().msg {
+                Some(Rsp::Result(r)) => r,
+                other => panic!("{field}: {other:?}"),
+            };
+            assert_eq!(r.code, code(pb::Code::InvalidArgument), "{field}: {r:?}");
+            assert!(r.message.contains(field), "{field}: {}", r.message);
+            assert!(
+                server_configs(&heard).is_empty(),
+                "{field}: ServerConfig sent"
+            );
+        }
+        assert_eq!(
+            f.mgr.with_state(|s| s.config().server_name.clone()),
+            "mumble-neo"
+        );
+        assert!(stored_settings(&f.store).is_empty());
+        // An empty request changes nothing and says OK.
+        let heard = alice.ok(config_set(pb::ServerConfigSet::default())).await;
+        assert!(server_configs(&heard).is_empty());
+    });
+}
+
+#[test]
+fn a_reset_puts_the_flag_value_back_and_forgets_the_stored_one() {
+    let f = req_fixture(
+        |c| {
+            c.max_users = 50;
+            c.welcome_text = "flag welcome".into();
+        },
+        |_| {},
+    );
+    rt().block_on(async {
+        let (mut alice, _) = join_admin(&f).await;
+        alice
+            .ok(config_set(pb::ServerConfigSet {
+                max_users: Some(7),
+                welcome_text: Some("stored".into()),
+                server_name: Some("S".into()),
+                ..Default::default()
+            }))
+            .await;
+        let heard = alice
+            .ok(config_set(pb::ServerConfigSet {
+                reset_fields: vec!["max_users".into(), "welcome_text".into()],
+                ..Default::default()
+            }))
+            .await;
+        let scs = server_configs(&heard);
+        assert_eq!(scs.len(), 1);
+        assert_eq!(
+            (
+                scs[0].max_users,
+                scs[0].welcome_text.as_deref(),
+                scs[0].server_name.as_str()
+            ),
+            (50, Some("flag welcome"), "S")
+        );
+        assert_eq!(
+            stored_settings(&f.store),
+            settings_map(&[("server-name", "S")])
+        );
+        // Resetting what is not stored is fine; the welcome text did not
+        // change, so it is not repeated.
+        let heard = alice
+            .ok(config_set(pb::ServerConfigSet {
+                reset_fields: vec!["welcome_text".into()],
+                ..Default::default()
+            }))
+            .await;
+        let scs = server_configs(&heard);
+        assert_eq!(scs.len(), 1);
+        assert_eq!(scs[0].welcome_text, None);
+    });
+}
+
+#[test]
+fn stored_settings_win_at_start_and_one_that_no_longer_fits_is_ignored_and_kept() {
+    let f = req_fixture(
+        |c| c.welcome_text_file = "/nonexistent/but/overridden".into(),
+        |s| {
+            s.update_config_values(
+                &[
+                    ("server-name", "Stored"),
+                    ("max-users", "2"),
+                    ("welcome-text", "stored welcome"),
+                    ("message-burst", "0"),
+                ],
+                &[],
+            )
+            .unwrap();
+        },
+    );
+    rt().block_on(async {
+        let mut c = Client::open(&f).await;
+        let snap = c.join("alice").await;
+        let sc = server_config(&snap);
+        assert_eq!(
+            (
+                sc.server_name.as_str(),
+                sc.max_users,
+                sc.message_burst,
+                sc.welcome_text.as_deref(),
+                sc.actor
+            ),
+            ("Stored", 2, 5, None, 0)
+        );
+        assert_eq!(sync(&snap).0.welcome_text, "stored welcome");
+        assert_eq!(stored_settings(&f.store)["message-burst"], "0");
+    });
+}
+
+#[test]
+fn turning_screen_sharing_or_cameras_off_ends_every_live_one() {
+    let f = req_fixture(|_| {}, |_| {});
+    rt().block_on(async {
+        let (mut alice, _) = join_admin(&f).await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        bob.start_share().await;
+        start_camera(&mut bob, 1).await;
+        alice.quiet().await;
+
+        let heard = alice
+            .ok(config_set(pb::ServerConfigSet {
+                screen_share_enabled: Some(false),
+                ..Default::default()
+            }))
+            .await;
+        assert!(
+            user_deltas(&heard, sb)
+                .iter()
+                .any(|u| u.screen_share.as_ref().map(|s| s.share_id) == Some(0)),
+            "no end delta: {heard:?}"
+        );
+        assert!(
+            !server_configs(&heard)[0]
+                .screen_share
+                .as_ref()
+                .unwrap()
+                .enabled
+        );
+        assert!(f.mgr.with_state(|s| s.client(sb).unwrap().share.is_none()));
+        assert_eq!(
+            bob.code(share_start_msg(false)).await,
+            code(pb::Code::Unimplemented)
+        );
+        // The camera is another setting: still live.
+        assert!(f.mgr.with_state(|s| s.client(sb).unwrap().camera.is_some()));
+
+        let heard = alice
+            .ok(config_set(pb::ServerConfigSet {
+                camera_enabled: Some(false),
+                ..Default::default()
+            }))
+            .await;
+        assert!(
+            user_deltas(&heard, sb)
+                .iter()
+                .any(|u| u.camera.as_ref().map(|s| s.share_id) == Some(0)),
+            "no end delta: {heard:?}"
+        );
+        assert!(f.mgr.with_state(|s| s.client(sb).unwrap().camera.is_none()));
+        assert_eq!(
+            bob.code(camera_start_msg()).await,
+            code(pb::Code::Unimplemented)
+        );
+
+        // On again, shares work.
+        alice
+            .ok(config_set(pb::ServerConfigSet {
+                screen_share_enabled: Some(true),
+                ..Default::default()
+            }))
+            .await;
+        bob.start_share().await;
+    });
+}
+
+#[test]
+fn the_status_needs_write_in_root_and_counts_what_is_connected() {
+    use std::sync::atomic::AtomicI64;
+    let t0 = 1_800_000_000_i64;
+    let clock = Arc::new(AtomicI64::new(t0 * SEC));
+    let f = clock_fixture(clock, |_| {});
+    rt().block_on(async {
+        let (mut user, _) = join_as(&f, "user").await;
+        let heard = user
+            .exchange(Req::ServerStatusGet(pb::ServerStatusGet {}))
+            .await;
+        assert_eq!(heard.len(), 1, "no ServerStatus for a non-admin: {heard:?}");
+        let Some(Rsp::Result(r)) = &heard[0].msg else {
+            panic!("{heard:?}");
+        };
+        assert_eq!(
+            (r.code, r.permission, r.channel_id),
+            (code(pb::Code::PermissionDenied), acl::PERM_WRITE as u64, 0)
+        );
+
+        let (mut admin, _) = join_admin(&f).await;
+        let st = admin.status().await;
+        assert_eq!(st.now_ms, t0 * 1000);
+        let ov = st.overview.unwrap();
+        assert_eq!(
+            (
+                ov.users,
+                ov.max_users,
+                ov.channels,
+                ov.sessions_relay,
+                ov.sessions_quic,
+                ov.shares,
+                ov.cameras
+            ),
+            (2, 100, 1, 2, 0, 0, 0)
+        );
+        assert!(st.shares.is_empty() && st.cameras.is_empty());
+    });
+}
+
+#[test]
+fn the_status_lists_live_shares_and_cameras_with_their_viewers() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let t0 = 1_800_000_000_i64;
+    let clock = Arc::new(AtomicI64::new(t0 * SEC));
+    let f = clock_fixture(clock.clone(), |_| {});
+    rt().block_on(async {
+        let (mut admin, _) = join_admin(&f).await;
+        let (mut alice, sa) = join_as(&f, "alice").await;
+        let (mut bob, sb) = join_as(&f, "bob").await;
+        let id = alice.start_share().await;
+        bob.ok(Req::ScreenShareWatch(pb::ScreenShareWatch {
+            session: sa,
+            watch: true,
+        }))
+        .await;
+        let cam = start_camera(&mut alice, 1).await;
+        bob.ok(watch_cam(sa, true, 0, 0)).await;
+        clock.fetch_add(5 * SEC, Ordering::SeqCst);
+
+        let st = admin.status().await;
+        let ov = st.overview.unwrap();
+        assert_eq!(
+            (ov.shares, ov.share_viewers, ov.cameras, ov.camera_viewers),
+            (1, 1, 1, 1)
+        );
+        assert_eq!((st.shares.len(), st.cameras.len()), (1, 1));
+        let s = &st.shares[0];
+        assert_eq!(
+            (
+                s.share_id,
+                s.sharer,
+                s.sharer_name.as_str(),
+                s.channel_id,
+                s.width,
+                s.height,
+                s.framerate,
+                s.age_secs
+            ),
+            (id, sa, "alice", 0, 320, 180, 15, 5)
+        );
+        assert!(s.keyframe_requests >= 1, "the new viewer's keyframe: {s:?}");
+        assert!(!s.layers.is_empty() && s.layers[0].width == 320, "{s:?}");
+        assert_eq!(s.viewers.len(), 1);
+        let v = &s.viewers[0];
+        assert_eq!((v.session, v.name.as_str(), v.layer), (sb, "bob", -1));
+        let c = &st.cameras[0];
+        assert_eq!(
+            (
+                c.share_id,
+                c.sharer_name.as_str(),
+                c.has_audio,
+                c.viewers.len()
+            ),
+            (cam, "alice", false, 1)
+        );
+
+        // The share ends: it leaves the status.
+        alice.ok(Req::ScreenShareStop(pb::ScreenShareStop {})).await;
+        let st = admin.status().await;
+        assert!(st.shares.is_empty());
+        assert_eq!(st.overview.unwrap().shares, 0);
+        assert_eq!(st.cameras.len(), 1);
     });
 }

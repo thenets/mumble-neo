@@ -1,7 +1,8 @@
 use std::process::ExitCode;
 
 use neo_server::{
-    acme, assets, certs, cli, config, meta, origin, quic, relay, server, session, store, web,
+    acme, admin, assets, certs, cli, config, meta, origin, quic, relay, server, session, state,
+    store, web,
 };
 
 /// What the HTTP handler needs from the command line and the store: the name
@@ -209,6 +210,17 @@ fn session_config(a: &cli::Args) -> Result<config::Config, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env = |k: &str| std::env::var(k).ok();
+    // The offline admin subcommands (Go: `runAdmin`): any error exits 1.
+    if args.first().is_some_and(|a| a == "admin") {
+        let mut out = std::io::stdout().lock();
+        return match admin::run(&args[1..], &mut out, &env, state::system_now()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("mumble-neo: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let a = match cli::parse(&args, &env) {
         Ok(a) => a,
         Err(e) => {

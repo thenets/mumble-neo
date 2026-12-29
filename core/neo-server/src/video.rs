@@ -178,6 +178,18 @@ pub struct ShareIn {
     pub viewers: Vec<ViewerIn>,
 }
 
+/// What [`Relay::viewer_state`] reports about one viewer (Go `ViewerState`,
+/// without the bandwidth estimate this relay does not keep).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ViewerState {
+    /// The layer of the stream the viewer is fed (-1 before its first
+    /// keyframe), the layer it is switching to (`layer` when not
+    /// switching), and the highest temporal layer forwarded.
+    pub layer: i32,
+    pub target: i32,
+    pub max_temporal: i32,
+}
+
 pub struct Input {
     /// `-max-video-bandwidth` and `-max-camera-bandwidth` (bits/s), and the
     /// largest frame of each kind (bytes).
@@ -1524,6 +1536,25 @@ impl Relay {
                 w.end(layer, gop, code);
             }
         }
+    }
+
+    /// The adaptation state of `viewer` on `share`, `None` when it is not
+    /// a viewer the relay feeds (Go `ViewerState`, for the status window).
+    pub fn viewer_state(&self, share: u32, viewer: u32) -> Option<ViewerState> {
+        let snap = self.snap();
+        let f = snap
+            .by_id
+            .get(&share)?
+            .fwd
+            .iter()
+            .find(|f| f.viewer == viewer)?
+            .clone();
+        let l = f.ladder.lock().unwrap();
+        Some(ViewerState {
+            layer: l.cur.map_or(-1, |c| c as i32),
+            target: l.target as i32,
+            max_temporal: f.ceil_t.load(Ordering::SeqCst) as i32,
+        })
     }
 
     /// Relays one c->s share audio body (datagram type 2, or a type-2 body

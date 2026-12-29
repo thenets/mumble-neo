@@ -464,6 +464,12 @@ pub fn rfc3339(t: SystemTime) -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    rfc3339_secs(secs)
+}
+
+/// [`rfc3339`] of a time given in seconds since the Unix epoch (before it
+/// too).
+pub fn rfc3339_secs(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
