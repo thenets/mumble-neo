@@ -1,9 +1,11 @@
 {
   "$comment": [
     "Hand-maintained input of `make notices` (scripts/notices.mjs); docs/licensing.md explains it.",
-    "artefacts: what ships, and where its notices file goes. Each one takes the Go modules compiled",
-    "into its `go.packages` (go list -deps over every `go.platforms`), the npm packages its `npm.dir`",
-    "lockfile marks as production dependencies, and every component below whose `ships_in` names it.",
+    "artefacts: what ships, and where its notices file goes. Each one takes the npm packages its",
+    "`npm.dir` lockfile marks as production dependencies, and every component below whose `ships_in`",
+    "names it. Locked Rust crates are reported separately by scripts/rust-notices.py (`rust_report`",
+    "names the licenses/<workspace>/RUST_NOTICES.txt that ships with the artefact). No artefact",
+    "compiles Go: the Go server and server/cmd/libneo are kept only as a reference.",
     "overrides: a package whose own tarball or module lacks a licence file, or whose licence the",
     "generator cannot recognise; pinned to one version, so an upgrade fails until it is looked at again.",
     "components: third-party code and data vendored in this repository. `files` are verbatim upstream",
@@ -42,25 +44,9 @@
       "output": "licenses/native/THIRD_PARTY_NOTICES.txt",
       "title": "Mumble Neo native clients",
       "intro": [
-        "This report covers the native libraries used by the macOS, iPhone, Windows and Linux clients. The Go libneo implementation is the default. Packages built with the Rust libneo implementation include its separate crate notices."
+        "This report covers the vendored native libraries of the macOS, iPhone, Apple Watch, Windows and Linux clients. Their client core is the Rust libneo (core/neo-ffi): its locked crates and the Rust standard library are listed in RUST_NOTICES.txt, which every one of these packages ships next to this file."
       ],
-      "go": {
-        "module": "server",
-        "packages": [
-          "./cmd/libneo"
-        ],
-        "cgo": true,
-        "platforms": [
-          "linux/amd64",
-          "linux/arm64",
-          "darwin/amd64",
-          "darwin/arm64",
-          "windows/amd64",
-          "windows/arm64",
-          "ios/arm64"
-        ],
-        "where": "compiled into the Go libneo core"
-      }
+      "rust_report": "core"
     },
     "apple": {
       "output": "licenses/apple/SWIFT_NOTICES.txt",

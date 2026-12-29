@@ -123,6 +123,10 @@ jobs:
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
+      # The native notices also read the libopus and libvpx versions
+      # (macos/Sources/COpus/VERSION, dotnet/scripts/vpx-source.sh),
+      # macos/Package.resolved (cone mode brings macos/'s own files) and
+      # desktop-tauri/Cargo.lock, which its tracked report's digest names.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -133,6 +137,9 @@ jobs:
             scripts
             licenses
             server/internal
+            macos/Sources/COpus
+            dotnet/scripts
+            desktop-tauri
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -152,7 +159,7 @@ jobs:
       - run: make tools
       # Regenerates the Go and TypeScript code from proto/ and fails on a diff.
       - run: make proto-check
-      - name: Check the locked Rust and npm notices
+      - name: Check the server, web and native clients' notices (Rust, npm and vendored)
         run: RUSTUP_TOOLCHAIN="$RUST_VERSION" make notices-check
 
   e2e-all:

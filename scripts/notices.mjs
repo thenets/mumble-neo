@@ -5,16 +5,17 @@
 //   node scripts/notices.mjs           write every artefact's notices file
 //   node scripts/notices.mjs --check   fail if a written file would change
 //   node scripts/notices.mjs --list    print what each artefact contains
+//   node scripts/notices.mjs --check native   one artefact only
 //   make notices / make notices-check
 //
 // Inputs, per artefact in licenses/THIRD_PARTY.json:
 //
-//   - Go: `go list -deps` over the artefact's packages, for every platform it
-//     names, gives the modules compiled in (not the whole module graph). Each
-//     module's licence files (LICENSE*, COPYING*, NOTICE*, PATENTS*, AUTHORS*
-//     at its root and in every compiled package's directory) come from the
-//     module cache, so `go list` may download modules, as a build would.
-//     The Go standard library's LICENSE and PATENTS come from GOROOT.
+//   - Rust: not collected here. scripts/rust-notices.py writes the locked
+//     crate reports (licenses/<workspace>/RUST_NOTICES.txt); an artefact's
+//     `rust_report` names the one that ships with it, and --check fails when
+//     that report was not generated from the current Cargo.lock.
+//   - No artefact compiles Go any more (the Go server and server/cmd/libneo
+//     are kept only as a reference), so a `go` input is refused.
 //   - npm: the production packages of the artefact's lockfile (everything not
 //     marked dev), with the licence files in node_modules (npm ci first).
 //     web/build/notices.ts fails the Vite build if the bundle holds a package
@@ -28,7 +29,6 @@
 // allowed_licences, or one the generator cannot recognise, is an error, to be
 // settled with an override after a human has read the text.
 
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -109,61 +109,6 @@ function licenceFiles(dir) {
   } catch {
     return []
   }
-}
-
-function goModules(cfg) {
-  const cwd = path.join(ROOT, cfg.module)
-  const fmt = '{{if not .Standard}}{{with .Module}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{with .Replace}}\t{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}{{end}}\t{{.Dir}}{{end}}'
-  const mods = new Map() // path -> { path, version, dir, pkgDirs }
-  for (const plat of cfg.platforms) {
-    const [goos, goarch] = plat.split('/')
-    let out
-    try {
-      out = execFileSync('go', ['list', '-deps', '-f', fmt, ...cfg.packages], {
-        cwd,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: cfg.cgo ? '1' : '0', GOFLAGS: '-mod=readonly' },
-      })
-    } catch (e) {
-      die(`go list for ${plat} failed: ${String(e.stderr || e.message).trim()}`)
-    }
-    for (const line of out.split('\n').filter(Boolean)) {
-      const f = line.split('\t')
-      if (f.length < 4) continue // a package without module information
-      let [modPath, version, dir] = f
-      const pkgDir = f[f.length - 1]
-      if (f.length === 7) [, , , modPath, version, dir] = f // replaced: the replacement is what is compiled
-      if (!version) continue // the main module (or a local replacement): this project
-      const m = mods.get(modPath) ?? { path: modPath, version, dir, pkgDirs: new Set() }
-      m.pkgDirs.add(pkgDir)
-      mods.set(modPath, m)
-    }
-  }
-  return [...mods.values()].sort((a, b) => byName(a.path, b.path)).map((m) => {
-    const files = new Map() // label -> absolute path
-    for (const f of licenceFiles(m.dir)) files.set(f, path.join(m.dir, f))
-    for (const d of [...m.pkgDirs].sort(byName)) {
-      if (d === m.dir) continue
-      for (const f of licenceFiles(d)) files.set(`${path.relative(m.dir, d).split(path.sep).join('/')}/${f}`, path.join(d, f))
-    }
-    return { kind: 'go', name: m.path, version: m.version, url: `https://pkg.go.dev/${m.path}@${m.version}`, files: [...files].map(([label, abs]) => ({ label, abs })) }
-  })
-}
-
-// The texts are tracked copies of upstream's (licenses/texts/go-*): GOROOT
-// does not always hold them (Homebrew moves LICENSE out of it). When the
-// local toolchain has a copy, it must match, so a change upstream is noticed.
-function goStdlib(cfg) {
-  const goroot = execFileSync('go', ['env', 'GOROOT'], { cwd: path.join(ROOT, cfg.module), encoding: 'utf8' }).trim()
-  const gomod = read(path.join(ROOT, cfg.module, 'go.mod'))
-  const want = /^go\s+(\S+)/m.exec(gomod)?.[1] ?? '?'
-  const files = ['LICENSE', 'PATENTS'].map((f) => ({ label: f, abs: path.join(ROOT, 'licenses/texts', `go-${f}`) }))
-  for (const f of files) {
-    const local = [path.join(goroot, f.label), path.join(goroot, '..', f.label)].find((p) => fs.existsSync(p))
-    if (local && read(local) !== read(f.abs)) die(`the Go toolchain's ${f.label} (${local}) differs from licenses/texts/go-${f.label}: copy upstream's new text there`)
-  }
-  return { kind: 'go', name: 'Go standard library and runtime', version: `go ${want} or later (${cfg.module}/go.mod)`, url: 'https://go.dev/', licence: 'BSD-3-Clause', files }
 }
 
 function npmPackages(cfg) {
@@ -250,9 +195,9 @@ function build(manifest, name, art) {
   const allowed = manifest.allowed_licences
   const overrides = manifest.overrides ?? {}
   const groups = []
-  if (art.go) {
-    const mods = [...goModules(art.go), goStdlib(art.go)].map((e) => settleLicence(applyOverride(e, overrides), allowed))
-    groups.push({ title: `Go modules ${art.go.where}`, tag: 'go', where: `Go module, ${art.go.where}`, entries: mods })
+  const unknown = Object.keys(art).filter((k) => !['output', 'title', 'intro', 'npm', 'rust_report'].includes(k))
+  if (unknown.length) {
+    die(`artefact ${name} in ${MANIFEST} has ${unknown.join(', ')}: no shipped artefact compiles Go (server/cmd/libneo is a reference only); list Rust crates with "rust_report"`)
   }
   if (art.npm) {
     const pkgs = npmPackages(art.npm).map((e) => settleLicence(applyOverride(e, overrides), allowed))
@@ -296,7 +241,7 @@ function wrap(s, width = 78) {
 
 // Every directory under web/vendor/ ships in the web bundle: each must be a
 // listed component's path, so a new one cannot ship without its notice.
-function checkClaims(manifest) {
+function checkClaims(manifest, vendor = true) {
   const claimed = manifest.components.flatMap((c) => c.paths ?? [])
   for (const c of manifest.components) {
     if (!c.version_from) continue
@@ -310,6 +255,7 @@ function checkClaims(manifest) {
     }
   }
   for (const p of claimed) if (!fs.existsSync(path.join(ROOT, p))) die(`${MANIFEST}: path ${p} does not exist`)
+  if (!vendor) return
   for (const d of fs.readdirSync(path.join(ROOT, 'web/vendor'), { withFileTypes: true })) {
     if (!d.isDirectory()) continue
     const p = `web/vendor/${d.name}/`
@@ -317,8 +263,27 @@ function checkClaims(manifest) {
   }
 }
 
-function checkRustReports() {
-  for (const workspace of ['core', 'desktop-tauri']) {
+// A component's licence files are read when its artefact is built; checking
+// them here as well makes --list and a single-artefact run fail on a missing
+// text too. A component must ship in a known artefact, and an artefact's
+// rust_report must name a workspace scripts/rust-notices.py reports on.
+function checkArtefacts(manifest, names) {
+  for (const c of manifest.components) {
+    for (const a of c.ships_in) if (!Object.hasOwn(manifest.artefacts, a)) die(`${c.name}: ships_in names ${a}, which is not an artefact in ${MANIFEST}`)
+    if (!c.ships_in.some((a) => names.includes(a))) continue
+    if (!c.files?.length) die(`${c.name}: no licence files in ${MANIFEST}`)
+    for (const f of c.files) if (!fs.statSync(path.join(ROOT, f), { throwIfNoEntry: false })?.isFile()) die(`${c.name}: licence file ${f} does not exist`)
+  }
+  for (const n of names) {
+    const r = manifest.artefacts[n].rust_report
+    if (r !== undefined && !RUST_WORKSPACES.includes(r)) die(`artefact ${n}: rust_report ${r} is not one of ${RUST_WORKSPACES.join(', ')}`)
+  }
+}
+
+const RUST_WORKSPACES = ['core', 'desktop-tauri']
+
+function checkRustReports(workspaces) {
+  for (const workspace of workspaces) {
     const output = `licenses/${workspace}/RUST_NOTICES.txt`
     const digest = createHash('sha256').update(read(path.join(ROOT, workspace, 'Cargo.lock'))).digest('hex')
     if (!fs.existsSync(path.join(ROOT, output)) || read(path.join(ROOT, output)).split('\n')[1] !== `Cargo.lock SHA-256: ${digest}`) {
@@ -334,12 +299,10 @@ const selected = process.argv[3]
 if (!['write', '--check', '--list'].includes(mode)) die(`unknown argument ${mode} (--check, --list)`)
 const manifest = JSON.parse(read(path.join(ROOT, MANIFEST)))
 if (selected && !Object.hasOwn(manifest.artefacts, selected)) die(`unknown artefact ${selected}`)
-if (!selected) {
-  checkClaims(manifest)
-  if (mode === '--check') checkRustReports()
-} else if (selected === 'server') {
-  checkClaims({ ...manifest, components: manifest.components.filter((c) => c.ships_in.includes('server')) })
-}
+const names = selected ? [selected] : Object.keys(manifest.artefacts)
+checkArtefacts(manifest, names)
+// web/vendor/ ships only in the server's web client.
+checkClaims({ ...manifest, components: manifest.components.filter((c) => c.ships_in.some((a) => names.includes(a))) }, names.includes('server'))
 let stale = 0
 for (const [name, art] of Object.entries(manifest.artefacts).sort(([a], [b]) => byName(a, b))) {
   if (selected && name !== selected) continue
@@ -369,4 +332,9 @@ for (const [name, art] of Object.entries(manifest.artefacts).sort(([a], [b]) => 
   } else console.log(`notices: ${art.output} is up to date`)
 }
 if (stale) die('run make notices and commit the result (docs/licensing.md)')
-if (mode === '--check') console.log('notices: up to date')
+if (mode === '--check') {
+  // The Rust crate reports that ship with these artefacts (all of them when
+  // none is selected) must come from the current Cargo.lock.
+  checkRustReports(selected ? [manifest.artefacts[selected].rust_report].filter(Boolean) : RUST_WORKSPACES)
+  console.log('notices: up to date')
+}

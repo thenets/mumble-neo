@@ -278,7 +278,7 @@ const GLOBAL = [
 // already): its manifest and texts, itself, the project licence, and the
 // vendored components and their licence files. Additive: the file's own rule
 // still applies.
-const NOTICES_INPUTS = /^((desktop-tauri|core)\/.*Cargo\.(lock|toml)|macos\/Package\.resolved)$|^dotnet\/scripts\/notices|^licenses\/|^scripts\/(notices\.mjs|rust-notices\.py)$|^LICENSE$|^web\/vendor\/|^proto\/mumble\/|^server\/internal\/opusnorm\/libopus\/|^macos\/Sources\/COpus\/COPYING$/
+const NOTICES_INPUTS = /^((desktop-tauri|core)\/.*Cargo\.(lock|toml)|macos\/Package\.resolved)$|^dotnet\/scripts\/notices|^licenses\/|^scripts\/(notices\.mjs|rust-notices\.py)$|^LICENSE$|^web\/vendor\/|^proto\/mumble\/|^server\/internal\/opusnorm\/libopus\/|^macos\/Sources\/COpus\/(COPYING|VERSION)$|^dotnet\/scripts\/vpx-source\.sh$/
 
 // Nothing in the gate reads these.
 const INERT = [

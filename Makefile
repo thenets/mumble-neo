@@ -207,15 +207,29 @@ CASE        ?= join-admission
 parity: ## One recorded client scenario against two server binaries, transcripts compared: make parity GO_SERVER=... RUST_SERVER=... CASE=join-admission [REPEAT=10 PARITY_SHOW=1]
 	scripts/rust-port/parity-case.sh "$(CASE)" "$(GO_SERVER)" "$(RUST_SERVER)"
 
-.PHONY: notices notices-check
-# docs/licensing.md. The server notices read the Cargo and npm lockfiles.
-notices: web/node_modules ## Regenerate the server and embedded web notices
-	node scripts/notices.mjs write server
+.PHONY: notices notices-check notices-native notices-native-check
+# docs/licensing.md. The server notices read the Cargo and npm lockfiles. The
+# native clients' (macOS, iPhone, Apple Watch, Windows, Linux) read the
+# manifest, its licence texts and core/Cargo.lock (the Rust libneo), not npm.
+notices: web/node_modules notices-native ## Regenerate every shipped artefact's notices
+	node scripts/notices.mjs write
 	python3 scripts/rust-notices.py server
 
-notices-check: web/node_modules ## Check the server and embedded web notices
-	node scripts/notices.mjs --check server
+notices-check: web/node_modules notices-native-check ## Check every shipped artefact's notices
+	node scripts/notices.mjs --check
 	python3 scripts/rust-notices.py server --check
+
+notices-native: ## Regenerate the native clients' notices and the Rust libneo crate report
+	python3 scripts/rust-notices.py core
+	node scripts/notices.mjs write native
+	node scripts/notices.mjs write apple
+	node scripts/notices.mjs write macos
+
+notices-native-check: ## Check the native clients' notices and the Rust libneo crate report
+	python3 scripts/rust-notices.py core --check
+	node scripts/notices.mjs --check native
+	node scripts/notices.mjs --check apple
+	node scripts/notices.mjs --check macos
 
 hooks: ## Turn on the git hooks in .githooks/ (the public guard on commit and push) for this clone and its worktrees
 	git config core.hooksPath .githooks
