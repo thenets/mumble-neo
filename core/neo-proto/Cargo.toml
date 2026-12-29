@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+# The classic Mumble protobufs (proto/mumble), for the server's gateway.
+mumble = []
+
 [dependencies]
 prost = "0.14"
 

@@ -44,8 +44,16 @@ neo-wire = { path = "../neo-wire" }
 # The session layer: the protobuf messages, the identity and agreement-key
 # checks the clients sign with, and the username patterns (RE2 is a subset of
 # the regex crate's syntax).
-neo-proto = { path = "../neo-proto" }
+neo-proto = { path = "../neo-proto", features = ["mumble"] }
 neo-e2ee = { path = "../neo-e2ee" }
+# The classic gateway: OCB2-AES128 for classic UDP voice (classic::crypt),
+# constant-time tag checks, and libopus for normalising classic Opus
+# (opusnorm). opusic-sys builds the libopus it bundles with cmake and links
+# it statically: no system libopus at run time, cmake and a C compiler at
+# build time.
+aes = "0.8"
+subtle = "2"
+opusic-sys = { version = "0.7", features = ["bundled"] }
 prost = "0.14"
 regex = "1"
 # gzip of the text and WebAssembly assets (Go: compress/gzip, best compression).
