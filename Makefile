@@ -579,8 +579,8 @@ windows-e2e: ## Native Windows app: the end-to-end suite, app in the Windows VM 
 	fi
 
 windows-e2e-locked: # (windows-e2e, under the VM lock)
+	@scripts/rust-port/ensure-server.sh
 	dotnet/scripts/native.sh $(WINDOWS_RID)
-	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
 	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_E2E_LANE)" $(WINDOWS_SYNC_FLAGS)
 	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_E2E_LANE)\windows; $$env:MSBUILDDISABLENODEREUSE=1; $$env:DOTNET_CLI_USE_MSBUILD_SERVER=0; dotnet publish src\Neo.App\Neo.App.csproj -c Debug -r $(WINDOWS_RID) -o publish\$(WINDOWS_RID) -nodeReuse:false -p:UseSharedCompilation=false -clp:ErrorsOnly -v:q; exit $$LASTEXITCODE'
 	WINDOWS_LANE=$(WINDOWS_E2E_LANE) WINDOWS_APP='C:\neo\$(WINDOWS_E2E_LANE)\windows\publish\$(WINDOWS_RID)\MumbleNeo.exe' \
@@ -641,7 +641,7 @@ linux-e2e: ## Native Linux app: the end-to-end suite, app in the Linux VM (SKIPP
 	fi
 
 linux-e2e-locked: # (linux-e2e, under the VM lock)
-	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	@scripts/rust-port/ensure-server.sh
 	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_E2E_LANE)" $(LINUX_SYNC_FLAGS)
 	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_E2E_LANE) && linux/native/build.sh && cd linux && $(LINUX_DOTNET) dotnet build src/Neo.Linux.App/Neo.Linux.App.csproj -c Debug -nodeReuse:false -clp:ErrorsOnly -v:q'
 	LINUX_E2E_APP=dev LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
@@ -664,7 +664,7 @@ linux-e2e-package: ## Native Linux app: the VM suite against the Flatpak or AppI
 	fi
 
 linux-e2e-package-locked: # (linux-e2e-package, under the VM lock)
-	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	@scripts/rust-port/ensure-server.sh
 	@case "$(LINUX_E2E_PACKAGE)" in flatpak) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.flatpak ;; appimage) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.AppImage ;; \
 		*) echo "LINUX_E2E_PACKAGE must be flatpak or appimage" >&2; exit 2 ;; esac; \
 		[ -f "$$f" ] || { echo "linux-e2e-package: $$f is missing; run make linux-$(LINUX_E2E_PACKAGE) (or set LINUX_VERSION)" >&2; exit 2; }; \

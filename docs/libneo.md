@@ -780,7 +780,9 @@ numbers and the encryption details dialog work from the forwarded
   ```
 
   You can also set `NEO_SERVER_BIN` to the absolute path of a prebuilt
-  server executable. These suites exercise a real server without building
-  the reference client.
+  server executable. The macOS, Android, Windows and Linux end-to-end
+  targets, including `linux-e2e-package`, use the same server selection.
+  The application suites exercise the selected server using the Rust client
+  core built for each platform.
 - `make rust-interop` compares the Rust core with the Go reference library
   (`server/cmd/libneo`) peer to peer, and the Rust client with Chromium.
