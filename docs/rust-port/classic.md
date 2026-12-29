@@ -122,10 +122,12 @@ memory (Go's WebAssembly instance would trap and be rebuilt).
 1.6.1's encoder output is not byte for byte 1.5.2's. The Go tests are
 behavioural and stay so here: packet counts and durations, the path taken
 per packet (pass-through, split, re-encode), TOCs, mono output decoding to
-exactly 960 samples, and the decoded tone's frequency and SNR. One
-threshold differs: the 240 ms concealed gap of 60 ms SILK packets with FEC
-measures 2.7 dB SNR against Go's 3 dB floor, so that one case asks for
-2.5 dB (the packet count and concealed units are exact).
+exactly 960 samples, and the decoded tone's frequency and SNR. Rust uses
+the same 3 dB floor as Go, including the 240 ms gap of 60 ms SILK packets
+with FEC. When a gap exceeds one 60 ms SILK frame, the normaliser can
+continue a stable pitch from the last decoded audio and blend back into
+libopus loss concealment. It leaves the final 60 ms available for FEC and
+preserves the exact packet count and concealed duration.
 
 ## Tests ported
 
@@ -227,6 +229,7 @@ join briefly) and a `neoclient` (nina, over the WebSocket relay):
 | `udp_crypt_ping_both_clients` | encrypted UDP ping echoed for both |
 | `voice_udp_alice_to_bob`, `voice_udp_bob_to_alice` | 500 ms of real Opus each way over UDP, received and decoded |
 | `voice_tcp_tunnel_when_udp_blocked` | the same through the TCP tunnel, both ways |
+| `voice_survives_rejected_opus_conversion` | a malformed Opus packet drops out of a live talk spurt, with continued decoded voice and a byte-for-byte 20 ms packet on the same connections |
 | `neo_client_and_classic_clients_see_each_other` | a neo client sees the classic users and they see it; text both ways (Markdown to HTML); e2ee voice from alice decrypted by the neo client, and neo voice reaching alice byte for byte |
 | `admin_status_shows_the_bridged_classic_sessions` | a neo admin (ada, by `-admin-fingerprints`) reads `ServerStatus`: two classic sessions and three users in the overview, a status row of the classic transport with traffic both ways for alice and bob; and the classic transport in alice's `UserStats` |
 | `server_browser_ping` | the unencrypted server-browser ping (users, max users, bandwidth) |

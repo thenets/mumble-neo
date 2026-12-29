@@ -318,6 +318,7 @@ impl Feeder {
 
 fn check_tone(pcm: &[i16], min_snr: f64, what: &str) {
     let (snr, dom) = tone_quality(pcm, 440.0);
+    eprintln!("{what}: dominant {dom} Hz, SNR {snr:.2} dB");
     assert!(
         dom == 440.0 && snr >= min_snr,
         "{what}: decoded tone: dominant {dom} Hz, SNR {snr:.1} dB (want 440 Hz, >= {min_snr} dB)"
@@ -513,16 +514,29 @@ fn gaps_concealed() {
                     "{name}: pass-through did not resume after a gap: {st:?}"
                 );
             }
-            // Concealed audio is a guess, so the tone is less clean. Go's
-            // libopus 1.5.2 clears 3 dB everywhere; the bundled 1.6.1
-            // measures 2.7 dB on the 240 ms gap of 60 ms SILK packets with
-            // FEC (the rest of the stream is unchanged, the packet count and
-            // concealed units above are exact), so that one case asks for
-            // 2.5 dB.
-            let min_snr = if ms == 60 && fec { 2.5 } else { 3.0 };
-            check_tone(&f.decode_all(), min_snr, &name);
+            // Match the Go normaliser's floor even with the longest gap.
+            check_tone(&f.decode_all(), 3.0, &name);
         }
     }
+}
+
+#[test]
+fn periodic_concealment_uses_only_stable_history() {
+    let history = tone(400.0, 0, FRAME_SAMPLES_20, 1);
+    let mut plc = vec![0; FRAME_SAMPLES_20];
+    blend_periodic(&history, &mut plc);
+    let continuation = tone(400.0, history.len(), plc.len(), 1);
+    for (i, (&sample, expected)) in plc.iter().zip(continuation).enumerate() {
+        let expected = i32::from(expected) * (plc.len() - i) as i32 / plc.len() as i32;
+        assert!((i32::from(sample) - expected).abs() <= 1);
+    }
+
+    let mut impulse = vec![0; FRAME_SAMPLES_20];
+    impulse[UNIT_SAMPLES] = i16::MAX;
+    let unchanged = vec![123; FRAME_SAMPLES_20];
+    let mut plc = unchanged.clone();
+    blend_periodic(&impulse, &mut plc);
+    assert_eq!(plc, unchanged);
 }
 
 /// Normalisers share nothing: they run in parallel.

@@ -63,6 +63,8 @@ use packet::{Parsed, parse, single};
 const FRAME_SAMPLES_20: usize = 960;
 /// One 10 ms unit of the Mumble sequence.
 const UNIT_SAMPLES: usize = 480;
+/// One 60 ms SILK frame at 48 kHz.
+const SILK_SAMPLES_60: usize = 6 * UNIT_SAMPLES;
 
 /// The re-encoding bitrate when none is given: neo's own voice bitrate
 /// (docs/e2ee.md, -max-voice-bandwidth).
@@ -143,7 +145,8 @@ pub struct Normaliser {
 
     /// Decoded audio not yet encoded, always < 960 samples between calls.
     pcm: Vec<i16>,
-    scratch: Vec<i16>,
+    /// Recent decoder output, including output discarded while priming.
+    history: Vec<i16>,
 
     started: bool,
     /// The next expected frame number (10 ms units).
@@ -181,7 +184,7 @@ impl Normaliser {
             bitrate: bitrate.clamp(MIN_BITRATE, MAX_BITRATE),
             codecs: None,
             pcm: Vec::with_capacity(MAX_FRAME_SAMPLES + FRAME_SAMPLES_20),
-            scratch: Vec::with_capacity(MAX_FRAME_SAMPLES),
+            history: Vec::with_capacity(MAX_FRAME_SAMPLES),
             started: false,
             expect: 0,
             warm: false,
@@ -311,11 +314,11 @@ impl Normaliser {
         if self.warm {
             return Ok(());
         }
+        self.history.clear();
         if let Some(last) = &self.last {
             let c = self.codecs.as_mut().expect("codecs");
-            self.scratch.clear();
             c.dec
-                .decode(&mut self.scratch, Some(last), MAX_FRAME_SAMPLES, false)?;
+                .decode(&mut self.history, Some(last), MAX_FRAME_SAMPLES, false)?;
             self.last = None;
         }
         self.warm = true;
@@ -338,10 +341,20 @@ impl Normaliser {
         let lost = units * UNIT_SAMPLES;
         let last = lost.min(MAX_FRAME_SAMPLES);
         let c = self.codecs.as_mut().expect("codecs");
+        let start = self.pcm.len();
         if lost > last {
             c.dec.decode(&mut self.pcm, None, lost - last, false)?;
         }
         c.dec.decode(&mut self.pcm, Some(packet), last, true)?;
+        if self.pcm.len() - start != lost {
+            return Err(LibopusError("unexpected concealment duration".into()));
+        }
+        if self.parsed.per_samples == SILK_SAMPLES_60 && lost > SILK_SAMPLES_60 {
+            // A 60 ms SILK frame can protect at most its preceding frame.
+            // Improve the earlier PLC samples without touching that tail.
+            let prefix_end = self.pcm.len() - SILK_SAMPLES_60;
+            blend_periodic(&self.history, &mut self.pcm[start..prefix_end]);
+        }
         self.stats.concealed += units as u64;
         // The decoder has not decoded packet itself yet, and does next.
         self.drain(out)
@@ -356,7 +369,11 @@ impl Normaliser {
     ) -> Result<(), LibopusError> {
         self.prime()?;
         let c = self.codecs.as_mut().expect("codecs");
+        let start = self.pcm.len();
         c.dec.decode(&mut self.pcm, Some(packet), samples, false)?;
+        let keep = start.max(self.pcm.len().saturating_sub(FRAME_SAMPLES_20));
+        self.history.clear();
+        self.history.extend_from_slice(&self.pcm[keep..]);
         self.stats.decoded += 1;
         self.drain(out)
     }
@@ -427,6 +444,45 @@ impl Normaliser {
         self.pcm.clear();
         self.started = false;
         NormError::Libopus(e)
+    }
+}
+
+/// Continue a stable pitch into the start of a burst loss, blending back
+/// into libopus's concealment before the recovered FEC tail.
+fn blend_periodic(history: &[i16], plc: &mut [i16]) {
+    if history.len() < FRAME_SAMPLES_20 {
+        return;
+    }
+    let end = history.len();
+    let recent = &history[end - UNIT_SAMPLES..];
+    let energy: i64 = recent.iter().map(|&s| i64::from(s).pow(2)).sum();
+    if energy == 0 {
+        return;
+    }
+    let error = |lag, stride| {
+        let delayed = &history[end - UNIT_SAMPLES - lag..end - lag];
+        recent
+            .iter()
+            .step_by(stride)
+            .zip(delayed.iter().step_by(stride))
+            .map(|(&a, &b)| (i64::from(a) - i64::from(b)).pow(2))
+            .sum::<i64>()
+    };
+    // Search the 100–600 Hz range at 12 kHz to bound the work per gap,
+    // then check the best period at full rate before using it.
+    let (_, lag) = (80..=UNIT_SAMPLES)
+        .map(|lag| (error(lag, 4), lag))
+        .min()
+        .unwrap();
+    if error(lag, 1) > energy / 16 {
+        return;
+    }
+    let period = &history[end - lag..];
+    let fade = plc.len().min(MAX_FRAME_SAMPLES);
+    for (i, sample) in plc[..fade].iter_mut().enumerate() {
+        let rest = (fade - i) as i32;
+        let value = i32::from(period[i % lag]) * rest + i32::from(*sample) * i as i32;
+        *sample = (value / fade as i32) as i16;
     }
 }
 

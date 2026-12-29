@@ -596,6 +596,44 @@ func TestServerBinaryClassic(t *testing.T) {
 		}
 	})
 
+	t.Run("voice_survives_rejected_opus_conversion", func(t *testing.T) {
+		for _, c := range []*classictest.Client{alice, bob} {
+			if err := c.SetTunnel(true); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.SetTunnel(false) })
+			if err := c.SyncTCP(crossCtx(t)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		drain(bob)
+		long := crossOpus(t, 60, 2)
+		marker := crossOpus(t, 20, 1)[0]
+		// The malformed Opus packet has a valid tunnel envelope. Its code 2
+		// header declares a first frame longer than the remaining payload.
+		for _, a := range []mumblewire.Audio{
+			{FrameNumber: frame, Opus: long[0]},
+			{FrameNumber: frame + 6, Opus: []byte{0x5a, 200, 1}},
+			{FrameNumber: frame + 6, Opus: long[1]},
+			{FrameNumber: frame + 12, Opus: marker, Terminator: true},
+		} {
+			if path, err := alice.SendAudio(a); err != nil || path != classictest.PathTunnel {
+				t.Fatalf("classic send at %d over %s: %v", a.FrameNumber, path, err)
+			}
+		}
+		frame += 100
+		got := hear(t, bob, alice.Session(), 8)
+		if n := decodes(t, got); n != 7 {
+			t.Fatalf("decoded %d frames, want 7", n)
+		}
+		if !bytes.Equal(got[6].Opus, marker) {
+			t.Fatal("the intact voice packet after the failed conversion did not arrive")
+		}
+		if err := alice.SyncTCP(crossCtx(t)); err != nil {
+			t.Fatalf("speaker's original connection stopped responding: %v", err)
+		}
+	})
+
 	t.Run("neo_client_and_classic_clients_see_each_other", func(t *testing.T) {
 		neo, err := neoclient.Dial(crossCtx(t), "wss://"+s.https+"/neo/v1/ws", neoclient.Options{
 			Name: "nina", InsecureSkipVerify: true, E2ee: &e2eeclient.Options{},
