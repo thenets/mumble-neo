@@ -769,7 +769,7 @@ mod tests {
     fn send_window_follows_the_congestion_window() {
         // One packet of slack, never enough for the video estimator to take
         // a write as "the window had room" (video.rs INSTANT_BYTES).
-        assert!(SEND_WINDOW_SLACK < 2400);
+        const { assert!(SEND_WINDOW_SLACK < 2400) };
         assert_eq!(send_window(100_000), 100_000 + SEND_WINDOW_SLACK);
         assert_eq!(send_window(14_720), 14_720 + SEND_WINDOW_SLACK);
         // quinn's least congestion window still leaves room to send.
