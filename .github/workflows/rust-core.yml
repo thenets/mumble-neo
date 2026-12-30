@@ -67,10 +67,13 @@ jobs:
             dotnet/scripts
             server/internal
             server/cmd/mumble-neo
+      # The Rust of the production image (Dockerfile RUST_VERSION) and of
+      # ci.yaml. The server folds names with std's Unicode case data, which
+      # must stay Go's (tests/names.rs); a newer std adds case pairs Go lacks.
       - name: Install Rust and Android targets
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          rustup toolchain install 1.98 --profile minimal --no-self-update
+          rustup default 1.98
           rustup target add aarch64-linux-android x86_64-linux-android
           rustup component add rustfmt clippy
           cargo install cbindgen --version 0.29.4 --locked
