@@ -194,6 +194,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # dotnet/scripts: make macos-dist runs macos/scripts/vpx.sh, which
+          # takes the pinned libvpx and the neo_vpx shim from there.
           sparse-checkout: |
             core
             proto
@@ -202,6 +204,7 @@ jobs:
             scripts
             licenses
             design
+            dotnet/scripts
       - name: Install Rust targets and the pinned watchOS toolchain
         run: |
           rustup toolchain install stable --profile minimal --no-self-update

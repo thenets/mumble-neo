@@ -59,7 +59,8 @@ jobs:
           # licenses and scripts/tools; its notices take the COPYING of
           # web/vendor/rnnoise and macos/Sources/COpus, and nativeMedia
           # (android/scripts/media.sh) builds opus from macos/Sources/COpus
-          # and the VP9 shim from dotnet/scripts.
+          # and the VP9 shim from dotnet/scripts. The emulator runner check
+          # parses web/integration/native-e2e.mjs.
           sparse-checkout: |
             android
             core
@@ -68,6 +69,7 @@ jobs:
             scripts
             design
             web/vendor/rnnoise
+            web/integration
             macos/Sources/COpus
             dotnet/scripts
       - name: Verify the Gradle wrapper

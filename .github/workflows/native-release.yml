@@ -176,6 +176,8 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+          # dotnet/scripts: macos/scripts/vpx.sh takes the pinned libvpx
+          # (vpx-source.sh) and the neo_vpx shim from there.
           sparse-checkout: |
             core
             proto
@@ -183,6 +185,7 @@ jobs:
             design
             scripts
             licenses
+            dotnet/scripts
       - name: Rust (libneo, the client core) for both macOS architectures
         run: |
           set -euo pipefail
