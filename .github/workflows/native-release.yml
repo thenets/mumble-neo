@@ -186,11 +186,13 @@ jobs:
             scripts
             licenses
             dotnet/scripts
+      # The pinned Rust (RUST_VERSION) of every other build, not whatever
+      # stable is out when a tag is pushed.
       - name: Rust (libneo, the client core) for both macOS architectures
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: xcodebuild -version && swift --version && cargo --version
       # The Developer ID certificate, into a keychain of this job's own. Its
@@ -476,8 +478,8 @@ jobs:
       - name: Rust (libneo, the client core) for this runner's architecture
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
       - name: Install Zig 0.15.2
         run: *install-zig
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
