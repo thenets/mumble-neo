@@ -19,7 +19,7 @@
  * Usage: node scripts/shots/scene.mjs [--port 18473] [--viewer Sam]
  *          [--data-dir DIR] [--server-bin PATH] [--no-auto-chat]
  *
- * Needs server/bin/mumble-neo (make server) and Go (the bots are built from
+ * Needs core/target/release/mumble-neo (make server) and Go (the bots are built from
  * source on start, from go's cache after the first time).
  *
  * Prints, once everything is in place, one line starting "SCENE READY " with
@@ -54,7 +54,10 @@ if (envBin && flagBin && envBin !== flagBin) {
   console.error(`NEO_SERVER_BIN=${envBin} and --server-bin ${flagBin} name different binaries; set one`)
   process.exit(1)
 }
-const serverBin = envBin || flagBin || join(ROOT, 'server/bin/mumble-neo')
+// Unset: the production Rust server `make server` builds (as
+// scripts/rust-port/server-bin.sh picks it), not the Go reference.
+const rustBin = join(process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(ROOT, 'core/target'), 'release/mumble-neo')
+const serverBin = envBin || flagBin || rustBin
 if (!existsSync(serverBin)) {
   console.error(`the server binary ${serverBin} does not exist (NEO_SERVER_BIN, --server-bin or make server)`)
   process.exit(1)

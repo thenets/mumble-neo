@@ -40,8 +40,8 @@
  *   which would make SwiftPM rebuild everything), dropping files HEAD no
  *   longer has (SwiftPM compiles every file in a target), keeping the build
  *   products (macos/.build, macos/build, macos/Frameworks, dotnet/native).
- *   This Mac's server/bin/mumble-neo (make server; a static darwin/arm64
- *   binary) goes to server/bin there.
+ *   This Mac's Rust server, core/target/release/mumble-neo (make server; a
+ *   darwin/arm64 binary), goes to server/bin there.
  * - The build: the steps of `make macos` (macos/scripts/vpx.sh, libneo.sh,
  *   cache-guard.sh, `swift build`, bundle.sh). A stamp in the guest (the git
  *   trees of macos/, server/, dotnet/scripts/, scripts/lib/, plus the --dirty
@@ -213,7 +213,9 @@ async function sync(base) {
 rsync -rlc --delete ${keep.map((e) => `--exclude ${sq(e)}`).join(' ')} ${sq(`${stage}/`)} ${sq(`${base}/`)}
 . ${sq(`${base}/scripts/lib/safe-rm.sh`)}; safe_rm_dir ${sq(stage)} ${sq(dirname(base))}
 mkdir -p ${sq(`${base}/server/bin`)} ${sq(`${base}/run`)}`, { timeout: 300000 })
-  const bin = join(ROOT, 'server/bin/mumble-neo')
+  // The production Rust server this Mac built; the guest's scene is told to
+  // run it from server/bin (kept across syncs).
+  const bin = join(process.env.CARGO_TARGET_DIR || join(ROOT, 'core/target'), 'release/mumble-neo')
   if (!existsSync(bin)) throw new Error(`${bin} does not exist; run: make server`)
   await putFile(bin, `${base}/server/bin/mumble-neo`)
   await gsh(`chmod +x ${sq(`${base}/server/bin/mumble-neo`)}`)
@@ -274,7 +276,7 @@ class GuestScene {
   start() {
     return new Promise((res, rej) => {
       this.proc = spawn('tart', ['exec', '-i', VM, 'zsh', '-lc',
-        `cd ${sq(this.base)} && exec node scripts/shots/scene.mjs --port ${this.port} --no-auto-chat`], { stdio: ['pipe', 'pipe', 'pipe'] })
+        `cd ${sq(this.base)} && exec node scripts/shots/scene.mjs --port ${this.port} --server-bin server/bin/mumble-neo --no-auto-chat`], { stdio: ['pipe', 'pipe', 'pipe'] })
       this.proc.stdin.on('error', () => undefined)
       this.proc.on('exit', (code) => rej(new Error(`the scene exited (${code}) before it was ready (SHOTS_VERBOSE=1 shows its lines)`)))
       const echo = (line) => {

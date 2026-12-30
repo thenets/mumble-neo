@@ -6,7 +6,7 @@ The pictures on https://dist.thenets.org/mumble-neo/ (one tab per system,
 built-in fake scenarios.
 
 ```sh
-make server                       # the scene runs server/bin/mumble-neo
+make server                       # the scene runs core/target/release/mumble-neo (NEO_SERVER_BIN overrides)
 scripts/shots/run.sh docker       # writes docs/shots/docker/{call,chat,settings}.png
 dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
 ```
@@ -16,7 +16,8 @@ dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
 `node scripts/shots/scene.mjs [--port 18473] [--viewer Sam] [--data-dir DIR] [--no-auto-chat]`
 (`SHOTS_PORT`, `SHOTS_VIEWER`, `SHOTS_DATA_DIR`).
 
-- **Server:** server/bin/mumble-neo on `0.0.0.0:<port>`, TCP and UDP,
+- **Server:** the Rust server, core/target/release/mumble-neo (or
+  `NEO_SERVER_BIN` / `--server-bin`), on `0.0.0.0:<port>`, TCP and UDP,
   named "Neo Demo", welcome text "Welcome to **Neo Demo**!", classic Mumble
   port off, data in a temporary directory removed on exit.
 - **Channels:** Lobby, Game night, Music, Work › Standup, Work › Pairing,
