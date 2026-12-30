@@ -1,8 +1,10 @@
 // swift-tools-version: 6.0
 //
 // Mumble Neo for Mac: the native macOS client (SwiftPM only, no .xcodeproj).
-// `make macos` builds LibNeo.xcframework (Go by default), then this
-// package, then assembles "build/Mumble Neo.app" (scripts/bundle.sh).
+// `make macos` builds LibNeo.xcframework (the Rust client core, core/neo-ffi,
+// with the header and module map of core/neo-ffi/include;
+// scripts/libneo-rs.sh), then this package, then assembles
+// "build/Mumble Neo.app" (scripts/bundle.sh).
 //
 // The iPhone app (ios/, an xcodegen project) depends on this package by
 // path and links its library products; `make ios-libneo` adds the iOS
@@ -11,15 +13,14 @@
 import Foundation
 import PackageDescription
 
-let libNeoPath = ProcessInfo.processInfo.environment["NEO_CORE"] == "rust"
-    ? "build/libneo-rs/LibNeo.xcframework"
-    : "Frameworks/LibNeo.xcframework"
+let libNeoPath = "build/libneo-rs/LibNeo.xcframework"
 
-// The Go runtime in the c-archive needs these from the system.
-let goRuntimeLinker: [LinkerSetting] = [
+// What the Rust static archive needs from the system (rustc
+// --print native-static-libs: Security, CoreFoundation, iconv, libSystem).
+let rustCoreLinker: [LinkerSetting] = [
     .linkedFramework("CoreFoundation"),
     .linkedFramework("Security"),
-    .linkedLibrary("resolv"),
+    .linkedLibrary("iconv"),
 ]
 
 let package = Package(
@@ -67,7 +68,7 @@ let package = Package(
                 .unsafeFlags(["-Wno-shorten-64-to-32"]),
             ]
         ),
-        // Both backends expose the same module and checked-in C header.
+        // The module LibNeo: core/neo-ffi/include/libneo.h and module.modulemap.
         .binaryTarget(name: "LibNeo", path: libNeoPath),
         // The VP9 codec (VideoToolbox has no VP9 encoder): libvpx plus the
         // shim dotnet/scripts/neo_vpx.c as a static-library xcframework with
@@ -81,7 +82,7 @@ let package = Package(
         .target(
             name: "NeoKit",
             dependencies: ["LibNeo", "NeoProto"],
-            linkerSettings: goRuntimeLinker
+            linkerSettings: rustCoreLinker
         ),
         // Objective-C exceptions caught at the Swift boundary (AVAudioEngine
         // raises some of its failures).
@@ -114,7 +115,7 @@ let package = Package(
             // it in the build directory for `swift run`.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
-        .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"]),
+        .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"], resources: [.copy("Fixtures/webcrypto_vectors.json")]),
         .testTarget(name: "NeoLiveTests", dependencies: ["NeoLive", "NeoKit", "NeoAudio"]),
         .testTarget(name: "NeoAudioTests", dependencies: ["NeoAudio", "COpus", "NeoObjC"]),
         .testTarget(name: "NeoUITests", dependencies: ["NeoUI"]),

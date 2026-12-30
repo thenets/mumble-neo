@@ -1,0 +1,75 @@
+[package]
+name = "neo-server"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+description = "The Mumble Neo voice server"
+
+[[bin]]
+name = "mumble-neo"
+path = "src/main.rs"
+
+[dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The store: the same single file <data-dir>/neo.db the Go server writes.
+rusqlite = { version = "0.37", features = ["bundled"] }
+getrandom = "0.3"
+# HTTP/3 + WebTransport on UDP (the vendored wtransport, as neo-transport uses it).
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net", "io-util", "signal"] }
+# Dual-stack listeners: IPV6_V6ONLY off before bind, as Go's net.Listen
+# sets it (std and tokio cannot).
+socket2 = "0.6"
+# HTTP/2 on the TCP listener (Go: net/http's bundled h2, ALPN "h2").
+h2 = "0.4"
+http = "1"
+# The expiry of certificates from -tls-cert and ACME.
+x509-parser = "0.18"
+# The ACME client: the CA's JSON, and the system roots its HTTPS is checked
+# against (Go: crypto/x509's system pool).
+serde_json = "1"
+rustls-native-certs = "0.8"
+wtransport = { version = "=0.7.2", default-features = false, features = ["quinn", "ring"] }
+time = "0.3"
+# The WebSocket relay: the multiplexer (server role) of the client's transport
+# crate, RFC 6455 framing from tungstenite, async TLS on the TCP listener.
+neo-transport = { path = "../neo-transport", default-features = false }
+tokio-tungstenite = { version = "0.28", default-features = false }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+sha1 = "0.10"
+futures-util = { version = "0.3", features = ["sink"] }
+bytes = "1"
+async-trait = "0.1"
+sha2 = "0.10"
+# Stream kinds and close codes: the same crate the clients use.
+neo-wire = { path = "../neo-wire" }
+# The session layer: the protobuf messages, the identity and agreement-key
+# checks the clients sign with, and the username patterns (RE2 is a subset of
+# the regex crate's syntax).
+neo-proto = { path = "../neo-proto", features = ["mumble"] }
+neo-e2ee = { path = "../neo-e2ee" }
+# The classic gateway: OCB2-AES128 for classic UDP voice (classic::crypt),
+# constant-time tag checks, and libopus for normalising classic Opus
+# (opusnorm). opusic-sys builds the libopus it bundles with cmake and links
+# it statically: no system libopus at run time, cmake and a C compiler at
+# build time.
+aes = "0.8"
+subtle = "2"
+opusic-sys = { version = "0.7", features = ["bundled"] }
+prost = "0.14"
+regex = "1"
+# gzip of the text and WebAssembly assets (Go: compress/gzip, best compression).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(unix)'.dependencies]
+# TCP_NOTSENT_LOWAT on relay connections (Go: relaymux.SetNotSentLowat).
+libc = "0.2"
+
+[dev-dependencies]
+serde_json = "1"
+# The ACME fixture checks the client's JWS signatures (ES256).
+ring = "0.17"
+tempfile = "3"
+# The real client end of the relay (dial, sessions) for the relay tests.
+neo-transport = { path = "../neo-transport" }

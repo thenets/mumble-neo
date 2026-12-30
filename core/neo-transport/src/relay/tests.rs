@@ -314,3 +314,111 @@ async fn preserves_peer_stop_and_reset_codes() {
         Frame::Stop { id: 3, code: 0x12 }
     );
 }
+
+/// A client `Session` and a `RelayServer` joined by two in-memory queues.
+fn client_and_server() -> (Session, crate::RelayServer) {
+    let (to_server, server_receive) = mpsc::channel(64);
+    let (to_client, client_receive) = mpsc::channel(64);
+    let client = TestSocket {
+        send: to_server,
+        receive: AsyncMutex::new(client_receive),
+    };
+    let server = TestSocket {
+        send: to_client,
+        receive: AsyncMutex::new(server_receive),
+    };
+    (
+        Session::over_relay("localhost".into(), client),
+        crate::RelayServer::new(server),
+    )
+}
+
+#[tokio::test]
+async fn server_end_accepts_client_streams_and_opens_odd_uni_streams() {
+    let (client, server) = client_and_server();
+
+    // A client bidi stream: the server reads the kind and a message and
+    // answers on the same stream.
+    let (mut send, mut receive) = client.open_bi(0).await.unwrap();
+    write_message(&mut send, b"hello").await.unwrap();
+    let (mut s_send, mut s_receive) = server.accept_bi().await.unwrap();
+    assert_eq!(s_receive.read_u8().await.unwrap(), 0);
+    assert_eq!(read_message(&mut s_receive).await.unwrap(), &b"hello"[..]);
+    write_message(&mut s_send, b"world").await.unwrap();
+    assert_eq!(read_message(&mut receive).await.unwrap(), &b"world"[..]);
+
+    // A client uni stream, and the server's own uni stream back (id 1).
+    let mut up = client.open_uni(3).await.unwrap();
+    up.write_all(b"opus").await.unwrap();
+    up.shutdown().await.unwrap();
+    let mut s_up = server.accept_uni().await.unwrap();
+    let mut got = Vec::new();
+    s_up.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got, [&[3u8][..], b"opus"].concat());
+
+    let mut down = server.open_uni().await.unwrap();
+    down.write_all(&[0x13, 7]).await.unwrap();
+    down.shutdown().await.unwrap();
+    let (kind, mut r) = client.accept_uni().await.unwrap();
+    assert_eq!(kind, 0x13);
+    assert_eq!(r.read_u8().await.unwrap(), 7);
+
+    // Datagrams both ways, then the server's close reaches the client.
+    client.send_datagram(Bytes::from_static(b"d1")).unwrap();
+    assert_eq!(server.receive_datagram().await.unwrap(), &b"d1"[..]);
+    server.send_datagram(Bytes::from_static(b"d2")).unwrap();
+    assert_eq!(client.receive_datagram().await.unwrap(), &b"d2"[..]);
+    server.close(103, "wrong password");
+    assert!(matches!(
+        timeout(Duration::from_secs(2), client.closed()).await.unwrap(),
+        Error::Closed { code: 103, reason } if reason == "wrong password"
+    ));
+}
+
+#[tokio::test]
+async fn server_end_refuses_wrong_stream_numbers_and_a_101st_stream() {
+    // The client's first stream must be id 0.
+    let (to_server, server_receive) = mpsc::channel(8);
+    let (to_client, mut from_server) = mpsc::channel(8);
+    let _client_side = to_client; // keeps the client receive side open
+    let server = crate::RelayServer::new(TestSocket {
+        send: _client_side.clone(),
+        receive: AsyncMutex::new(server_receive),
+    });
+    to_server
+        .send(Frame::Open { id: 2, uni: false }.encode())
+        .await
+        .unwrap();
+    let ended = timeout(Duration::from_secs(2), server.closed())
+        .await
+        .unwrap();
+    assert!(matches!(ended, Error::Protocol(reason) if reason.contains("expected stream id 0")));
+    assert!(matches!(
+        next_frame(&mut from_server).await,
+        Frame::Close { code: 1, .. }
+    ));
+
+    // 100 open bidi streams are fine, the 101st is a protocol error.
+    let (to_server, server_receive) = mpsc::channel(256);
+    let (to_client, _from_server) = mpsc::channel(256);
+    let server = crate::RelayServer::new(TestSocket {
+        send: to_client,
+        receive: AsyncMutex::new(server_receive),
+    });
+    for n in 0..101u64 {
+        to_server
+            .send(
+                Frame::Open {
+                    id: n * 2,
+                    uni: false,
+                }
+                .encode(),
+            )
+            .await
+            .unwrap();
+    }
+    let ended = timeout(Duration::from_secs(2), server.closed())
+        .await
+        .unwrap();
+    assert!(matches!(ended, Error::Protocol(reason) if reason.contains("too many open streams")));
+}

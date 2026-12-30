@@ -149,6 +149,102 @@ func TestBlobPendingMigrationPreservesExistingBlobs(t *testing.T) {
 	}
 }
 
+// A migration that fails rolls back whole, the ones before it stay
+// committed, and the next open retries it (the Rust store must do the same:
+// core/neo-server/tests/store.rs, scripts/rust-port/store-roundtrip.sh).
+func TestFailedMigrationRollsBackAndRetries(t *testing.T) {
+	ctx := context.Background()
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := func(path string, fn func(*sql.DB)) {
+		t.Helper()
+		db, err := sql.Open("sqlite", dsn(path, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn(db)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := func(db *sql.DB) string {
+		var v string
+		if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='schema_version'`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	hasColumn := func(db *sql.DB, table, col string) bool {
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, table, col).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
+	}
+	for _, c := range []struct {
+		from              int
+		obstacle, failing string
+		stays             string
+		rolledBack        [2]string // a column the failed migration adds
+		kept              [2]string // a column of a migration before it, or ""
+	}{
+		{6, "blobs_pending", "0007_blob_pending.sql", "6", [2]string{"blobs", "pending_until"}, [2]string{}},
+		{4, "users_last_used", "0006_user_last_used.sql", "5", [2]string{"users", "last_used"}, [2]string{"guest_avatars", "last_used"}},
+	} {
+		t.Run(c.failing, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), FileName)
+			raw(path, func(db *sql.DB) {
+				old := &Store{w: db, now: time.Now}
+				if err := old.migrateTo(ctx, ms[:c.from]); err != nil {
+					t.Fatal(err)
+				}
+				hash := model.Hash{7}
+				if _, err := db.ExecContext(ctx, `INSERT INTO blobs(hash, mime, size, data, created, last_used)
+					VALUES (?, 'text/plain', 3, 'old', 1, 1)`, hash[:]); err != nil {
+					t.Fatal(err)
+				}
+				// An index named like one the failing migration creates.
+				if _, err := db.ExecContext(ctx, `CREATE INDEX `+c.obstacle+` ON blobs(created)`); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if s, err := OpenStore(ctx, path); err == nil {
+				s.Close()
+				t.Fatal("the migration did not fail")
+			} else if !strings.Contains(err.Error(), "migration "+c.failing) {
+				t.Fatalf("err = %v", err)
+			}
+			raw(path, func(db *sql.DB) {
+				if v := version(db); v != c.stays {
+					t.Fatalf("schema version %s after the failure, want %s", v, c.stays)
+				}
+				if hasColumn(db, c.rolledBack[0], c.rolledBack[1]) {
+					t.Fatalf("%s.%s survived the rollback", c.rolledBack[0], c.rolledBack[1])
+				}
+				if c.kept[0] != "" && !hasColumn(db, c.kept[0], c.kept[1]) {
+					t.Fatalf("%s.%s of an earlier migration is gone", c.kept[0], c.kept[1])
+				}
+				if _, err := db.ExecContext(ctx, `DROP INDEX `+c.obstacle); err != nil {
+					t.Fatal(err)
+				}
+			})
+			s, err := OpenStore(ctx, path)
+			if err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			defer s.Close()
+			if v, err := s.SchemaVersion(ctx); err != nil || v != LatestSchemaVersion() {
+				t.Fatalf("schema version after the retry = %d, %v", v, err)
+			}
+			if b, err := s.GetBlob(ctx, model.Hash{7}); err != nil || string(b.Data) != "old" {
+				t.Fatalf("blob after the retry: %q, %v", b.Data, err)
+			}
+		})
+	}
+}
+
 func TestRefusesNewerSchema(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), FileName)

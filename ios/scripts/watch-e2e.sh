@@ -2,6 +2,11 @@
 # Paired simulator handoff, server restart, encrypted browser voice and UI retry.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/lib/neo-server-bin.sh
+root="$PWD"
+source "$root/scripts/lib/neo-server-bin.sh"
+neo_resolve_server_bin
+neo_announce_server
 export WATCH_SIM="${WATCH_SIM:-mumble-neo-watch}"
 watch="$(ios/scripts/watch-sim.sh)"
 phone="$(IOS_SIM="$WATCH_SIM-phone" ios/scripts/sim.sh)"
@@ -30,13 +35,17 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 address="127.0.0.1:${WATCH_E2E_PORT:-$(scripts/free-port.sh)}"
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 \
     -keyout "$work/key.pem" -out "$work/cert.pem" 2>"$work/openssl.log"
 pin="$(openssl x509 -in "$work/cert.pem" -outform der | shasum -a 256 | cut -d' ' -f1)"
 test_password="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
 start_server() {
-    NEO_E2E_VOICE_TAP="$work/tap" server/bin/mumble-neo -listen "$address" -server-password "$test_password" -data-dir "$work/data" \
+    # The Rust server records the voice tap only in explicit test mode, as
+    # web/integration/run.sh starts it; without NEO_TEST_KNOBS the tap stays off.
+    NEO_TEST_KNOBS=1 NEO_E2E_VOICE_TAP="$work/tap" "$NEO_SERVER_BIN" -listen "$address" -server-password "$test_password" -data-dir "$work/data" \
         -tls-cert "$work/cert.pem" -tls-key "$work/key.pem" >"$work/server.log" 2>&1 &
     pid=$!
     for _ in {1..50}; do

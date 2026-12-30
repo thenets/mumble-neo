@@ -71,16 +71,17 @@ func (a *Actor) handleServerStatusGet(k *call, _ *pb.ServerStatusGet) *Status {
 	ov.Users = uint32(len(a.clients)) //nolint:gosec
 	ov.MaxUsers = a.cfg.MaxUsers
 	ov.Channels = uint32(len(a.chans)) //nolint:gosec
-	if a.opts.Monitor == nil {
-		for _, c := range a.clients {
-			switch c.transport {
-			case pb.SessionTransport_SESSION_TRANSPORT_QUIC:
-				ov.SessionsQuic++
-			case pb.SessionTransport_SESSION_TRANSPORT_RELAY:
-				ov.SessionsRelay++
-			case pb.SessionTransport_SESSION_TRANSPORT_CLASSIC:
-				ov.SessionsClassic++
-			}
+	// Session counts and Users must describe the same live roster. Traffic
+	// still uses the monitor's last interval.
+	ov.SessionsQuic, ov.SessionsRelay, ov.SessionsClassic = 0, 0, 0
+	for _, c := range a.clients {
+		switch c.transport {
+		case pb.SessionTransport_SESSION_TRANSPORT_QUIC:
+			ov.SessionsQuic++
+		case pb.SessionTransport_SESSION_TRANSPORT_RELAY:
+			ov.SessionsRelay++
+		case pb.SessionTransport_SESSION_TRANSPORT_CLASSIC:
+			ov.SessionsClassic++
 		}
 	}
 

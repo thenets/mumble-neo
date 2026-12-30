@@ -4,9 +4,8 @@ import Testing
 
 @testable import NeoKit
 
-/// internal/identity/testdata/webcrypto_vectors.json: keys, transcripts and
-/// signatures WebCrypto produced, which the server's identity package checks
-/// against too.
+/// Public P-256 keys and raw ECDSA signatures produced by Node's Web Crypto
+/// API with SHA-256. The fingerprints are SHA-256 digests of the SPKI bytes.
 struct WebCryptoVector: Decodable {
     let transcript: String
     let spki: String
@@ -17,10 +16,7 @@ struct WebCryptoVector: Decodable {
 enum Vectors {
     static var all: [WebCryptoVector] {
         get throws {
-            // Tests/NeoKitTests/<this file> -> the repo root.
-            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent()
-            let url = root.appendingPathComponent("server/internal/identity/testdata/webcrypto_vectors.json")
+            let url = try #require(Bundle.module.url(forResource: "webcrypto_vectors", withExtension: "json"))
             struct File: Decodable { let vectors: [WebCryptoVector] }
             return try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).vectors
         }

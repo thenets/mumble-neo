@@ -109,6 +109,9 @@ pub mod tls;
 /// Datagrams module.
 pub mod datagram;
 
+/// Plain HTTP/3 requests on a server endpoint (local patch).
+pub mod http;
+
 #[doc(inline)]
 pub use config::ClientConfig;
 

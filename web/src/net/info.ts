@@ -5,9 +5,18 @@ import type { ClientError } from '../contracts/errors'
 
 export const PROTOCOL_VERSION = 1
 
+export type ServerBackend = 'go' | 'rust'
+
+export function backendLabel(backend: unknown): string {
+  if (backend === 'go') return 'Go'
+  if (backend === 'rust') return 'Rust'
+  return 'Unknown'
+}
+
 export interface ServerInfo {
   name: string
   version: string
+  backend?: ServerBackend
   protocol: number
   /** WebTransport session URL (https://host:port/neo/v1). */
   url: string
@@ -121,7 +130,7 @@ export function resolveRelayUrl(relay: unknown, base?: string): string | undefin
  */
 export function parseInfo(body: unknown, base?: string): ServerInfo {
   if (!isObj(body)) throw malformed('not an object')
-  const { name, version, protocol, webtransport, relay, passwordRequired, maxUsers, ui } = body
+  const { name, version, backend, protocol, webtransport, relay, passwordRequired, maxUsers, ui } = body
   if (typeof protocol !== 'number' || !Number.isInteger(protocol)) throw malformed('protocol')
   if (protocol !== PROTOCOL_VERSION) {
     throw new NetError({
@@ -170,6 +179,7 @@ export function parseInfo(body: unknown, base?: string): ServerInfo {
   }
   const relayUrl = resolveRelayUrl(relay, base)
   if (relayUrl !== undefined) out.relayUrl = relayUrl
+  if (backend === 'go' || backend === 'rust') out.backend = backend
   // Informational: anything but a non-empty string is ignored, never fatal.
   if (typeof ui === 'string' && ui !== '') out.ui = ui
   return out

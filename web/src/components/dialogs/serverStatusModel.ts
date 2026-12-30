@@ -99,6 +99,23 @@ export function formatClock(ms: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/**
+ * The server implementation the status describes: the one /api/v1/info
+ * announces, or, from a server that announces none (Go releases before the
+ * field), Go when the sample counts garbage collections, which only the Go
+ * runtime reports. Undefined while unknown.
+ */
+export function statusBackend(announced: 'go' | 'rust' | undefined, load: { gcCycles: number }): 'go' | 'rust' | undefined {
+  if (announced) return announced
+  return load.gcCycles > 0 ? 'go' : undefined
+}
+
+/** A queue sample is usable only when its count fits the reported capacity. */
+export function validActorQueue(depth: number, capacity: number): boolean {
+  return Number.isInteger(depth) && Number.isInteger(capacity)
+    && depth >= 0 && depth <= capacity && capacity > 0 && capacity <= 0xffffffff
+}
+
 /** used / total in 0..1; 0 when the total is unknown. */
 export function ratio(used: number, total: number): number {
   if (!(total > 0) || !(used > 0)) return 0

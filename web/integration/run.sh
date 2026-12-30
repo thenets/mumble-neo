@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run one browser suite against a mumble-neo server this script owns.
 #
-# It builds nothing: run `make server` first. It starts server/bin/mumble-neo on
-# 0.0.0.0:<free port> (TCP for the page, UDP for HTTP/3 + WebTransport) with a
+# It builds nothing: run `make server` first. It starts the server binary
+# (core/target/release/mumble-neo by default, or NEO_SERVER_BIN=<path> /
+# SERVER_IMPL=go for the comparison; see scripts/rust-port/server-bin.sh)
+# on 0.0.0.0:<free port> (TCP for the page, UDP for HTTP/3 + WebTransport) with a
 # fresh data directory, waits for /healthz, runs the suite, and tears the server
 # down whatever happens.
 #
@@ -39,8 +41,15 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 command -v node >/dev/null || die "node is not on PATH"
 command -v curl >/dev/null || die "curl is not on PATH"
-binary="$root/server/bin/mumble-neo"
-[ -x "$binary" ] || { echo "SKIP: $binary does not exist; run: make server"; exit 2; }
+. "$root/scripts/lib/neo-server-bin.sh"
+neo_resolve_server_bin
+case $? in
+	0) ;;
+	2) echo "SKIP: the server binary does not exist; run: make server"; exit 2 ;;
+	*) exit 1 ;;
+esac
+binary="$NEO_SERVER_BIN"
+neo_announce_server
 [ -d "$root/web/node_modules/playwright" ] ||
 	{ echo "SKIP: web/node_modules is not installed; run: cd web && npm install"; exit 2; }
 
@@ -78,7 +87,7 @@ cat >"$ctl" <<EOF
 set -uo pipefail
 pidfile="$pidfile"
 start() {
-	NEO_E2E_VOICE_TAP="$voicetap" "$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info -mumble-classic=false ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
+	NEO_TEST_KNOBS=1 NEO_E2E_VOICE_TAP="$voicetap" "$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info -mumble-classic=false ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
 	echo \$! >"\$pidfile"
 	for _ in \$(seq 1 100); do
 		curl -fsSk "https://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return 0
@@ -115,7 +124,9 @@ cleanup() {
 	"$ctl" kill 2>/dev/null
 	rm -rf "$workdir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # With suites running side by side (make gate), the port picked above can
 # still be taken before the server binds it: pick another and try again.

@@ -46,8 +46,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 
 async function joined({ width = 1440, height = 900, colorScheme = 'dark' } = {}) {
-  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme })
+  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, ignoreHTTPSErrors: BASE.startsWith('https://') })
   const page = await ctx.newPage()
+  await page.route('**/api/v1/info', (route) => route.fulfill({
+    headers: { 'Access-Control-Allow-Origin': '*' },
+    json: { name: 'Status fixture', version: 'fixture', backend: 'go', protocol: 1,
+      webtransport: { url: 'https://fixture.invalid/neo/v1', certHashes: [] } },
+  }))
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {

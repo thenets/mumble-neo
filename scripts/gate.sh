@@ -73,7 +73,10 @@ e2e() { add "$1" e2e "E2E_TARGET=${E2E_TARGET[$1]} web/integration/run.sh"; unse
 lab() { add "$1" labs "make -s --no-print-directory $1 $2=\$(scripts/free-port.sh)"; }
 
 [ -n "${E2E_TARGET[relay]:-}" ] && e2e relay
-add go unit 'cd server && go vet ./... && go test $(go list ./... | grep -v /test/integration)'
+# The Go reference's own tests, with its in-process server as in CI's go job:
+# NEO_SERVER_BIN (exported below for every suite) names the Rust release
+# binary, which the parity scripts compare with Go by name.
+add go unit 'env -u NEO_SERVER_BIN make -s --no-print-directory go-test'
 # Seconds: nothing private in the tracked files, and the guard's self-test.
 add public-guard unit 'make -s --no-print-directory public-guard'
 # Seconds: the committed third-party notices match what `make notices` writes.
@@ -149,7 +152,8 @@ add linux-e2e e2e 'if [ "${LINUX_GATE:-}" != 1 ]; then echo "linux-e2e: SKIPPED:
 add android unit 'if android/scripts/sdk.sh --env >/dev/null 2>&1; then make -s --no-print-directory android-test ANDROID_GRADLE_FLAGS=--no-daemon; else echo "android: SKIPPED: no JDK 21 / Android SDK here (make android-sdk installs them; JAVA_HOME / ANDROID_HOME are used when set)"; fi'
 add android-e2e e2e 'if [ -n "${ANDROID_SERIALS:-}" ]; then make -s --no-print-directory android-e2e; else echo "android-e2e: SKIPPED: set ANDROID_SERIALS to two dedicated booted emulators"; fi'
 # Not in the default gate; ask for them by name.
-add integration extra 'cd server && go test -count=1 ./test/integration/...'
+add integration extra 'make -s --no-print-directory integration'
+add go-integration extra 'env -u NEO_SERVER_BIN make -s --no-print-directory go-integration'
 
 # Launch order: GATE_SERIAL in its order (relay leads, so the Go tests
 # and vitest, which start beside it, have finished compiling by the time
@@ -216,10 +220,16 @@ mmss() { printf '%d:%02d' $(($1 / 60)) $(($1 % 60)); }
 
 # --- build once ------------------------------------------------------------------------
 if [ "$GATE_BUILD" != 0 ]; then
-	say "build: make server"
+	build_target=server
+	if [ -n "${NEO_SERVER_BIN:-}" ]; then
+		build_target=web
+	elif [ "${SERVER_IMPL:-rust}" = go ]; then
+		build_target=go-server
+	fi
+	say "build: make $build_target"
 	b0=$EPOCHREALTIME
 	: >"$logs/build.log"
-	make --no-print-directory server > >(prefixed build "$logs/build.log") 2>&1
+	make --no-print-directory "$build_target" > >(prefixed build "$logs/build.log") 2>&1
 	rc=$?
 	wait # the prefixer
 	if [ $rc != 0 ]; then
@@ -228,6 +238,20 @@ if [ "$GATE_BUILD" != 0 ]; then
 	fi
 	say "build done in $(mmss "$(elapsed "$b0")")"
 fi
+
+# --- which server binary ----------------------------------------------------------------
+# Decided once, here, through the one resolver every harness uses, and exported
+# as NEO_SERVER_BIN so every suite below starts exactly this file. A wrong
+# NEO_SERVER_BIN fails the whole gate now, before any suite runs; nothing falls
+# back to another binary. Standalone Rust integration tests build their own
+# executable and do not use this selector.
+. "$root/scripts/lib/neo-server-bin.sh"
+neo_resolve_server_bin
+case $? in
+	0) say "server binary under test: $NEO_SERVER_BIN ($("$NEO_SERVER_BIN" -version 2>&1 | head -1))" ;;
+	2) say "the selected server binary is missing (suites that start one will skip); build it with make server" ;;
+	*) exit 1 ;;
+esac
 
 # --- run --------------------------------------------------------------------------------
 # One runner per suite, in the background. The suite gets its own process

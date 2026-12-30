@@ -45,7 +45,7 @@ fn backoff(failures: u32) -> Duration {
     let base = (500u64 << failures.min(5)).min(15_000);
     Duration::from_millis(rand::thread_rng().gen_range(base * 8 / 10..=base * 12 / 10))
 }
-fn capabilities(config: &abi::ClientConfig, camera: bool) -> Vec<String> {
+fn capabilities(config: &abi::ClientConfig, camera: bool, screen: bool) -> Vec<String> {
     let mut caps = Vec::new();
     for cap in &config.capabilities {
         if !matches!(cap.as_str(), "camera-v1" | "screen-share-v2") && !caps.contains(cap) {
@@ -57,6 +57,9 @@ fn capabilities(config: &abi::ClientConfig, camera: bool) -> Vec<String> {
     }
     if camera {
         caps.push("camera-v1".into())
+    }
+    if screen {
+        caps.push("screen-share-v2".into())
     }
     caps
 }
@@ -90,8 +93,10 @@ impl Inner {
         }
         if reconnecting {
             self.camera.suspend(&self.sink);
+            self.screen.suspend();
         } else {
             self.camera.shutdown(&self.sink);
+            self.screen.shutdown(&self.sink);
         }
     }
     pub async fn run(self: &Arc<Self>, mut opts: abi::ConnectOptions) {
@@ -208,6 +213,7 @@ impl Inner {
         st.phase = 4;
         self.status(st);
         self.camera.attach(&live, &self.sink);
+        self.screen.attach(&live, &self.sink);
         // Each reader owns its partial frame for the lifetime of the session.
         // Cancelling a read at every tick would corrupt length-prefixed streams.
         let read = async {
@@ -256,6 +262,9 @@ impl Inner {
                         Some(wire::StreamKind::CameraDown) => {
                             inner.camera.receive(kind, recv, &inner.sink).await;
                         }
+                        Some(wire::StreamKind::VideoDown) => {
+                            inner.screen.receive(recv, &inner.sink).await;
+                        }
                         _ => {}
                     }
                 });
@@ -291,7 +300,11 @@ impl Inner {
             client_version: cfg.client_version.clone(),
             os: cfg.os.clone(),
             max_datagram_size: wire::MAX_VOICE_DATAGRAM as u32,
-            capabilities: capabilities(cfg, cfg.camera && self.camera.enabled()),
+            capabilities: capabilities(
+                cfg,
+                cfg.camera && self.camera.enabled(),
+                self.screen.enabled(),
+            ),
             ..Default::default()
         };
         send_step(writer, C::Hello(hello)).await?;
@@ -379,6 +392,7 @@ impl Inner {
         if self.camera.apply(live, &self.sink, msg) {
             return Ok(());
         }
+        self.screen.apply(live, &self.sink, msg);
         if msg.req != 0 && live.own.lock().unwrap().remove(&msg.req).is_some() {
             if let Some(S::Pong(p)) = &msg.msg {
                 live.missed.store(0, Ordering::Relaxed);
@@ -544,10 +558,14 @@ mod tests {
                 .to_vec(),
             ..Default::default()
         };
-        assert_eq!(capabilities(&cfg, false), ["x", "e2ee-audio-v1"]);
+        assert_eq!(capabilities(&cfg, false, false), ["x", "e2ee-audio-v1"]);
         assert_eq!(
-            capabilities(&cfg, true),
+            capabilities(&cfg, true, false),
             ["x", "e2ee-audio-v1", "camera-v1"]
+        );
+        assert_eq!(
+            capabilities(&cfg, false, true),
+            ["x", "e2ee-audio-v1", "screen-share-v2"]
         );
     }
     #[test]

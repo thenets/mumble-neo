@@ -1,9 +1,11 @@
 {
   "$comment": [
     "Hand-maintained input of `make notices` (scripts/notices.mjs); docs/licensing.md explains it.",
-    "artefacts: what ships, and where its notices file goes. Each one takes the Go modules compiled",
-    "into its `go.packages` (go list -deps over every `go.platforms`), the npm packages its `npm.dir`",
-    "lockfile marks as production dependencies, and every component below whose `ships_in` names it.",
+    "artefacts: what ships, and where its notices file goes. Each one takes the npm packages its",
+    "`npm.dir` lockfile marks as production dependencies, and every component below whose `ships_in`",
+    "names it. Locked Rust crates are reported separately by scripts/rust-notices.py (`rust_report`",
+    "names the licenses/<workspace>/RUST_NOTICES.txt that ships with the artefact). No artefact",
+    "compiles Go: the Go server and server/cmd/libneo are kept only as a reference.",
     "overrides: a package whose own tarball or module lacks a licence file, or whose licence the",
     "generator cannot recognise; pinned to one version, so an upgrade fails until it is looked at again.",
     "components: third-party code and data vendored in this repository. `files` are verbatim upstream",
@@ -30,25 +32,9 @@
       "output": "licenses/server/THIRD_PARTY_NOTICES.txt",
       "title": "Mumble Neo server, web client and container image",
       "intro": [
-        "This file lists the third-party software in the mumble-neo server binary, in the web client it embeds and serves to every browser (also at /THIRD_PARTY_NOTICES.txt on any mumble-neo server), and in the mumble-neo container image (as /usr/share/doc/mumble-neo/THIRD_PARTY_NOTICES.txt), with each component's licence and notices reproduced in full.",
+        "This file lists the third-party software in the embedded web client and vendored server assets. The server's locked Rust dependencies are listed in RUST_NOTICES.txt. The embedded client serves both at /THIRD_PARTY_NOTICES.txt, and both files are installed in /usr/share/doc/mumble-neo/ in the container image.",
         "The container image also carries a statically linked ffmpeg (LGPL-2.1-or-later, with libvpx and the GNU C Library linked in) as a separate program, /usr/local/bin/ffmpeg. Its licence texts, the matching source archive and build configuration are in /usr/share/doc/ffmpeg/ in the image. The packages of the distroless base image carry their own copyright files in /usr/share/doc/<package>/."
       ],
-      "go": {
-        "module": "server",
-        "packages": [
-          "./cmd/mumble-neo"
-        ],
-        "cgo": false,
-        "platforms": [
-          "linux/amd64",
-          "linux/arm64",
-          "darwin/amd64",
-          "darwin/arm64",
-          "windows/amd64",
-          "windows/arm64"
-        ],
-        "where": "compiled into the server binary"
-      },
       "npm": {
         "dir": "web",
         "where": "bundled into the web client"
@@ -58,25 +44,9 @@
       "output": "licenses/native/THIRD_PARTY_NOTICES.txt",
       "title": "Mumble Neo native clients",
       "intro": [
-        "This report covers the native libraries used by the macOS, iPhone, Windows and Linux clients. The Go libneo implementation is the default. Packages built with the Rust libneo implementation include its separate crate notices."
+        "This report covers the vendored native libraries of the macOS, iPhone, Apple Watch, Windows and Linux clients. Their client core is the Rust libneo (core/neo-ffi): its locked crates and the Rust standard library are listed in RUST_NOTICES.txt, which every one of these packages ships next to this file."
       ],
-      "go": {
-        "module": "server",
-        "packages": [
-          "./cmd/libneo"
-        ],
-        "cgo": true,
-        "platforms": [
-          "linux/amd64",
-          "linux/arm64",
-          "darwin/amd64",
-          "darwin/arm64",
-          "windows/amd64",
-          "windows/arm64",
-          "ios/arm64"
-        ],
-        "where": "compiled into the Go libneo core"
-      }
+      "rust_report": "core"
     },
     "apple": {
       "output": "licenses/apple/SWIFT_NOTICES.txt",
@@ -105,22 +75,6 @@
     }
   },
   "components": [
-    {
-      "name": "libopus (in opus.wasm)",
-      "version": "1.5.2",
-      "url": "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz",
-      "licence": "BSD-3-Clause",
-      "files": [
-        "server/internal/opusnorm/libopus/COPYING"
-      ],
-      "paths": [
-        "server/internal/opusnorm/libopus/"
-      ],
-      "ships_in": [
-        "server"
-      ],
-      "where": "compiled to WebAssembly by scripts/build-opus-wasm.sh and embedded in the server binary (Opus normalisation for classic Mumble clients)"
-    },
     {
       "name": "libopus (native copy)",
       "version": "1.5.2",
@@ -154,7 +108,7 @@
       "ships_in": [
         "server"
       ],
-      "where": "the emsdk 4.0.8 toolchain that builds opus.wasm and rnnoise.wasm links parts of its C library (musl, MIT) into them, and rnnoise.js is its JavaScript runtime. The second text is musl's COPYRIGHT as Emscripten 4.0.8 ships it (system/lib/libc/musl/COPYRIGHT)"
+      "where": "the emsdk 4.0.8 toolchain that builds rnnoise.wasm links parts of its C library (musl, MIT) into it, and rnnoise.js is its JavaScript runtime. The second text is musl's COPYRIGHT as Emscripten 4.0.8 ships it (system/lib/libc/musl/COPYRIGHT)"
     },
     {
       "name": "RNNoise",
@@ -229,13 +183,13 @@
       ],
       "paths": [
         "proto/mumble/",
-        "server/internal/acl/acl.go",
-        "server/internal/mumble/cryptstate/"
+        "core/neo-server/src/acl.rs",
+        "core/neo-server/src/classic/crypt.rs"
       ],
       "ships_in": [
         "server"
       ],
-      "where": "Mumble.proto and MumbleUDP.proto (code generated from them is compiled into the server binary for classic Mumble clients); the permission engine (server/internal/acl, ported from src/ACL.cpp and src/Group.cpp) and the classic clients' OCB2 encryption (server/internal/mumble/cryptstate, ported from src/crypto/CryptStateOCB2.cpp)"
+      "where": "Mumble.proto and MumbleUDP.proto (code generated from them is compiled into the Rust server); the permission engine and the classic gateway's encryption are ports of Mumble's upstream code"
     },
     {
       "name": "libvpx (native copy)",

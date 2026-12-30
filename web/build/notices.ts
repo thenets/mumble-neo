@@ -18,6 +18,7 @@ import type { Plugin } from 'vite'
 export const NOTICES_FILE = 'THIRD_PARTY_NOTICES.txt'
 /** Relative to this file: the notices of the server artefact, which embeds the web client. */
 export const NOTICES_SOURCE = new URL('../../licenses/server/THIRD_PARTY_NOTICES.txt', import.meta.url)
+const RUST_NOTICES = new URL('../../licenses/server/RUST_NOTICES.txt', import.meta.url)
 
 /** The npm package a module id belongs to (the last node_modules segment), or null. */
 export function packageOf(id: string): string | null {
@@ -55,18 +56,21 @@ function readNotices(source: URL): string {
 
 /** emit: false checks only (for the worker bundles, which share the page's file). */
 export function noticesPlugin({ source = NOTICES_SOURCE, emit = true }: { source?: URL; emit?: boolean } = {}): Plugin {
+  const contents = () => source === NOTICES_SOURCE
+    ? `${readNotices(source)}\n${readNotices(RUST_NOTICES)}`
+    : readNotices(source)
   return {
     name: 'neo-notices',
     configureServer(server) {
       if (!emit) return
       server.middlewares.use(`/${NOTICES_FILE}`, (_req, res) => {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-        res.end(readNotices(source))
+        res.end(contents())
       })
     },
     generateBundle() {
       // Only a build has a bundle; `vite dev` never calls this.
-      const notices = readNotices(source)
+      const notices = contents()
       const missing = unlistedPackages(this.getModuleIds(), notices)
       if (missing.length) {
         this.error(`notices: the bundle contains npm packages ${source.pathname} does not list: ${missing.join(', ')}. A package the app imports belongs in "dependencies" (web/package.json); then run make notices.`)

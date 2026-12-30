@@ -74,6 +74,20 @@ jobs:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+          # As android.yml: the notices take the COPYING of web/vendor/rnnoise
+          # and macos/Sources/COpus, and nativeMedia (android/scripts/media.sh)
+          # builds opus from macos/Sources/COpus and the VP9 shim from
+          # dotnet/scripts.
+          sparse-checkout: |
+            android
+            core
+            proto
+            licenses
+            scripts
+            design
+            web/vendor/rnnoise
+            macos/Sources/COpus
+            dotnet/scripts
       - name: Verify the build commit
         id: source
         run: |

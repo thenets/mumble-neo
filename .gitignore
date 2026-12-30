@@ -5,8 +5,9 @@ server/data/
 # Go build output.
 server/bin/
 
-# Copied in by `make server` so go:embed can reach it; .gitkeep keeps the
-# embed directive valid in a fresh checkout.
+# Copied in by `make go-server` for the Go reference's go:embed.
+server/internal/app/webassets/dist/*
+!server/internal/app/webassets/dist/.gitkeep
 server/web/dist/*
 !server/web/dist/.gitkeep
 

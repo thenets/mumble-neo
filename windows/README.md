@@ -1,7 +1,7 @@
 # Mumble Neo for Windows
 
-A native Windows 11 client: WinUI 3 and C# on .NET 9, over the same Go
-protocol core as the macOS app (`server/cmd/libneo`, see `docs/libneo.md`).
+A native Windows 11 client: WinUI 3 and C# on .NET 9, over the same Rust
+protocol core as the macOS app (`core/`, see `docs/libneo.md`).
 The VM it is built and tested in is described in `docs/windows.md`. Most of
 its code is shared with the Linux client and lives in `dotnet/` (the
 portable projects and `Neo.Shell`); `windows/` holds only what is Windows:

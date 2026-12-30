@@ -24,8 +24,36 @@ import {
   sparkGeometry,
   sparkSummary,
   transportLabel,
+  statusBackend,
+  validActorQueue,
   worstProblem,
 } from './serverStatusModel'
+
+describe('status backend', () => {
+  it('uses the backend /api/v1/info announces', () => {
+    expect(statusBackend('rust', { gcCycles: 0 })).toBe('rust')
+    expect(statusBackend('go', { gcCycles: 0 })).toBe('go')
+  })
+
+  it('recognises a Go server that does not announce one by its collections', () => {
+    // Released Go servers send no `backend`; only the Go runtime collects.
+    expect(statusBackend(undefined, { gcCycles: 12 })).toBe('go')
+    expect(statusBackend(undefined, { gcCycles: 0 })).toBeUndefined()
+  })
+})
+
+describe('actor queue samples', () => {
+  it('accepts empty and full queues with a capacity', () => {
+    expect(validActorQueue(0, 10)).toBe(true)
+    expect(validActorQueue(10, 10)).toBe(true)
+  })
+
+  it('rejects invalid counts and capacities', () => {
+    for (const [depth, capacity] of [[0, 0], [1, 0], [-1, 10], [11, 10], [1.5, 10], [0, Infinity], [0, 2 ** 32]] as const) {
+      expect(validActorQueue(depth, capacity)).toBe(false)
+    }
+  })
+})
 
 describe('formatting', () => {
   it('formats byte rates in SI units', () => {

@@ -33,6 +33,7 @@ import (
 // ffmpeg is on the PATH (TestScreenShareTranscodedLayer covers that case).
 func TestScreenShareLayers(t *testing.T) {
 	w := newWorld(t, neotest.Options{Configure: func(c *config.Config) { c.VideoTranscode = "off" }})
+	w.InProcess(t, "the video relay's per-viewer layer state (Manager().Video().ViewerState)")
 	alice := sharer(w, t, "alice", 1)
 	fast := sharer(w, t, "fast", 2)
 	// The slow link is a real bottleneck (DownRate, about 300 kbit/s), below
@@ -364,6 +365,7 @@ func TestScreenShareEndToEnd(t *testing.T) {
 // viewers' open GOP stream is reset.
 func TestScreenShareSharerLeaves(t *testing.T) {
 	w := newWorld(t)
+	w.InProcess(t, "the video relay's share list (Manager().Video().Snapshot)")
 	alice := sharer(w, t, "alice", 1)
 	bob := sharer(w, t, "bob", 2)
 	id, err := alice.ShareStart(ctx(t), &pb.ScreenShareStart{Codec: "vp09.00.10.08", CodedWidth: 320, CodedHeight: 180, Framerate: 30})

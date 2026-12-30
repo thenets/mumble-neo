@@ -55,6 +55,23 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # Besides android/, android/app/build.gradle.kts reads core, proto,
+          # licenses and scripts/tools; its notices take the COPYING of
+          # web/vendor/rnnoise and macos/Sources/COpus, and nativeMedia
+          # (android/scripts/media.sh) builds opus from macos/Sources/COpus
+          # and the VP9 shim from dotnet/scripts. The emulator runner check
+          # parses web/integration/native-e2e.mjs.
+          sparse-checkout: |
+            android
+            core
+            proto
+            licenses
+            scripts
+            design
+            web/vendor/rnnoise
+            web/integration
+            macos/Sources/COpus
+            dotnet/scripts
       - name: Verify the Gradle wrapper
         run: |
           # https://gradle.org/release-checksums/ (Gradle 9.8.2)

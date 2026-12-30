@@ -46,6 +46,13 @@ describe('info', () => {
     expect(parseInfo(b).certHashes).toEqual([])
   })
 
+  it('accepts a recognized backend and leaves older or unrecognized values unknown', () => {
+    expect(parseInfo({ ...good(), backend: 'go' }).backend).toBe('go')
+    expect(parseInfo({ ...good(), backend: 'rust' }).backend).toBe('rust')
+    expect(parseInfo(good()).backend).toBeUndefined()
+    expect(parseInfo({ ...good(), backend: 'unknown' }).backend).toBeUndefined()
+  })
+
   it('rejects another protocol version', () => {
     const b = good()
     b.protocol = 2

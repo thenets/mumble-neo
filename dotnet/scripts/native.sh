@@ -10,8 +10,10 @@
 #   osx-arm64 / osx-x64  libneo.dylib, libopus.dylib and libneovpx.dylib for the
 #                        host, which the portable tests (make dotnet-test) load
 #
-# libneo is server/cmd/libneo as a shared library (go build -buildmode=c-shared,
-# cgo with zig cc as the C compiler for the Windows and Linux targets); opus
+# libneo is the Rust client core, core/neo-ffi, as a shared library
+# (dotnet/scripts/libneo-rs.sh: cargo, with zig as the linker of the Windows
+# targets (windows-gnullvm) and of the Linux targets cross-built from another
+# host); opus
 # is the libopus 1.5.2 vendored for the Mac in macos/Sources/COpus, built with the same config/config.h (float, portable C,
 # no SIMD, no DNN), plus dotnet/scripts/neo_opus_ctl.c (non-variadic ctl
 # wrappers C# can call). neovpx is the VP9 codec: libvpx (a pinned release
@@ -19,31 +21,31 @@
 # SHA-256; VP9 only, realtime, Neon on arm64, portable C on x64) linked with
 # the shim dotnet/scripts/neo_vpx.c, whose neo_vpx_* functions (neo_vpx.h) are
 # its only exports. Every library gets dotnet/native/<rid>/include/ with
-# the hand-written libneo.h, the opus headers and neo_vpx.h.
+# the libneo header and module map, the opus headers and neo_vpx.h.
 #
 # After each build the exports are checked: every neo_* function of libneo.h,
 # the opus_* API and the neo_vpx_* functions (and nothing else from neovpx)
 # must be exported. The host build also compiles and runs
-# server/cmd/libneo/testdata/abi_check.c against libneo.dylib and
+# core/neo-ffi/tests/abi_check.c against libneo.dylib (or .so) and
 # dotnet/scripts/neo_vpx_test.c (encode, temporal layers, decode) against
 # libneovpx.dylib.
 #
 #   dotnet/scripts/native.sh                  win-arm64 win-x64 linux-arm64 linux-x64 host
 #   dotnet/scripts/native.sh win-arm64 host   only those (host = this host's rid)
 #
-# Environment: GO (go), ZIG (zig), LIBNEO_VERSION (default: git describe),
-# JOBS (parallel C compiles, default: CPU count), GLIBC (the oldest glibc the
-# Linux libraries run on, default 2.34: Ubuntu 22.04, Debian 12, Fedora 35).
-# Needs curl (the libvpx tarball, once) and make.
+# Environment: ZIG (zig), JOBS (parallel C compiles, default: CPU count),
+# GLIBC (the oldest glibc the Linux libraries run on, default 2.34: Ubuntu
+# 22.04, Debian 12, Fedora 35), CARGO_BUILD_JOBS (cargo's jobs for libneo).
+# Needs Rust with the targets of the rids (core/scripts/README.md), curl (the
+# libvpx tarball, once) and make.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 root="$(cd "$here/.." && pwd)"
 . "$root/scripts/lib/safe-rm.sh"
-GO="${GO:-go}"
 ZIG="${ZIG:-zig}"
 glibc="${GLIBC:-2.34}"
-version="${LIBNEO_VERSION:-$(cd "$root" && git describe --tags --always --dirty 2>/dev/null || echo dev)}"
+libneo_header="$root/core/neo-ffi/include/libneo.h"
 jobs="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 opus="$root/macos/Sources/COpus"
 out_root="$here/native"
@@ -66,8 +68,8 @@ for c in llvm-readobj /opt/homebrew/opt/llvm/bin/llvm-readobj /opt/homebrew/opt/
 	if command -v "$c" >/dev/null 2>&1; then readobj="$c"; break; fi
 done
 
-# The functions the hand-written header promises.
-neo_symbols() { grep -oE '\bneo_[a-z_]+\(' "$root/server/cmd/libneo/libneo.h" | tr -d '(' | sort -u; }
+# The functions the checked-in header promises.
+neo_symbols() { grep -oE '\bneo_[a-z_]+\(' "$libneo_header" | tr -d '(' | sort -u; }
 opus_symbols() {
 	printf '%s\n' opus_encoder_create opus_encoder_destroy opus_encode opus_encode_float opus_decoder_create \
 		opus_decoder_destroy opus_decode opus_decode_float opus_get_version_string opus_strerror \
@@ -105,47 +107,26 @@ stale() {
 }
 
 build_libneo() { # rid dir
-	local rid="$1" dir="$2" goos goarch cc lib extld=""
+	local rid="$1" dir="$2" lib windows=0
 	case "$rid" in
-	win-arm64) goos=windows goarch=arm64 cc="$ZIG cc -target aarch64-windows-gnu" lib=libneo.dll ;;
-	win-x64) goos=windows goarch=amd64 cc="$ZIG cc -target x86_64-windows-gnu" lib=libneo.dll ;;
-	osx-arm64) goos=darwin goarch=arm64 cc="xcrun --sdk macosx clang -arch arm64" lib=libneo.dylib ;;
-	osx-x64) goos=darwin goarch=amd64 cc="xcrun --sdk macosx clang -arch x86_64" lib=libneo.dylib ;;
-	linux-x64) goos=linux goarch=amd64 cc="$ZIG cc -target x86_64-linux-gnu.$glibc" lib=libneo.so ;;
-	linux-arm64) goos=linux goarch=arm64 cc="$ZIG cc -target aarch64-linux-gnu.$glibc" lib=libneo.so ;;
+	win-arm64 | win-x64) lib=libneo.dll windows=1 ;;
+	osx-arm64 | osx-x64) lib=libneo.dylib ;;
+	linux-x64 | linux-arm64) lib=libneo.so ;;
 	*) echo "native.sh: unknown rid $rid" >&2; return 1 ;;
 	esac
-	if [ "${NEO_CORE:-go}" = rust ]; then
-		GLIBC="$glibc" ZIG="$ZIG" "$root/dotnet/scripts/libneo-rs.sh" "$rid"
-		cp "$root/dotnet/native/libneo-rs/$rid/$lib" "$dir/$lib"
-		check_exports "$dir/$lib" neo_symbols
-		if [ "$goos" = windows ]; then
-			# Rust links as neo.dll. Recreate the import library for the
-			# staged name so C consumers load the same DLL as P/Invoke.
-			local machine=arm64
-			if [ "$rid" = win-x64 ]; then machine=i386:x86-64; fi
-			{ echo EXPORTS; neo_symbols; } >"$dir/obj/libneo.def"
-			"$ZIG" dlltool -m "$machine" -D "$lib" -d "$dir/obj/libneo.def" -l "$dir/libneo.lib"
-		fi
-		return
-	fi
-	case "$goos" in
-	windows) extld="-Wl,--out-implib,$dir/libneo.lib" ;;
-	darwin) extld="-Wl,-install_name,@rpath/libneo.dylib" ;;
-	linux) extld="-Wl,-soname,libneo.so" ;;
-	esac
-	echo "==> libneo ($rid, $version): go build -buildmode=c-shared"
-	(
-		cd "$root/server"
-		CGO_ENABLED=1 GOOS="$goos" GOARCH="$goarch" CC="$cc" \
-			"$GO" build -buildmode=c-shared -trimpath \
-			-ldflags "-s -w -X main.version=$version -extldflags=$extld" \
-			-o "$dir/$lib" ./cmd/libneo
-	)
-	# Go writes its own header next to the library; the contract is the
-	# hand-written one.
-	[ -f "$dir/libneo.h" ] && mv "$dir/libneo.h" "$dir/obj/libneo.go.h"
+	# This script runs on macOS or Linux, so the Windows DLLs are always
+	# cross-built: Rust's windows-gnullvm targets linked by zig.
+	NEO_WINDOWS_ZIG="$windows" GLIBC="$glibc" ZIG="$ZIG" "$root/dotnet/scripts/libneo-rs.sh" "$rid"
+	cp "$root/dotnet/native/libneo-rs/$rid/$lib" "$dir/$lib"
 	check_exports "$dir/$lib" neo_symbols
+	if [ "$windows" = 1 ]; then
+		# Rust links as neo.dll. Recreate the import library for the
+		# staged name so C consumers load the same DLL as P/Invoke.
+		local machine=arm64
+		if [ "$rid" = win-x64 ]; then machine=i386:x86-64; fi
+		{ echo EXPORTS; neo_symbols; } >"$dir/obj/libneo.def"
+		"$ZIG" dlltool -m "$machine" -D "$lib" -d "$dir/obj/libneo.def" -l "$dir/libneo.lib"
+	fi
 }
 
 build_opus() { # rid dir
@@ -304,24 +285,20 @@ vpx_test() { # dir
 
 abi_check() { # dir
 	local dir="$1"
-	echo "==> libneo: ABI check (abi_check.c against libneo.h, $(host_rid))"
-	cc -Wall -Werror -I "$dir/include" "$root/server/cmd/libneo/testdata/abi_check.c" \
-		-L "$dir" -lneo -Wl,-rpath,"$dir" -o "$dir/obj/abi_check"
-	"$dir/obj/abi_check"
+	echo "==> libneo: ABI check (core/neo-ffi/tests/abi_check.c against libneo.h, $(host_rid))"
+	"$root/core/neo-ffi/scripts/abi-check.sh" "$dir"
 }
 
 for rid in "${rids[@]}"; do
 	dir="$out_root/$rid"
 	mkdir -p "$dir/obj" "$dir/include"
-	case "${NEO_CORE:-go}" in
-	go|rust) ;;
-	*) echo "NEO_CORE must be go or rust" >&2; exit 2 ;;
-	esac
 	build_libneo "$rid" "$dir"
-	printf '%s\n' "${NEO_CORE:-go}" >"$dir/libneo-core.txt"
+	# Which core the notices describe (dotnet/scripts/notices.targets).
+	printf '%s\n' rust >"$dir/libneo-core.txt"
 	build_opus "$rid" "$dir"
 	build_vpx "$rid" "$dir"
-	cp "$root/server/cmd/libneo/libneo.h" "$opus"/include/opus*.h "$here/scripts/neo_vpx.h" "$dir/include/"
+	cp "$root/dotnet/native/libneo-rs/$rid/include/"{libneo.h,module.modulemap} \
+		"$opus"/include/opus*.h "$here/scripts/neo_vpx.h" "$dir/include/"
 	if [ "$rid" = "$(host_rid)" ]; then
 		abi_check "$dir"
 		vpx_test "$dir"

@@ -16,6 +16,7 @@ import (
 type Info struct {
 	Name         string           `json:"name"`
 	Version      string           `json:"version"`
+	Backend      string           `json:"backend"`
 	Protocol     int              `json:"protocol"` // always 1
 	WebTransport WebTransportInfo `json:"webtransport"`
 	// Relay is present when the server offers the WebSocket relay fallback.

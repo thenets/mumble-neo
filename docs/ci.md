@@ -10,7 +10,7 @@ packages. [GitHub `v0.1.3` release](https://github.com/thenets/mumble-neo/releas
 | Workflow | Runs on | Jobs |
 |---|---|---|
 | `public-guard.yml` | every push and pull request | nothing private in the tree or the new commits |
-| `ci.yaml` (`CI`) | push to `main`, pull requests, by hand | go, web, proto, e2e-all (two shards) |
+| `ci.yaml` (`CI`) | push to `main` or a `v*` tag, pull requests, by hand | Go reference, web, protobuf, Rust image smoke on amd64 and arm64, Rust browser suites |
 | `android.yml` | relevant pushes to `main` and pull requests, or by hand | debug APK, JVM unit tests, lint |
 | `desktop-tauri.yml` | relevant pushes to `main` and pull requests, or by hand | Cargo tests and a debug build on Linux |
 | `rust-core.yml` | relevant pushes to `main` and pull requests, or by hand | Rust tests, Go and Chromium interoperability, platform library builds |
@@ -18,24 +18,22 @@ packages. [GitHub `v0.1.3` release](https://github.com/thenets/mumble-neo/releas
 | `native-release.yml` | new `v*` tags, dispatch from `main`, or packaging pull requests | native packages and a checksum manifest on release runs |
 
 The file name `ci.yaml` and the workflow name `CI` are relied on outside this
-repository. Keep both. Its jobs run on `ubuntu-latest`.
+repository. Keep both.
 
-- **go**: `go vet ./...` and `go test -race -count=1 ./...` in `server/`
-  (what `make image-test` runs in the Dockerfile's `test` stage), with Go
-  from `actions/setup-go` at the version in `server/go.mod` and
-  `GOTOOLCHAIN=local`. That includes the integration suite in
-  `server/test/integration`: the real server in-process, real QUIC on
-  loopback and sqlite in temp dirs, so no external service is needed.
+- **go** runs vet and race tests for `server/internal`, `server/cmd/mumble-neo` and `server/test` (the integration suite against the in-process Go server).
+- **server-image** builds the actual Rust image on native Linux amd64 and arm64
+  runners. The smoke test checks the executable, version, commit, embedded UI and
+  notices, FFmpeg, TLS health, and persisted data across a restart.
 - **web**: `npm ci`, type check, the vitest unit tests, production build,
   with Node 24 (the Dockerfile's `NODE_VERSION`).
 - **proto**: `make proto-check` regenerates the Go and TypeScript code from
   `proto/neo/v1/neo.proto` and fails if it differs from what is committed;
   protoc 3.21.12 and protoc-gen-go v1.36.11 come from `scripts/tools/`
   (protoc's zip is checked against its SHA-256). Then `make notices-check`:
-  the third-party notices in `licenses/` must match the Go modules compiled
-  into the server and the web bundle's npm packages
+  the third-party notices must match the server's locked Rust crates and the
+  web bundle's npm packages
   ([licensing.md](licensing.md)).
-- **e2e-all**: `make server`, then the suites of `make e2e-all` through
+- **e2e-all**: `make server` builds Rust, then the suites of `make e2e-all` run through
   `scripts/gate.sh`, one at a time (`JOBS=1`) on loopback
   (`E2E_HOST=127.0.0.1`), split in two shards that run side by side: shard 1
   runs `relay`, `update`, `harness` and `server-status`, shard 2 every other
@@ -46,10 +44,6 @@ repository. Keep both. Its jobs run on `ubuntu-latest`.
   logs are kept as the run's artifact. A red e2e-all job fails the run
   ([below](#e2e-all-blocks-the-run)).
   `scripts/gate.sh` gives a failed suite in `GATE_RETRY` one retry alone.
-
-On a standard runner the CI run takes about 6 minutes: the go job (the race
-detector over every package) and each e2e-all shard take 5-6 minutes, web
-and proto under a minute.
 
 ### Which browser suites run
 
@@ -89,7 +83,7 @@ Chromium processes (300-500 MB each) and a few cores.
 
 CI uses shards instead: a standard runner has 4 cores, too few for two
 Chromium suites with timing checks side by side, so each shard runs one suite
-at a time on its own runner. Each shard pays the Go setup and `make server`
+at a time on its own runner. Each shard pays the Rust setup and `make server`
 (about 1-2 minutes), so 2-3 shards is the useful range; the e2e-all job
 builds the web client again (`make server`), which the web job's `web/dist`
 could replace as an artifact.
@@ -119,9 +113,9 @@ a `ci/**` branch. It can also be started by hand.
 
 | Job | What it verifies |
 |---|---|
-| `linux` | `make rust-core` runs format and lint checks, workspace tests, license checks and the generated C ABI comparison. `make rust-interop` tests against the Go server and Chromium. The job also stages the Linux x64 .NET library and checks arm64 and x64 Android targets against Google's checksum-verified NDK r28c. |
+| `linux` | `make rust-core` checks the locked workspace and C ABI. `make rust-interop` runs a Rust client and Chromium against the Rust server and the Go reference, covering admission, post-join behavior and encrypted voice. The job also verifies screen-share rejection and classic behavior, runs the Go integration suite against the Rust binary, round-trips `neo.db` and the ACME cache between the two implementations, stages the Linux x64 .NET library and checks both Android targets. |
 | `native` | Stages the .NET shared library for Linux arm64, Windows x64 and arm64, and macOS x64 and arm64. The Windows x64 job loads the DLL and resolves the C ABI symbols. |
-| `apple` | Builds the macOS, iOS and watchOS slices of the Rust XCFramework with `macos/scripts/libneo-rs.sh`, using the pinned watchOS nightly and Apple's SDKs. |
+| `apple` | Builds the Rust XCFramework with the pinned watchOS nightly and Apple's SDKs, builds and tests the iOS and watchOS simulator apps, and checks a macOS trial disk image on pull requests. |
 
 ### Safe for forks
 
@@ -210,7 +204,7 @@ To build it yourself:
 
 ```sh
 make image        # dist.thenets.org/mumble-neo:dev, this machine's arch
-make image-test   # go vet + every Go test under -race, in the image toolchain
+make image-test   # build and smoke-test the Rust image on this architecture
 ```
 
 `IMAGE`, `VERSION` and `COMMIT` can be overridden, for example

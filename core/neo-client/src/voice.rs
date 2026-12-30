@@ -91,6 +91,48 @@ impl Live {
         self.stats.lock().unwrap().voice_sent += 1;
         0
     }
+    /// Seals one 20 ms Opus packet as share audio (type 2, stream 32) and
+    /// queues it like voice: a datagram, or the 0x03 fallback stream when it
+    /// does not fit. It needs end-to-end encryption: the server refuses a
+    /// body that is not an encrypted frame.
+    pub fn send_share_audio(&self, seq: u16, terminator: bool, opus: &[u8]) -> i32 {
+        let dropped = || {
+            self.stats.lock().unwrap().voice_dropped_send += 1;
+            -4
+        };
+        let mut crypto = self.crypto.lock().unwrap();
+        let Some(client) = crypto.as_mut() else {
+            return -5;
+        };
+        let result = client.seal(
+            crypto::STREAM_SHARE_AUDIO,
+            crypto::Outgoing {
+                frame_type: crypto::TYPE_SHARE_AUDIO,
+                seq,
+                terminator,
+                opus,
+                pos: None,
+            },
+            Instant::now(),
+        );
+        self.flush_keys(client);
+        let sealed = match result {
+            Ok(value) => value,
+            Err(crypto::Error::Wait) => return dropped(),
+            Err(crypto::Error::NotSynced) => return -5,
+            Err(_) => return -1,
+        };
+        drop(crypto);
+        let frame = wire::encode_client_share_audio(terminator, seq, &sealed.body);
+        if frame.len() > wire::MAX_VOICE_BODY {
+            return -1;
+        }
+        if self.voice.try_send(frame).is_err() {
+            return dropped();
+        }
+        self.stats.lock().unwrap().voice_sent += 1;
+        0
+    }
     pub async fn write_voice(&self, mut rx: mpsc::Receiver<Vec<u8>>) {
         let mut stream = None;
         while let Some(bytes) = rx.recv().await {
@@ -142,7 +184,12 @@ impl Live {
             }
             return;
         }
-        let Ok(frame) = wire::parse_server_voice(bytes) else {
+        let frame_type = wire::datagram_type(bytes).unwrap_or(wire::TYPE_VOICE);
+        let Ok(frame) = (if frame_type == wire::TYPE_SHARE_AUDIO {
+            wire::parse_server_share_audio(bytes)
+        } else {
+            wire::parse_server_voice(bytes)
+        }) else {
             return;
         };
         stats.voice_received += 1;
@@ -157,7 +204,7 @@ impl Live {
             if let Some(client) = state.as_mut() {
                 let result = client.open(
                     crypto::Received {
-                        frame_type: 0,
+                        frame_type,
                         context: frame.context,
                         sender: frame.sender,
                         seq: frame.seq,
@@ -178,7 +225,7 @@ impl Live {
                 }
             } else {
                 crypto::Opened {
-                    frame_type: 0,
+                    frame_type,
                     context: frame.context,
                     sender: frame.sender,
                     seq: frame.seq,
@@ -194,10 +241,11 @@ impl Live {
 }
 
 fn deliver(sink: &Arc<dyn Sink>, frame: crypto::Opened, via_stream: bool, recv_mono_ns: u64) {
-    if frame.frame_type != wire::TYPE_VOICE {
+    let share = frame.frame_type == wire::TYPE_SHARE_AUDIO;
+    if frame.frame_type != wire::TYPE_VOICE && !share {
         return;
     }
-    sink.voice(VoiceFrame {
+    let frame = VoiceFrame {
         sender: frame.sender,
         context: frame.context,
         seq: frame.seq,
@@ -206,5 +254,10 @@ fn deliver(sink: &Arc<dyn Sink>, frame: crypto::Opened, via_stream: bool, recv_m
         opus: frame.opus,
         via_stream,
         recv_mono_ns,
-    });
+    };
+    if share {
+        sink.share_audio(frame)
+    } else {
+        sink.voice(frame)
+    }
 }

@@ -8,14 +8,24 @@ you add a dependency or a vendored file.
 
 ## How the notices are made
 
-`make notices` runs `scripts/notices.mjs`, which generates the plain-text
-server, native library and Swift notices in `licenses/`. The generator
-uses the dependencies and files below.
+`make notices` regenerates the notices of every shipped artefact: the
+production server's two files in `licenses/server/` (from the locked
+`neo-server` dependency trees and the web bundle's npm lockfile and vendored
+assets), and, through `make notices-native`, the native clients' files:
+`licenses/native/THIRD_PARTY_NOTICES.txt` (the vendored libopus and libvpx),
+`licenses/apple/SWIFT_NOTICES.txt`, `licenses/apple/SPARKLE_NOTICES.txt` and
+the Rust libneo crate report `licenses/core/RUST_NOTICES.txt`. The native
+targets need no npm install.
+
+Every native client (macOS, iPhone, Apple Watch, Windows, Linux) runs the
+Rust libneo (`core/neo-ffi`), so its crates come from `core/Cargo.lock`. No
+shipped artefact compiles Go: the Go server and `server/cmd/libneo` stay in
+the repository as a reference only, and `scripts/notices.mjs` refuses a `go`
+input in the manifest.
 
 | Part | Taken from |
 |---|---|
-| Go modules | `go list -deps` over the artefact's packages (for the server, `./cmd/mumble-neo`) on every platform the manifest names; each module's `LICENSE*`, `COPYING*`, `NOTICE*`, `PATENTS*` and `AUTHORS*` from the module cache. Modules in the graph that are never compiled in are left out. |
-| Go standard library | `licenses/texts/go-LICENSE` and `go-PATENTS`, upstream's files (GOROOT does not always hold them). The generator fails if the local toolchain's copy differs. |
+| Rust server | `scripts/rust-notices.py server` collects normal dependencies from `core/Cargo.lock` for the supported targets, crate and standard-library licence texts, and the upstream licence for libopus bundled by `opusic-sys`. |
 | npm packages | the production entries of the lockfile (`web/package-lock.json`, everything not marked `dev`), with their licence files from `node_modules`. |
 | Vendored code and data | the hand-maintained list in `licenses/THIRD_PARTY.json` (`components`): name, version, source URL, licence, the licence files and where the component lives. |
 | Rust crates in `df_bg.wasm` | `web/vendor/deepfilter/CRATES-LICENSES.txt`, which `scripts/build-deepfilter-wasm.sh` writes from that build's `cargo tree` (wasm32, `--features wasm`, normal dependencies) and the crates' own licence files; `--licences-only` rewrites just this file. It needs docker, and the work directory must be one docker can mount (on macOS with Colima, a `TMPDIR` under your home). |
@@ -25,8 +35,8 @@ The output is sorted and carries no timestamp or local path, so running it
 twice gives the same bytes, and a diff of `licenses/` shows exactly which
 component or licence changed. Licence texts are copied verbatim.
 
-Cargo reports come from the locked runtime dependency trees of the Rust
-core and Tauri. Run `python3 scripts/rust-notices.py core` and
+Cargo reports come from the locked runtime dependency trees of the server,
+Rust client core and Tauri. Run `python3 scripts/rust-notices.py core` and
 `python3 scripts/rust-notices.py desktop-tauri` when the corresponding Cargo
 dependencies change. Add `--check` to either command to regenerate its
 report in memory and compare it with the tracked copy. The reports list
@@ -48,13 +58,13 @@ restored SDK packages, including WebView2.
 Two checks keep it honest:
 
 - **Staleness.** `make notices-check` (the `notices` gate suite; CI's proto
-  job) fails when `make notices` would change the committed files. `make
+  job) fails when `make notices` would change the committed files, and when
+  a component's licence file, version (`version_from`) or claimed path does
+  not match the tree. `make notices-native-check` runs just the native part. `make
   test-changed` selects it when the manifest, `licenses/`, a vendored
-  directory, `LICENSE`, a Go file of the server binary, `go.mod` or the
-  lockfile changes. It also checks whether the tracked Rust reports match
-  their Cargo lockfiles. It needs `web/node_modules` and the Go module cache: `go
-  list` downloads a missing module, as a build would, and nothing else
-  touches the network.
+  directory, `LICENSE`, or a dependency lockfile changes. The check needs
+  `web/node_modules` and the locked Cargo dependency metadata. Cargo may fetch
+  missing crates to read their licences.
 - **The bundle.** `web/build/notices.ts` fails the Vite build when the
   bundle (page or workers) contains an npm package the notices do not list,
   for example a devDependency that app code imports.
@@ -67,13 +77,13 @@ cannot recognise, on a package with no licence file, and on a directory under
 
 | Artefact | Notices | Where |
 |---|---|---|
-| Server binary and the web client it embeds | `licenses/server/THIRD_PARTY_NOTICES.txt` | served at `/THIRD_PARTY_NOTICES.txt` by every server (Vite emits it into `web/dist`), linked from **Server info** in the web client |
-| Container image | the same file, and `LICENSE` | `/usr/share/doc/mumble-neo/` |
+| Server binary and the web client it embeds | `licenses/server/THIRD_PARTY_NOTICES.txt` and `licenses/server/RUST_NOTICES.txt` | Vite emits both together at `/THIRD_PARTY_NOTICES.txt`, linked from **Server info** in the web client |
+| Container image | both reports and `LICENSE` | `/usr/share/doc/mumble-neo/` |
 | Container image's FFmpeg | `COPYING.LGPLv2.1`, `LICENSE.md`, `SOURCE`, `copyright.libvpx`, `copyright.glibc` and matching source archive | `/usr/share/doc/ffmpeg/`, generated by the same build stages that produce the shipped executable |
-| Windows ZIP | `THIRD_PARTY_NOTICES.txt`, `NATIVE_NOTICES.txt`, the Microsoft, .NET runtime and NuGet texts | `licenses/` next to `MumbleNeo.exe` |
-| Linux AppImage | native, .NET runtime and NuGet notices, Debian copyright files, AppImage runtime notices and `SOURCES.txt` | `usr/share/doc/` inside the AppImage |
-| Linux Flatpak | native, .NET runtime and NuGet notices | `/app/share/licenses/org.thenets.MumbleNeo/` |
-| macOS DMG | `THIRD_PARTY_NOTICES.txt` and `Credits.rtf` covering SwiftProtobuf, Sparkle and the native libraries | `Contents/Resources/` in the app, shown in the standard About panel |
+| Windows ZIP | `THIRD_PARTY_NOTICES.txt`, `NATIVE_NOTICES.txt`, `RUST_NOTICES.txt`, the Microsoft, .NET runtime and NuGet texts | `licenses/` next to `MumbleNeo.exe` |
+| Linux AppImage | native, Rust libneo, .NET runtime and NuGet notices, Debian copyright files, AppImage runtime notices and `SOURCES.txt` | `usr/share/doc/` inside the AppImage |
+| Linux Flatpak | native, Rust libneo, .NET runtime and NuGet notices | `/app/share/licenses/org.thenets.MumbleNeo/` |
+| macOS DMG | `THIRD_PARTY_NOTICES.txt` and `Credits.rtf` covering the native libraries, SwiftProtobuf, Sparkle and the Rust libneo crates | `Contents/Resources/` in the app, shown in the standard About panel |
 | iPhone and Apple Watch | native, SwiftProtobuf and Rust crate notices | app bundle, with a **Third-party notices** entry in iPhone Settings |
 | Android APK | `THIRD_PARTY_NOTICES.txt` | APK asset, opened as **Third-party notices** in Settings |
 | Tauri desktop package | `THIRD_PARTY_NOTICES.txt` | app resources, covering the locked Cargo graph across macOS, Windows and Linux |
@@ -92,7 +102,7 @@ from the image. It can also be exported from the Dockerfile using
 
 ## Adding a dependency or a vendored file
 
-- **A Go module or an npm package.** Add it as usual, then `make notices`
+- **A Rust server crate or an npm package.** Add it as usual, then `make notices`
   and commit `licenses/` with the change. An npm package the client imports
   goes in `dependencies`, not `devDependencies`, or the build refuses it.
 - **A package without a licence file, or with one the generator cannot

@@ -3,6 +3,11 @@ using System.Text.RegularExpressions;
 
 if (args.Length != 4)
     throw new ArgumentException("Usage: Notices <project.assets.json> <publish-directory> <repo-root> <libneo-core.txt>");
+if (!File.Exists(args[3]) || File.ReadAllText(args[3]).Trim() != "rust")
+{
+    Console.Error.WriteLine($"Expected Rust libneo staging at {args[3]}. Run dotnet/scripts/native.sh for the target RID.");
+    return 1;
+}
 
 string publish = Path.GetFullPath(args[1]);
 string licenses = Path.Combine(args[2], "licenses");
@@ -22,29 +27,17 @@ string output = Path.Combine(publish, "licenses");
 Directory.CreateDirectory(output);
 File.Copy(Path.Combine(licenses, "native", "THIRD_PARTY_NOTICES.txt"),
     Path.Combine(output, "NATIVE_NOTICES.txt"), overwrite: true);
-string rustNotices = Path.Combine(output, "RUST_NOTICES.txt");
-string core = File.Exists(args[3]) ? File.ReadAllText(args[3]).Trim() : "go";
-switch (core)
-{
-    case "go":
-        File.Delete(rustNotices);
-        break;
-    case "rust":
-        File.Copy(Path.Combine(licenses, "core", "RUST_NOTICES.txt"), rustNotices, overwrite: true);
-        break;
-    default:
-        throw new InvalidOperationException($"Unknown libneo core '{core}' in {args[3]}.");
-}
+File.Copy(Path.Combine(licenses, "core", "RUST_NOTICES.txt"),
+    Path.Combine(output, "RUST_NOTICES.txt"), overwrite: true);
 
 var index = new List<string> {
     "Third-party notices for Mumble Neo",
     "",
     "NATIVE_NOTICES.txt covers the app and its native dependencies.",
+    "RUST_NOTICES.txt covers the Rust libneo core.",
     "The following files accompany packages declared in the published .NET dependency manifest.",
     "",
 };
-if (core == "rust")
-    index.Insert(3, "RUST_NOTICES.txt covers the optional Rust libneo core.");
 
 foreach (var dependency in packages.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
 {
@@ -91,3 +84,4 @@ foreach (var dependency in packages.EnumerateObject().OrderBy(p => p.Name, Strin
     index.Add("");
 }
 File.WriteAllText(Path.Combine(output, "THIRD_PARTY_NOTICES.txt"), string.Join('\n', index));
+return 0;

@@ -90,7 +90,7 @@ mod tests {
     use super::*;
     use std::mem::{offset_of, size_of};
 
-    // Match the C layout assertions in server/cmd/libneo/testdata/abi_check.c.
+    // Match the C layout assertions in core/neo-ffi/tests/abi_check.c.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn pointer_struct_layouts() {

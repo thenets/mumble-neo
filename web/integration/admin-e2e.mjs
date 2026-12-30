@@ -11,9 +11,9 @@
  *   6. B rejoins; A bans B: B sees it, and a rejoin is refused as banned.
  *   7. A opens the ban list, removes the ban and saves: B can join again.
  *
- * A step whose failure comes with an "unimplemented" answer from the server is
- * reported as an expected failure (the server feature has not landed), so the
- * rest stays green; anything else fails the run.
+ * Every step is a real check: both servers (Go and Rust) implement all of it,
+ * so a failure, an "unimplemented" answer included, fails the run. A step that
+ * cannot run because an earlier one failed is reported as a failure too.
  *
  * Usage: E2E_TARGET=admin-e2e.mjs web/integration/run.sh   (make e2e-admin)
  */
@@ -47,7 +47,6 @@ async function until(read, ok, ms) {
     await sleep(100)
   }
 }
-const UNIMPLEMENTED = /unimplemented|not implemented/i
 
 async function main() {
   const h = new Harness({ ...args, voices: [] })
@@ -59,8 +58,8 @@ async function main() {
   console.log(`admin test against ${h.url}`)
 
   /**
-   * Run one step. Returns true when it passed. A failure whose page showed an
-   * "unimplemented" toast is an expected failure.
+   * Run one step. Returns true when it passed; a failure reports the toasts
+   * and any dialog text the step left behind.
    */
   const step = async (label, peer, fn) => {
     const before = (await toasts(peer)).length
@@ -82,11 +81,6 @@ async function main() {
     // A dialog that failed to load says so inside itself, not in a toast.
     const dialogText = (await peer.page.locator('[role=dialog]').allInnerTexts().catch(() => [])).join(' ').replace(/\s+/g, ' ')
     await closeDialogs()
-    const unimpl = [...later, dialogText].find((t) => UNIMPLEMENTED.test(t))
-    if (unimpl) {
-      const why = unimpl.match(/[^.]*(unimplemented|not implemented)[^.]*/i)?.[0]?.trim() ?? unimpl.trim()
-      return h.expectFail(label, false, `server answered "${why}" (TODO: remove once the server implements it)`, detail)
-    }
     return h.check(label, false, [detail, ...later, dialogText && `dialog: ${dialogText.slice(0, 160)}`].filter(Boolean).join(' | '))
   }
 
@@ -182,7 +176,7 @@ async function main() {
   const guestName = `guest${RUN}`
   const b = await h.join({ name: guestName, beforeGoto: recordToasts })
   if (channelId && !aclOk) {
-    h.expectFail('B is refused entering the channel, with a toast', false, 'skipped: the ACL step did not pass')
+    h.check('B is refused entering the channel, with a toast', false, 'skipped: the ACL step did not pass')
   } else if (channelId) {
     await step('B is refused entering the channel, with a toast', b, async () => {
       const before = (await toasts(b)).length
@@ -267,7 +261,7 @@ async function main() {
       return { ok }
     })
   } else {
-    h.expectFail('A removes the ban in the ban list and saves', false, 'skipped: the ban step did not pass')
+    h.check('A removes the ban in the ban list and saves', false, 'skipped: the ban step did not pass')
   }
 
   const errs = h.pageErrors(/WebTransport|connection|closed|kick|ban|session/i)

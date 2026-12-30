@@ -27,12 +27,13 @@ to it: state is one SQLite file in the data directory.
 ## The binary
 
 ```sh
-make server                         # builds server/bin/mumble-neo, web client embedded
-./server/bin/mumble-neo -listen 0.0.0.0:8443 -data-dir /var/lib/mumble-neo
+make server                         # builds the Rust server with the web client embedded
+./core/target/release/mumble-neo -listen 0.0.0.0:8443 -data-dir /var/lib/mumble-neo
 ```
 
-It is a static binary (no cgo), so it runs on any Linux of the same
-architecture. The one optional outside program is `ffmpeg` with the
+The build needs Rust, a C compiler and CMake for the bundled dependencies,
+and Node for the web client. A Linux binary uses the system C runtime for
+its architecture. The optional `ffmpeg` program with the
 libvpx-vp9 encoder (Debian's and most distributions' `ffmpeg` package has
 it): with it in `PATH`, `-video-transcode auto` turns on the transcoded
 screen-share layer for viewers on slow links (docs/protocol.md section 9),

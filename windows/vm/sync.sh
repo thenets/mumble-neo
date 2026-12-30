@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # sync.sh <worktree> <lane> [--dirty]
 #
-# Copies a worktree's committed tree (git archive HEAD) into C:\neo\<lane> in
-# the VM, through tar over SSH. With --dirty, the uncommitted changes go on
+# Copies the Windows app and its build inputs into C:\neo\<lane> in the VM,
+# through git archive and tar over SSH. With --dirty, the uncommitted changes go on
 # top: modified and untracked files that are not ignored are copied, and files
 # deleted since HEAD are removed.
 #
@@ -23,8 +23,9 @@ dest="C:\\neo\\$lane"
 # cmd, not PowerShell, sits between sshd and tar: tar reads the raw stream.
 # (Not "if not exist D mkdir D && tar": cmd puts the && chain inside the if.)
 untar="cmd /c \"(if not exist $dest mkdir $dest) & tar -x -f - -C $dest\""
+inputs=(windows dotnet proto design/icons licenses global.json)
 
-git -C "$wt" archive --format=tar HEAD | ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
+git -C "$wt" archive --format=tar HEAD -- "${inputs[@]}" | ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
 echo "synced $(git -C "$wt" rev-parse --short HEAD) of $wt to $dest"
 
 # dotnet/native/win-* (libneo.dll, opus.dll, neovpx.dll from dotnet/scripts/native.sh) is
@@ -40,7 +41,7 @@ fi
 if [ "$dirty" = --dirty ]; then
 	list="$(mktemp "${TMPDIR:-/tmp}/neo-sync.XXXXXX")"
 	trap 'rm -f "$list"' EXIT
-	(cd "$wt" && git ls-files -z -m -o --exclude-standard | while IFS= read -r -d '' f; do
+	(cd "$wt" && git ls-files -z -m -o --exclude-standard -- "${inputs[@]}" | while IFS= read -r -d '' f; do
 		[ -f "$f" ] && printf '%s\0' "$f"
 	done) > "$list"
 	if [ -s "$list" ]; then

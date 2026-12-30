@@ -1,19 +1,21 @@
 # mumble-neo: development tasks. `make help` lists them.
 #
-# One Go binary (server/) serves the web client (web/, embedded at build time)
+# One Rust binary (core/neo-server) serves the embedded web client
 # over HTTPS on TCP and the WebTransport session over HTTP/3 on UDP, both on
 # port 8443.
 
 SHELL  := /usr/bin/env bash
 GO     ?= go
 NPM    ?= npm
+CARGO  ?= cargo
 # protoc 3.21.12 and protoc-gen-go v1.36.11, the versions the committed code
 # was generated with: the ones on PATH when they are those versions (CI),
 # else pinned copies scripts/tools/ fetches into .tools/. Recursive variables:
 # only the targets that use them run the scripts.
 PROTOC        ?= $(shell scripts/tools/protoc.sh)
 PROTOC_GEN_GO ?= $(shell scripts/tools/protoc-gen-go.sh)
-BIN    := server/bin/mumble-neo
+CARGO_TARGET_DIR ?= $(CURDIR)/core/target
+BIN    := $(CARGO_TARGET_DIR)/release/mumble-neo
 
 # Where `make run` / `make dev` listen, and the data directory they use.
 LISTEN   ?= 0.0.0.0:8443
@@ -46,10 +48,9 @@ STATUS_UI_PORT ?= 5337
 # passes, not from this Makefile.
 DOCKER    ?= docker
 IMAGE     ?= dist.thenets.org/mumble-neo
-COMMIT    ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+COMMIT    ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
-# BuildKit skips the `test` stage unless it is the target.
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
 
 # Generated code locations (committed; `make proto-check` fails on drift).
@@ -157,29 +158,40 @@ web-dev: web/node_modules ## Vite with hot reload on 0.0.0.0:WEB_PORT (5174), pr
 web-test: web/node_modules ## Typecheck and unit-test the web client (vitest)
 	cd web && $(NPM) run typecheck && $(NPM) test
 
-server: web ## Build server/bin/mumble-neo (static, CGO_ENABLED=0) with the web client embedded
-	@# go:embed resolves relative to the Go package, so the built assets have to
-	@# live in server/web/dist. Copying keeps web/dist as the web client's own output.
-	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
-	cp -r web/dist/. server/web/dist/
+.PHONY: rust-server go-server
+server: web ## Build the Rust server with the web client embedded
+	$(MAKE) --no-print-directory rust-server
+
+rust-server: ## Build the locked Rust server, embedding web/dist when present
+	MUMBLE_NEO_VERSION="$(VERSION)" MUMBLE_NEO_COMMIT="$(COMMIT)" CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" \
+		$(CARGO) build --locked --release --manifest-path core/Cargo.toml -p neo-server
+	@"$(BIN)" -version
+
+go-server: web ## Build the Go reference with the web client embedded
+	find server/internal/app/webassets/dist -mindepth 1 ! -name .gitkeep -delete
+	cp -r web/dist/. server/internal/app/webassets/dist/
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/mumble-neo ./cmd/mumble-neo
-	@echo "==> $(BIN) $$(./$(BIN) -version)"
+	@server/bin/mumble-neo -version
 
 run: server ## Build, then run the server in the foreground on 0.0.0.0:8443 with server/data
-	./$(BIN) -listen $(LISTEN) -data-dir $(DATA_DIR)
+	"$(BIN)" -listen $(LISTEN) -data-dir $(DATA_DIR)
 
 dev: ## Rebuild + restart the server in the background on 0.0.0.0:8443; prints LAN URL and admin token
 	@LISTEN=$(LISTEN) DATA_DIR=$(DATA_DIR) ./scripts/dev-restart.sh
 
 # --- tests -----------------------------------------------------------------------
 
-test: ## go vet + Go unit tests (without the integration suite) + web-test
-	cd server && $(GO) vet ./... && $(GO) test $$($(GO) list ./... | grep -v /test/integration)
+test: ## Run the Rust server and web client tests
+	$(MAKE) integration
 	$(MAKE) web-test
 
 .PHONY: go-test test-changed
-go-test: ## go vet + Go unit tests (the Go half of `make test`; cached packages are not re-run)
-	cd server && $(GO) vet ./... && $(GO) test $$($(GO) list ./... | grep -v /test/integration)
+go-test: ## Vet and test the permitted Go reference packages (vet compiles server/test too)
+	cd server && $(GO) vet ./internal/... ./cmd/mumble-neo ./test/... && $(GO) test ./internal/... ./cmd/mumble-neo
+
+.PHONY: go-integration
+go-integration: ## The Go reference's integration suite (server/test/integration); NEO_SERVER_BIN=<binary> runs it against that binary
+	cd server && $(GO) test -count=1 -p 1 ./test/integration/
 
 # What test-changed compares with: the merge base of BASE and HEAD, plus the
 # working tree (staged, unstaged, untracked).
@@ -192,27 +204,48 @@ public-guard: ## Nothing private in the tracked files (scripts/public-guard.sh t
 	scripts/public-guard.sh tree
 	scripts/public-guard.test.sh
 
-.PHONY: notices notices-check
-# docs/licensing.md. Both read the Go module cache (go list may download a
-# module, as a build would) and web/node_modules.
-notices: web/node_modules ## Regenerate the third-party notices in licenses/ (from licenses/THIRD_PARTY.json, the Go modules in the server binary, the web bundle's npm packages)
-	node scripts/notices.mjs
+.PHONY: parity
+GO_SERVER   ?= server/bin/mumble-neo
+RUST_SERVER ?= core/target/release/mumble-neo
+CASE        ?= join-admission
+parity: ## One recorded client scenario against two server binaries, transcripts compared: make parity GO_SERVER=... RUST_SERVER=... CASE=join-admission [REPEAT=10 PARITY_SHOW=1]
+	scripts/rust-port/parity-case.sh "$(CASE)" "$(GO_SERVER)" "$(RUST_SERVER)"
 
-notices-check: web/node_modules ## Fail if `make notices` would change the committed notices in licenses/
+.PHONY: notices notices-check notices-native notices-native-check
+# docs/licensing.md. The server notices read the Cargo and npm lockfiles. The
+# native clients' (macOS, iPhone, Apple Watch, Windows, Linux) read the
+# manifest, its licence texts and core/Cargo.lock (the Rust libneo), not npm.
+notices: web/node_modules notices-native ## Regenerate every shipped artefact's notices
+	node scripts/notices.mjs write
+	python3 scripts/rust-notices.py server
+
+notices-check: web/node_modules notices-native-check ## Check every shipped artefact's notices
 	node scripts/notices.mjs --check
+	python3 scripts/rust-notices.py server --check
+
+notices-native: ## Regenerate the native clients' notices and the Rust libneo crate report
+	python3 scripts/rust-notices.py core
+	node scripts/notices.mjs write native
+	node scripts/notices.mjs write apple
+	node scripts/notices.mjs write macos
+
+notices-native-check: ## Check the native clients' notices and the Rust libneo crate report
+	python3 scripts/rust-notices.py core --check
+	node scripts/notices.mjs --check native
+	node scripts/notices.mjs --check apple
+	node scripts/notices.mjs --check macos
 
 hooks: ## Turn on the git hooks in .githooks/ (the public guard on commit and push) for this clone and its worktrees
 	git config core.hooksPath .githooks
 	@echo "hooks: core.hooksPath=.githooks (pre-commit, commit-msg, pre-push)"
 
-test-race: ## Every Go test, integration suite included, under the race detector
-	cd server && CGO_ENABLED=1 $(GO) test -race ./...
+test-race: ## Run the Go reference tests under the race detector
+	cd server && CGO_ENABLED=1 $(GO) test -race ./internal/... ./cmd/mumble-neo ./test/...
 
-integration: ## Go integration suite: the real server in-process against neoclient peers
-	cd server && $(GO) test -count=1 ./test/integration/...
+integration: ## Build and test the Rust server, including its executable integration tests
+	$(CARGO) test --locked --no-fail-fast --manifest-path core/Cargo.toml -p neo-server
 
-integration-race: ## The integration suite under the race detector
-	cd server && CGO_ENABLED=1 $(GO) test -race -count=1 ./test/integration/...
+integration-race: test-race ## Run the Go reference tests under the race detector
 
 # --- the shared app art (design/icons/) ------------------------------------------------
 #
@@ -274,35 +307,35 @@ desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smo
 
 # --- native macOS app (macos/) ---------------------------------------------------------
 #
-# SwiftUI on top of the Go protocol core: server/cmd/libneo built as a static
-# library into macos/Frameworks/LibNeo.xcframework (macos/scripts/libneo.sh),
-# and the VP9 codec (libvpx + dotnet/scripts/neo_vpx.c) into
+# SwiftUI on top of the Rust client core: core/neo-ffi built as static
+# archives into macos/build/libneo-rs/LibNeo.xcframework, with the header and
+# module map of core/neo-ffi/include (macos/scripts/libneo-rs.sh), and the VP9
+# codec (libvpx + dotnet/scripts/neo_vpx.c) into
 # macos/Frameworks/NeoVpx.xcframework (macos/scripts/vpx.sh), then the SwiftPM package in macos/, then "macos/build/Mumble Neo.app"
 # (macos/scripts/bundle.sh, ad-hoc signed with the hardened runtime unless
-# MACOS_SIGN_IDENTITY names a certificate). Needs a Mac with Xcode and Go
-# (macos/scripts/toolchain.sh says what is missing). Host tests raise no
-# prompts; tests that open audio devices or the Keychain run only with
-# NEO_DEVICE_TESTS=1 (in the test VM), and the end-to-end suite only with
-# MACOS_GATE=1.
-# Keep Go as the default until the platform suites establish parity.
-NEO_CORE ?= go
-export NEO_CORE
-LIBNEO_BUILD = $(if $(filter rust,$(NEO_CORE)),macos/scripts/libneo-rs.sh,macos/scripts/libneo.sh)
+# MACOS_SIGN_IDENTITY names a certificate). Needs a Mac with Xcode and Rust
+# with the Apple targets (core/scripts/README.md; macos/scripts/toolchain.sh
+# says what is missing). Host tests raise no prompts; tests that open audio
+# devices or the Keychain run only with NEO_DEVICE_TESTS=1 (in the test VM),
+# and the end-to-end suite only with MACOS_GATE=1.
+# The Go cgo library (server/cmd/libneo, macos/scripts/libneo.sh) is kept only
+# as a reference; no app or release build uses it.
+LIBNEO_BUILD = macos/scripts/libneo-rs.sh
 
 .PHONY: rust-core rust-interop
 rust-core: ## Format, lint, test and verify the Rust ABI and license inventory
 	core/scripts/test.sh
 
-rust-interop: ## Exercise both C libraries and the Rust client against Go servers
-	@test -x server/bin/mumble-neo || $(MAKE) server
-	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/run.sh
-	core/interop/live.sh
-	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/web/run.sh
+rust-interop: ## Run admission, post-join and voice with the Rust client against the selected server
+	scripts/rust-port/ensure-server.sh
+	core/interop/web/admission.sh
+	core/interop/web/post-join.sh
+	core/interop/web/run.sh
 
 MACOS_APP := macos/build/Mumble Neo.app
 
 .PHONY: macos-libneo macos-vpx macos macos-run macos-dist macos-test macos-e2e
-macos-libneo: macos-vpx ## Build the LibNeo and NeoVpx frameworks for macOS (NEO_CORE=go or rust)
+macos-libneo: macos-vpx ## Build the LibNeo (Rust core) and NeoVpx frameworks for macOS
 	$(LIBNEO_BUILD)
 
 macos-vpx: ## Native macOS app: build macos/Frameworks/NeoVpx.xcframework, the VP9 codec (libvpx + neo_vpx.c; arm64; UNIVERSAL=1 adds x86_64)
@@ -352,7 +385,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 	else \
 		{ osascript -e 'set volume output muted true' -e 'set volume output volume 0' || true; } && \
 		$(MAKE) --no-print-directory macos && \
-		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		scripts/rust-port/ensure-server.sh && \
 		E2E_TARGET=../../macos/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 			$(if $(MACOS_E2E_PORT),E2E_PORT=$(MACOS_E2E_PORT)) ./web/integration/run.sh; \
 	fi
@@ -361,13 +394,13 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 #
 # The iPhone app reuses the macOS app's SwiftPM package (macos/, its library
 # products) and its two xcframeworks, which gain iOS slices (ios-arm64 and
-# ios-arm64-simulator; IOS=1 macos/scripts/libneo.sh and vpx.sh) next to the
+# ios-arm64-simulator; IOS=1 macos/scripts/libneo-rs.sh and vpx.sh) next to the
 # macOS one. ios/project.yml is an xcodegen spec: ios/MumbleNeo.xcodeproj is
 # generated from it on every build (gitignored), with macos/Package.resolved
 # as its pins. Built for the simulator, unsigned, into ios/build/; a device
 # build signs with the team in IOS_TEAM_ID. The simulator is the one named
 # IOS_SIM (ios/scripts/sim.sh creates it when missing). Needs a Mac with
-# Xcode and its iOS platform, Go and xcodegen (ios/scripts/toolchain.sh says
+# Xcode and its iOS platform, Rust and xcodegen (ios/scripts/toolchain.sh says
 # what is missing). ios-test runs the package's platform-neutral test targets
 # on the simulator, one shared scheme each in macos/.swiftpm/xcode/
 # xcshareddata/xcschemes (IOS_TEST_SCHEMES), then the app's own tests
@@ -397,7 +430,7 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
 .PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-install ios-test ios-icons ios-e2e
-ios-libneo: ios-vpx ## Build the LibNeo and NeoVpx frameworks for iOS devices and simulators (NEO_CORE=go or rust)
+ios-libneo: ios-vpx ## Build the LibNeo (Rust core) and NeoVpx frameworks for iOS devices and simulators
 	IOS=1 $(LIBNEO_BUILD)
 
 ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
@@ -410,10 +443,9 @@ WATCH_APP := $(WATCH_BUILD)/Build/Products/Debug-watchsimulator/MumbleNeoWatch.a
 WATCH_XCODE = xcodebuild -quiet -project ios/MumbleNeoCompanion.xcodeproj -configuration Debug -derivedDataPath $(WATCH_BUILD) $(IOS_PACKAGES)
 .PHONY: watch-project watch watch-test watch-run watch-companion watch-e2e
 
-watch-project watch watch-companion watch-run watch-test watch-e2e: export NEO_CORE := rust
-watch-project:
+watch-project: ios-vpx
 	ios/scripts/watch-opus.sh
-	macos/scripts/libneo-rs.sh
+	IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
 	cd ios && $(XCODEGEN) generate --quiet --spec watch.yml
 	mkdir -p ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 	cp macos/Package.resolved ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
@@ -421,7 +453,7 @@ watch-project:
 watch: watch-project ## Build the watchOS simulator voice client
 	$(WATCH_XCODE) -scheme MumbleNeoWatch -destination 'generic/platform=watchOS Simulator' $$(ios/scripts/version.sh) build
 
-watch-companion: watch-project ios-vpx ## Build the iPhone simulator app with the watch app embedded
+watch-companion: watch-project ## Build the iPhone simulator app with the watch app embedded
 	$(WATCH_XCODE) -scheme MumbleNeo -destination 'generic/platform=iOS Simulator' $$(ios/scripts/version.sh) build
 
 watch-test: watch-project ## Run the watchOS simulator tests
@@ -429,7 +461,7 @@ watch-test: watch-project ## Run the watchOS simulator tests
 		$(WATCH_XCODE) -scheme MumbleNeoWatch -destination "platform=watchOS Simulator,id=$$id" $$(ios/scripts/version.sh) test
 
 watch-e2e: watch-companion ## Test paired simulator configuration handoff and authenticated voice against a real server
-	@test -x server/bin/mumble-neo || $(MAKE) server
+	@scripts/rust-port/ensure-server.sh
 	WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-e2e.sh
 
 watch-run: watch ## Launch the watch app on WATCH_SIM
@@ -493,17 +525,18 @@ ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.a
 ios-e2e: ios ## Native iOS app: the end-to-end suite on two simulators (IOS_SIM, IOS_SIM-2; builds the app, and the server if missing)
 	@a="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && b="$$(IOS_SIM='$(IOS_SIM)-2' ios/scripts/sim.sh --boot)" && \
 		xcrun simctl install "$$a" "$(IOS_APP)" && xcrun simctl install "$$b" "$(IOS_APP)" && \
-		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		scripts/rust-port/ensure-server.sh && \
 		IOS_SIM_IDS="$$a,$$b" E2E_TARGET=../../ios/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 			$(if $(IOS_E2E_PORT),E2E_PORT=$(IOS_E2E_PORT)) ./web/integration/run.sh
 
 # --- shared .NET code of the native clients (dotnet/) ----------------------------------
 #
-# C# (.NET 9) over the same Go protocol core, shared by the Windows app
+# C# (.NET 9) over the same Rust client core, shared by the Windows app
 # (windows/) and the Linux one: the portable projects (Neo.Proto, Neo.Native,
 # Neo.Core, Neo.Audio, Neo.Live, Neo.Shell; dotnet/Neo.sln) build and test on
-# this host. server/cmd/libneo and the vendored libopus are cross-built with
-# zig into dotnet/native/<rid>/ (dotnet/scripts/native.sh): libneo.dll and
+# this host. core/neo-ffi (cargo, with zig as the cross linker) and the
+# vendored libopus are cross-built into dotnet/native/<rid>/
+# (dotnet/scripts/native.sh): libneo.dll and
 # opus.dll (win-*), libneo.so and libopus.so (linux-*), plus the host's for
 # the tests. dotnet/scripts/toolchain.sh says what is missing on the host.
 DOTNET ?= $(shell dotnet/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotnet)
@@ -514,8 +547,14 @@ dotnet-native: ## Native clients: libneo, opus and the VP9 codec (neovpx, libvpx
 
 dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs linux/test/*.test.mjs
 	dotnet/scripts/native.sh host
-	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
-	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../dotnet/native/mumble-neo-server ./cmd/mumble-neo
+	@# Honour the selected server, or build the usual fixture without a web client.
+	@set -e; \
+	if [ -n "$${NEO_SERVER_BIN:-}$${SERVER_IMPL:-}" ]; then \
+		NEO_SERVER_BIN="$$(scripts/rust-port/server-bin.sh)"; export NEO_SERVER_BIN; \
+	else \
+		$(MAKE) --no-print-directory rust-server; \
+		NEO_SERVER_BIN="$(BIN)"; export NEO_SERVER_BIN; \
+	fi; \
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test dotnet/Neo.sln
 	@# The VM suites' driver, host-side (no VM): its wait windows, the platform flags.
 	node --test windows/test/*.test.mjs linux/test/*.test.mjs
@@ -567,8 +606,8 @@ windows-e2e: ## Native Windows app: the end-to-end suite, app in the Windows VM 
 	fi
 
 windows-e2e-locked: # (windows-e2e, under the VM lock)
+	@scripts/rust-port/ensure-server.sh
 	dotnet/scripts/native.sh $(WINDOWS_RID)
-	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
 	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_E2E_LANE)" $(WINDOWS_SYNC_FLAGS)
 	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_E2E_LANE)\windows; $$env:MSBUILDDISABLENODEREUSE=1; $$env:DOTNET_CLI_USE_MSBUILD_SERVER=0; dotnet publish src\Neo.App\Neo.App.csproj -c Debug -r $(WINDOWS_RID) -o publish\$(WINDOWS_RID) -nodeReuse:false -p:UseSharedCompilation=false -clp:ErrorsOnly -v:q; exit $$LASTEXITCODE'
 	WINDOWS_LANE=$(WINDOWS_E2E_LANE) WINDOWS_APP='C:\neo\$(WINDOWS_E2E_LANE)\windows\publish\$(WINDOWS_RID)\MumbleNeo.exe' \
@@ -629,7 +668,7 @@ linux-e2e: ## Native Linux app: the end-to-end suite, app in the Linux VM (SKIPP
 	fi
 
 linux-e2e-locked: # (linux-e2e, under the VM lock)
-	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	@scripts/rust-port/ensure-server.sh
 	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_E2E_LANE)" $(LINUX_SYNC_FLAGS)
 	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_E2E_LANE) && linux/native/build.sh && cd linux && $(LINUX_DOTNET) dotnet build src/Neo.Linux.App/Neo.Linux.App.csproj -c Debug -nodeReuse:false -clp:ErrorsOnly -v:q'
 	LINUX_E2E_APP=dev LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
@@ -652,7 +691,7 @@ linux-e2e-package: ## Native Linux app: the VM suite against the Flatpak or AppI
 	fi
 
 linux-e2e-package-locked: # (linux-e2e-package, under the VM lock)
-	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	@scripts/rust-port/ensure-server.sh
 	@case "$(LINUX_E2E_PACKAGE)" in flatpak) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.flatpak ;; appimage) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.AppImage ;; \
 		*) echo "LINUX_E2E_PACKAGE must be flatpak or appimage" >&2; exit 2 ;; esac; \
 		[ -f "$$f" ] || { echo "linux-e2e-package: $$f is missing; run make linux-$(LINUX_E2E_PACKAGE) (or set LINUX_VERSION)" >&2; exit 2; }; \
@@ -737,7 +776,7 @@ android-test: ## Android JVM tests (session, media, UI, identity, trust, updater
 
 android-e2e: ## Native Android and Chromium on two dedicated, booted emulators (ANDROID_SERIALS)
 	@test -n "$(ANDROID_SERIALS)" || { echo "Set ANDROID_SERIALS to two dedicated emulator serials separated by a comma"; exit 2; }
-	@test -x server/bin/mumble-neo || $(MAKE) server
+	@scripts/rust-port/ensure-server.sh
 	$(ANDROID_GRADLE) assembleDebug
 	@ANDROID_SERIALS="$(ANDROID_SERIALS)" node android/test/install.mjs android/app/build/outputs/apk/debug/app-debug.apk
 	ANDROID_SERIALS="$(ANDROID_SERIALS)" E2E_TARGET=../../android/test/e2e-voice.mjs E2E_HOST=127.0.0.1 \
@@ -798,15 +837,15 @@ android-icons: ## Regenerate the Android launcher icon from the app art (design/
 image: ## Build the container image for this machine, tagged IMAGE:dev
 	$(DOCKER_BUILD) -t $(IMAGE):dev .
 
-image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (what CI's go job runs)
-	$(DOCKER_BUILD) --progress=plain --target test .
+image-test: image ## Build and smoke-test the Rust image
+	DOCKER="$(DOCKER)" python3 scripts/rust-port/image-smoke.py "$(IMAGE):dev" "$(VERSION)" "$(COMMIT)"
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop-tauri/out \
 		android/app/build android/build android/dist dotnet/native windows/native windows/dist linux/native/out; do \
 		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
 	done
-	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
+	find server/internal/app/webassets/dist -mindepth 1 ! -name .gitkeep -delete
 
 # Browser suites. Each one runs through web/integration/run.sh, which starts
 # server/bin/mumble-neo on a free port with a fresh data dir (run `make server`

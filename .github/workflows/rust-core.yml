@@ -9,21 +9,20 @@ on:
       - "proto/**"
       - "server/go.mod"
       - "server/go.sum"
-      - "server/cmd/libneo/**"
-      - "server/internal/wire/**"
-      - "server/internal/e2ee/**"
-      - "server/internal/transport/**"
-      - "server/internal/session/**"
-      - "server/internal/libneo/**"
-      - "server/internal/vp9/**"
-      - "server/internal/netimpair/**"
+      - "server/cmd/mumble-neo/**"
+      # The Go reference and the comparators that run it against Rust.
+      - "server/internal/**"
+      - "server/test/**"
       - "web/package-lock.json"
       - "web/integration/run.sh"
+      - "Dockerfile"
+      - "scripts/rust-port/**"
       - "docs/protocol.md"
       - "scripts/gate.sh"
       - "scripts/affected.mjs"
       - "Makefile"
       - "macos/scripts/libneo-rs.sh"
+      - "macos/Package.swift"
       - "dotnet/scripts/libneo-rs.sh"
       - "dotnet/scripts/windows-rust-cc.sh"
       - "dotnet/scripts/native.sh"
@@ -42,6 +41,7 @@ concurrency:
 
 env:
   CARGO_BUILD_JOBS: "2"
+  RUST_TEST_THREADS: "2"
   GOFLAGS: "-p=2"
   GOTOOLCHAIN: local
 
@@ -54,10 +54,23 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            scripts
+            web
+            licenses
+            dotnet/scripts
+            server/internal
+            server/cmd/mumble-neo
+            server/test
+      # The Rust of the production image (Dockerfile RUST_VERSION) and of
+      # ci.yaml. The server folds names with std's Unicode case data, which
+      # must stay Go's (tests/names.rs); a newer std adds case pairs Go lacks.
       - name: Install Rust and Android targets
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          rustup toolchain install 1.98 --profile minimal --no-self-update
+          rustup default 1.98
           rustup target add aarch64-linux-android x86_64-linux-android
           rustup component add rustfmt clippy
           cargo install cbindgen --version 0.29.4 --locked
@@ -70,11 +83,61 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
-      - name: Test against the Go server and Chromium
+      - name: Build both server binaries and install Chromium
         run: |
-          make server
+          make server VERSION="ci-$GITHUB_RUN_NUMBER" COMMIT="$GITHUB_SHA"
+          make go-server VERSION="ci-$GITHUB_RUN_NUMBER" COMMIT="$GITHUB_SHA"
           (cd web && npx playwright install --with-deps chromium)
+      - name: Rust client against the production Rust server
+        env:
+          NEO_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        run: |
+          sha256sum "$NEO_SERVER_BIN"
           make rust-interop
+          core/interop/live.sh
+      - name: Rust client against the Go reference
+        env:
+          NEO_SERVER_BIN: ${{ github.workspace }}/server/bin/mumble-neo
+        run: |
+          sha256sum "$NEO_SERVER_BIN"
+          make rust-interop
+          core/interop/live.sh
+      - name: Compare the selected servers with the same protocol clients
+        run: bash scripts/rust-port/server-parity-gate.sh server/bin/mumble-neo core/target/release/mumble-neo
+      # The Go reference's own integration suite against the Rust binary:
+      # every test starts the binary as a child process (neotest/binary.go);
+      # the four that read Go relay internals skip (docs/rust-port/parity.md).
+      - name: Go integration suite against the Rust server
+        working-directory: server
+        env:
+          NEO_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        run: go test -count=1 -p 1 ./test/integration/
+      # Data written by one implementation read and rewritten by the other,
+      # both ways: neo.db (every schema fixture, refused and failed
+      # migrations) and the ACME cache. The Rust halves skip without these.
+      - name: Round-trip the database and the ACME cache between Go and Rust
+        run: |
+          bash scripts/rust-port/store-roundtrip.sh
+          bash scripts/rust-port/acme-cache-roundtrip.sh
+      - name: Compare HTTP payloads and framing on the selected servers
+        env:
+          PARITY_REF_BIN: ${{ github.workspace }}/server/bin/mumble-neo
+          PARITY_CAND_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        run: |
+          python3 scripts/rust-port/test_http_wire.py
+          bash scripts/rust-port/web-parity.sh
+      - name: Verify TLS on the release binary
+        env:
+          NEO_TLS_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        working-directory: core
+        run: |
+          cargo test --locked -p neo-server --test tls_bin file_watcher_reloads_and_retains_the_pair_on_both_listeners -- --exact
+          cargo test --locked -p neo-server --test tls_bin trusted_http3_serves_the_release_index_on_the_advertised_port -- --exact --ignored
+      - name: Verify default admission and test hooks on the release binary
+        env:
+          NEO_RELAY_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        working-directory: core
+        run: cargo test --locked -p neo-server --test relay_bin
       - name: Stage the Linux x64 .NET library
         run: dotnet/scripts/libneo-rs.sh linux-x64
       - name: Install the Android NDK
@@ -109,10 +172,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            dotnet/scripts
       - name: Build the Rust shared library
         shell: bash
         run: |
-          rustup default stable
+          rustup toolchain install 1.98 --profile minimal --no-self-update
+          rustup default 1.98
           rustup target add "${{ matrix.target }}"
           dotnet/scripts/libneo-rs.sh "${{ matrix.rid }}"
 
@@ -142,21 +210,40 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # dotnet/scripts: make macos-dist runs macos/scripts/vpx.sh, which
+          # takes the pinned libvpx and the neo_vpx shim from there.
+          sparse-checkout: |
+            core
+            proto
+            macos
+            ios
+            scripts
+            licenses
+            design
+            dotnet/scripts
       - name: Install Rust targets and the pinned watchOS toolchain
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          # The release's pinned Rust (native-release RUST_VERSION).
+          rustup toolchain install 1.98 --profile minimal --no-self-update
+          rustup default 1.98
           rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
           watch_toolchain=$(awk -F'"' '/^channel =/ { print $2 }' core/watch/rust-toolchain.toml)
           rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src --no-self-update
-      - name: Build the XCFramework
-        run: macos/scripts/libneo-rs.sh
+      - name: Build the XCFramework (macOS universal, iOS and watchOS)
+        run: UNIVERSAL=1 IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
+      # The xcode-27 image has no XcodeGen; make ios-test and watch-test
+      # generate their projects with it.
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build and test the iOS and watchOS simulator apps
+        run: |
+          xcodegen --version
+          make ios-test watch-test watch-companion
       # Reuse the Apple archives in this job. Keep this development image
       # outside native-release, with no signing secrets or release permissions.
       - name: Package and verify the Rust macOS trial
         if: github.event_name == 'pull_request'
         env:
-          NEO_CORE: rust
           NEO_VERSION: 0.0.0
           NEO_BUILD: ${{ github.run_number }}
           MACOS_SIGN_IDENTITY: "-"

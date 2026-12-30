@@ -5,14 +5,14 @@ Building mumble-neo from source, running it, and testing it.
 
 ## The server and the web client
 
-Requirements: Go 1.27, Node 24 (npm), `make`, `curl`. On the machine that
-will run the server:
+Build the server with Rust, a C compiler, CMake, Node 24 (npm), `make` and
+`curl`. The Go reference and protobuf tools also need Go 1.27.
 
 ```sh
 make dev
 ```
 
-This builds the web client and the server (`server/bin/mumble-neo`), starts
+This builds the web client and the Rust server (`core/target/release/mumble-neo`), starts
 it in the background on **0.0.0.0:8443, TCP and UDP**, waits until it answers
 and prints something like:
 
@@ -69,11 +69,12 @@ Each guide lists the tools its build needs.
 
 | Target | What it runs |
 |---|---|
-| `make test` | `go vet`, the Go unit tests, the web typecheck and vitest |
-| `make test-race` | every Go test under the race detector, integration included |
-| `make integration` / `integration-race` | the Go integration suite: the real server in-process (the same `app.Run` the binary runs, QUIC on loopback, sqlite in a temp dir) against Go WebTransport clients that sign like a browser |
+| `make test` | Rust server tests, web typecheck and Vitest |
+| `make test-race` | the Go reference server tests under the race detector |
+| `make integration` | Rust server tests, including the compiled executable over loopback and SQLite fixtures from the Go server |
+| `make go-server` | build the Go reference binary at `server/bin/mumble-neo` for comparison |
 | `make web-test` | web typecheck + vitest |
-| `make image-test` | `go vet` + `go test -race ./...` inside the Dockerfile's toolchain (what CI runs) |
+| `make image-test` | builds the production Rust image and smoke-tests it: health, the embedded web client and notices, FFmpeg, data kept across a restart (`scripts/rust-port/image-smoke.py`; CI's `server-image` job does the same per architecture) |
 | `make e2e` | two real browsers join and voice crosses both ways (quick check) |
 | `make e2e-real` | two real browsers hear each other, identified by session and frequency |
 | `make e2e-default` | a first-time user on the default settings with a quiet microphone |

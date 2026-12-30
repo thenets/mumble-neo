@@ -13,6 +13,10 @@ attached to the tag's GitHub release).
 
 ## A release
 
+For the Rust production cutover, collect the evidence in the
+[Rust release gate](rust-port/release-gate.md) before advancing the branch or
+publishing. Use the candidate commit and version in every build and run record.
+
 ```sh
 make release-build   RELEASE_VERSION=1.2.3
 make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta DIST_STAGE_DIR=/path/to/site-mirror

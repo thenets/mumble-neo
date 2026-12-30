@@ -48,10 +48,10 @@ func TestServerStatusSharesAndMonitor(t *testing.T) {
 	h, _ := shareHarness(t, nil)
 	mon := monitor.New(monitor.Options{Version: "v9", Now: func() time.Time { return h.now }})
 	h.a.opts.Monitor = mon
-	_, admin := h.join("admin")
+	_, admin := h.join("admin", withTransport(pb.SessionTransport_SESSION_TRANSPORT_RELAY))
 	h.admin(admin)
-	_, alice := h.join("alice", capable())
-	_, bob := h.join("bob", capable())
+	_, alice := h.join("alice", capable(), withTransport(pb.SessionTransport_SESSION_TRANSPORT_QUIC))
+	_, bob := h.join("bob", capable(), withTransport(pb.SessionTransport_SESSION_TRANSPORT_QUIC))
 	id := startShare(h, alice)
 	aclOK(h, bob, &pb.ScreenShareWatch{Session: uint32(alice.session), Watch: true})
 	h.a.handle(&ShareKeyframe{Share: id, Layer: 0})
@@ -61,7 +61,7 @@ func TestServerStatusSharesAndMonitor(t *testing.T) {
 	// The monitor knows alice's traffic; the actor adds her name.
 	ctr := &monitor.Counters{}
 	mon.Register(uint32(alice.session), ctr, pb.SessionTransport_SESSION_TRANSPORT_QUIC)
-	mon.Register(999, &monitor.Counters{}, pb.SessionTransport_SESSION_TRANSPORT_QUIC) // left since
+	mon.Register(999, &monitor.Counters{}, pb.SessionTransport_SESSION_TRANSPORT_CLASSIC) // left since
 	mon.Sample()
 	ctr.Out(monitor.KindShareVideo, 5000)
 	h.now = h.now.Add(monitor.Interval)
@@ -73,6 +73,10 @@ func TestServerStatusSharesAndMonitor(t *testing.T) {
 	}
 	if len(st.Network.Sessions) != 1 || st.Network.Sessions[0].Name != "alice" || st.Network.Sessions[0].ShareOutRate != 5000 {
 		t.Fatalf("sessions %v", st.Network.Sessions)
+	}
+	// The sample still lists 999 and is missing two live sessions.
+	if ov := st.Overview; ov.Users != 3 || ov.SessionsQuic != 2 || ov.SessionsRelay != 1 || ov.SessionsClassic != 0 {
+		t.Fatalf("live session counts: %v", ov)
 	}
 	if st.Overview.Shares != 1 || st.Overview.ShareViewers != 1 || len(st.Shares) != 1 {
 		t.Fatalf("overview %v shares %d", st.Overview, len(st.Shares))

@@ -16,23 +16,53 @@ use wtransport_proto::stream_header::StreamKind;
 
 pub struct LocalSettingsStream {
     stream: Option<StreamUniLocalH3>,
-    settings: Settings,
+    /// The SETTINGS frame's payload (see [`local_settings_payload`]).
+    payload: Vec<u8>,
+}
+
+/// The WebTransport settings of the current drafts, which
+/// `wtransport_proto::settings::SettingsBuilder` cannot write (local patch,
+/// PATCH.md). They are the ones webtransport-go's `ConfigureHTTP3Server`
+/// sends besides the draft-06 `ENABLE_WEBTRANSPORT`: `SETTINGS_WT_ENABLED`
+/// (webtransport-go's client refuses a server without it),
+/// `SETTINGS_WT_MAX_SESSIONS` (Safari wants it at least 1) and, required
+/// with more than one session, the initial WebTransport flow-control limits.
+pub const WT_SETTINGS: [(u64, u64); 5] = [
+    (0x2c7c_f000, 1),             // SETTINGS_WT_ENABLED
+    (0x14e9_cd29, (1 << 62) - 1), // SETTINGS_WT_MAX_SESSIONS
+    (0x2b64, 1 << 60),            // SETTINGS_WT_INITIAL_MAX_STREAMS_UNI
+    (0x2b65, 1 << 60),            // SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI
+    (0x2b61, 1 << 60),            // SETTINGS_WT_INITIAL_MAX_DATA
+];
+
+/// The SETTINGS payload: upstream's settings (QPACK off, Extended CONNECT,
+/// draft-06 `ENABLE_WEBTRANSPORT`, H3 datagrams, the old
+/// `WEBTRANSPORT_MAX_SESSIONS`), then [`WT_SETTINGS`].
+pub fn local_settings_payload() -> Vec<u8> {
+    use wtransport_proto::bytes::BytesWriter;
+    let upstream = Settings::builder()
+        .qpack_max_table_capacity(VarInt::from_u32(0))
+        .qpack_blocked_streams(VarInt::from_u32(0))
+        .enable_connect_protocol() // TODO(biagio): it would be nice to have this only for server
+        .enable_webtransport()
+        .enable_h3_datagrams()
+        .webtransport_max_sessions(VarInt::from_u32(1))
+        .build();
+    let mut payload = upstream.generate_frame().payload().to_vec();
+    for (id, value) in WT_SETTINGS {
+        let id = VarInt::try_from_u64(id).expect("setting id is a varint");
+        let value = VarInt::try_from_u64(value).expect("setting value is a varint");
+        payload.put_varint(id).expect("Vec does not have EOF");
+        payload.put_varint(value).expect("Vec does not have EOF");
+    }
+    payload
 }
 
 impl LocalSettingsStream {
     pub fn empty() -> Self {
-        let settings = Settings::builder()
-            .qpack_max_table_capacity(VarInt::from_u32(0))
-            .qpack_blocked_streams(VarInt::from_u32(0))
-            .enable_connect_protocol() // TODO(biagio): it would be nice to have this only for server
-            .enable_webtransport()
-            .enable_h3_datagrams()
-            .webtransport_max_sessions(VarInt::from_u32(1))
-            .build();
-
         Self {
             stream: None,
-            settings,
+            payload: local_settings_payload(),
         }
     }
 
@@ -50,7 +80,9 @@ impl LocalSettingsStream {
             .stream
             .as_mut()
             .expect("Cannot send settings on empty stream")
-            .write_frame(self.settings.generate_frame())
+            .write_frame(Frame::new_settings(std::borrow::Cow::Borrowed(
+                &self.payload,
+            )))
             .await
         {
             Ok(()) => Ok(()),
@@ -157,5 +189,49 @@ impl RemoteSettingsWatcher {
                 .clone()
                 .expect("On change settings must be set"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wtransport_proto::bytes::{BufferReader, BytesReader};
+
+    /// Every setting once, upstream's and the current drafts' WebTransport
+    /// ones as webtransport-go's server sends them.
+    #[test]
+    fn the_settings_include_the_current_webtransport_ones() {
+        let payload = local_settings_payload();
+        let mut r = BufferReader::new(&payload);
+        let mut got = std::collections::HashMap::new();
+        while let Some(id) = r.get_varint() {
+            let value = r.get_varint().expect("a value for every id");
+            assert!(
+                got.insert(id.into_inner(), value.into_inner()).is_none(),
+                "setting {:#x} twice",
+                id.into_inner()
+            );
+        }
+        for (id, value) in [
+            (0x01, 0),
+            (0x07, 0),
+            (0x08, 1),
+            (0x33, 1),
+            (0x2b60_3742, 1),
+            (0xc671_706a, 1),
+        ]
+        .into_iter()
+        .chain(WT_SETTINGS)
+        {
+            assert_eq!(got.get(&id), Some(&value), "setting {id:#x}");
+        }
+        assert_eq!(got.len(), 11);
+        // The peer's parser takes it (unknown ids are skipped).
+        let frame = Frame::new_settings(std::borrow::Cow::Borrowed(&payload));
+        let s = Settings::with_frame(&frame).expect("valid SETTINGS");
+        assert_eq!(
+            s.get(wtransport_proto::settings::SettingId::EnableWebTransport),
+            Some(VarInt::from_u32(1))
+        );
     }
 }

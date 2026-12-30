@@ -134,7 +134,7 @@ done
 require_workspace
 
 out="$root/dotnet/native/libneo-rs"
-libneo_headers="$root/server/cmd/libneo"
+libneo_headers="$core_dir/neo-ffi/include"
 for i in "${!rids[@]}"; do
 	rid="${rids[$i]}"
 	target="${targets[$i]}"
@@ -158,6 +158,6 @@ for i in "${!rids[@]}"; do
 	test -s "$artifact"
 	mkdir -p "$out/$rid/include"
 	cp "$artifact" "$out/$rid/$library"
-	cp "$libneo_headers/libneo.h" "$out/$rid/include/"
+	cp "$libneo_headers/libneo.h" "$libneo_headers/module.modulemap" "$out/$rid/include/"
 	echo "==> $out/$rid/$library"
 done

@@ -23,8 +23,8 @@ mod plan;
 mod rate;
 mod send;
 mod view;
-mod vp9;
-mod wire;
+pub(crate) mod vp9;
+pub(crate) mod wire;
 
 const OK: i32 = 0;
 const ERR_INVALID: i32 = -1;

@@ -27,7 +27,8 @@ it before starting, and update it when something there turns out wrong.
 1. **Scope.** The platforms the user named, or all five. Fetch `origin/main`
    and work from an up-to-date `main`; say so if the tree has uncommitted
    changes that would show in the pictures.
-2. **Build once:** `make server` (the scene runs `server/bin/mumble-neo`).
+2. **Build once:** `make server` (the scene runs the Rust server,
+   `core/target/release/mumble-neo`).
 3. **Fan out one agent per platform** (Agent tool, `model: "opus"`, no
    worktree: the scripts only write `docs/shots/<platform>/`, so agents do
    not collide). Give each agent the brief below. Scheduling, on this 24 GB

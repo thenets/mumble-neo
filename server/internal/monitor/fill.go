@@ -57,8 +57,8 @@ func (m *Monitor) Fill(st *pb.ServerStatus) {
 		GcCycles:          sys.gcCycles,
 		GcPauseMaxUs:      uint64(sys.gcPauseMax / time.Microsecond),
 		GcPauseP99Us:      uint64(sys.gcPauseP99 / time.Microsecond),
-		ActorQueue:        uint32(max(s.queue, 0)), //nolint:gosec
-		ActorQueueCap:     uint32(max(s.qcap, 0)),  //nolint:gosec
+		ActorQueue:        uint32(s.queue), //nolint:gosec // validated when sampled
+		ActorQueueCap:     uint32(s.qcap),  //nolint:gosec // validated when sampled
 		CpuHistory:        m.hist.cpu.all(),
 		HeapHistory:       m.hist.heap.all(),
 		GoroutineHistory:  m.hist.goroutines.all(),

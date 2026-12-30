@@ -26,7 +26,7 @@ pub(super) fn valid(data: &[u8], width: u32, height: u32, key: bool) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GopError {
+pub(crate) enum GopError {
     InvalidFrame,
     MissingKeyframe,
     UnexpectedKeyframe,
@@ -40,7 +40,7 @@ enum GopState {
 }
 
 /// Validates one layer's GOP stream. The first failure ends the GOP.
-pub(super) struct Gop {
+pub(crate) struct Gop {
     width: u32,
     height: u32,
     temporal_layers: u32,

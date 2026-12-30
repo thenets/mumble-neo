@@ -238,6 +238,9 @@ async function main() {
 
   // ── checks ────────────────────────────────────────────────────────────────
 
+  /** The session is up and its published stats say so. */
+  const isLinked = (s) => s.phase === 'connected' && s.connected
+
   /** The talker is connected and capturing from `setting`, with nothing left over. */
   const inputLanded = (setting) => (s) =>
     s.inputSetting === setting && s.inUse?.deviceId === trackIdOf(setting) && s.inUse.readyState === 'live' && s.liveCaptures === 1 && s.onlyInUseLive
@@ -249,8 +252,11 @@ async function main() {
       `chose ${short(setting)}, in use ${s.inUse ? `${short(s.inUse.deviceId)} (${s.inUse.label}, ${s.inUse.readyState})` : 'nothing'}, ` +
         `live capture nodes ${s.liveCaptures}, live mic streams ${s.liveStreams} of ${s.opened} opened`,
     )
-    h.check(`${label}: ${alice.name} is still connected`, s.phase === 'connected' && s.connected, `phase=${s.phase}`)
-    const before = s.framesEncoded
+    // The stats (and their connected flag) are published about once a second:
+    // wait for them as for the encoding check below; a dropped session stays down.
+    const linked = await waitSnap(alice, isLinked, STATS_MS)
+    h.check(`${label}: ${alice.name} is still connected`, isLinked(linked), `phase=${linked.phase}, stats connected=${linked.connected}`)
+    const before = linked.framesEncoded
     if (!hear) return
     const heard = await h.hearPeer(bob, alice, HEAR_MS)
     h.check(`${label}: ${bob.name} still hears ${alice.name}`, heard.heard, `${heard.peakHz} Hz, ${heard.ratio.toFixed(1)}x, rms ${heard.rms.toFixed(3)}`)
@@ -267,9 +273,10 @@ async function main() {
       outputLanded(setting)(s),
       `chose ${short(setting)}, context sink ${short(s.sinkId)}, context ${s.ctxState}`,
     )
-    h.check(`${label}: ${bob.name} is still connected`, s.phase === 'connected' && s.connected, `phase=${s.phase}`)
+    const linked = await waitSnap(bob, isLinked, STATS_MS)
+    h.check(`${label}: ${bob.name} is still connected`, isLinked(linked), `phase=${linked.phase}, stats connected=${linked.connected}`)
     h.check(`${label}: ${bob.name}'s playback nodes were not rebuilt`, s.playbackNodes === nodes, `${s.playbackNodes} (was ${nodes})`)
-    const before = s.decoded
+    const before = linked.decoded
     const heard = await h.hearPeer(bob, alice, HEAR_MS)
     h.check(`${label}: ${bob.name} still hears ${alice.name}`, heard.heard, `${heard.peakHz} Hz, ${heard.ratio.toFixed(1)}x, rms ${heard.rms.toFixed(3)}`)
     const after = await waitSnap(bob, (x) => x.decoded > before, STATS_MS)

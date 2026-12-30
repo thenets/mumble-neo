@@ -11,3 +11,4 @@ cargo clippy --locked -p neo-ffi --no-default-features --all-targets -- -D warni
 cargo test --locked -p neo-ffi --no-default-features
 scripts/check-rust-licenses.sh
 interop/check-signatures.sh
+neo-ffi/scripts/abi-check.sh

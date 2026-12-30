@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Whether this host can build the native clients' libraries and run the
 # shared .NET tests (make dotnet-native, dotnet-test): a .NET 9 SDK, zig (the
-# C compiler for the cross-compiled Windows and Linux libraries) and Go. Exit
+# linker for the cross-compiled Windows and Linux libraries), Rust (libneo,
+# core/) and Go when make dotnet-test has to build its default server. Exit
 # 0 when it can; otherwise print what is missing on one line and exit 1.
 # scripts/gate.sh uses it to skip the dotnet-unit suite with that line
 # instead of failing on a host without the toolchain.
@@ -31,7 +32,11 @@ fi
 
 find_dotnet >/dev/null || { echo "no .NET 9 SDK (brew install dotnet@9, or dotnet-install.sh --channel 9.0 into ~/.dotnet)"; exit 1; }
 command -v "${ZIG:-zig}" >/dev/null 2>&1 || { echo "no zig on PATH (the C compiler for the Windows and Linux libraries: brew install zig)"; exit 1; }
-command -v "${GO:-go}" >/dev/null 2>&1 || { echo "no go on PATH (libneo is built with Go)"; exit 1; }
+PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
+command -v cargo >/dev/null 2>&1 || { echo "no cargo (libneo is the Rust core in core/; install Rust, see core/scripts/README.md)"; exit 1; }
+if [ -z "${NEO_SERVER_BIN:-}${SERVER_IMPL:-}" ]; then
+	command -v "${GO:-go}" >/dev/null 2>&1 || { echo "no go on PATH (make dotnet-test builds its default test server with Go)"; exit 1; }
+fi
 case "$(uname -s)" in
 Darwin) xcrun --sdk macosx --find clang >/dev/null 2>&1 || { echo "no Xcode command line tools (the host dylibs are built with clang)"; exit 1; } ;;
 Linux) command -v "${CC:-cc}" >/dev/null 2>&1 || { echo "no C compiler (cc) for the host libraries"; exit 1; } ;;

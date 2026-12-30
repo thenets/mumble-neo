@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Provision the Android build toolchain in user space. Prefer a suitable
-# JAVA_HOME and ANDROID_HOME/ANDROID_SDK_ROOT, then ANDROID_TOOLS_DIR.
+# JAVA_HOME and ANDROID_HOME/ANDROID_SDK_ROOT, then ANDROID_TOOLS_DIR. The
+# pinned JDK and SDK bootstrap archives are Linux binaries.
 #
 #   android/scripts/sdk.sh          install missing tools and print the env
 #   android/scripts/sdk.sh --env    print the env only if all tools exist
@@ -51,6 +52,14 @@ sdk_ok() {
 
 env_only=false
 [ "${1:-}" = --env ] && env_only=true
+host_os=$(uname -s)
+
+require_linux_bootstrap() {
+  if [ "$host_os" != Linux ]; then
+    echo 'android: install a host JDK 21+ and Android SDK with the pinned packages (docs/android.md), then set JAVA_HOME and ANDROID_HOME.' >&2
+    exit 1
+  fi
+}
 
 java_home=""
 if jdk_ok "${JAVA_HOME:-}"; then
@@ -58,6 +67,7 @@ if jdk_ok "${JAVA_HOME:-}"; then
 elif jdk_ok "$TOOLS_DIR/jdk"; then
   java_home=$TOOLS_DIR/jdk
 elif ! $env_only; then
+  require_linux_bootstrap
   file=$JDK_X64 sum=$JDK_X64_SHA256
   if [ "$(uname -m)" = aarch64 ]; then file=$JDK_ARM64 sum=""; fi
   echo "==> JDK $JDK_VERSION -> $TOOLS_DIR/jdk" >&2
@@ -83,6 +93,7 @@ elif sdk_ok "${ANDROID_SDK_ROOT:-}"; then
 elif sdk_ok "$TOOLS_DIR/sdk"; then
   android_home=$TOOLS_DIR/sdk
 elif ! $env_only && [ -n "$java_home" ]; then
+  require_linux_bootstrap
   sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$TOOLS_DIR/sdk}}
   mkdir -p "$sdk"
   sdk="$(cd "$sdk" && pwd -P)"

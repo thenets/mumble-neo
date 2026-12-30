@@ -1,0 +1,164 @@
+  -account-retention duration
+    	delete a registered account after this long without it connecting; online, admin and other ACL-named accounts are kept (0 = never) (default 8760h0m0s)
+  -acme-directory string
+    	ACME directory URL (default: Let's Encrypt production)
+  -acme-domains value
+    	comma-separated domain names to get certificates for via ACME
+  -acme-email string
+    	ACME account contact e-mail
+  -acme-http-listen string
+    	with -acme-domains, also answer ACME HTTP-01 challenges on this address (e.g. :80)
+  -admin-fingerprints value
+    	comma-separated identity fingerprints with superuser rights
+  -admin-token string
+    	admin bootstrap token (default: generated and logged on first start)
+  -allow-any-origin
+    	accept any Origin (development only)
+  -allow-recording
+    	allow clients to record
+  -allowed-origins value
+    	comma-separated Origins allowed to connect (default: same host only)
+  -blob-gc-age duration
+    	delete unreferenced blobs not stored or fetched for this long (default 6h0m0s)
+  -blob-store-max-bytes uint
+    	total bytes of stored blobs (0 = unlimited) (default 1073741824)
+  -blob-upload-bytes-per-minute value
+    	blob upload bytes per minute per session (0 = unlimited) (default 8388608)
+  -blob-uploads-in-flight-bytes uint
+    	declared bytes of all blob uploads in progress (0 = unlimited) (default 67108864)
+  -camera
+    	relay camera video (VP9) (default true)
+  -camera-transcode
+    	add a server-transcoded low layer to cameras larger than 320x180 (needs -video-transcode on or auto with ffmpeg) (default true)
+  -camera-transcode-max value
+    	most camera transcoders running at once (default 4)
+  -channel-count-limit value
+    	maximum number of channels (default 1000)
+  -channel-name-regex string
+    	regular expression a channel name must match entirely (default "[ \\-=\\w\\#\\[\\]\\{\\}\\(\\)\\@\\|]+")
+  -channel-nesting-limit value
+    	maximum channel depth (default 10)
+  -data-dir string
+    	directory for neo.db, development certificates and the ACME cache (default "data")
+  -default-channel value
+    	channel id new users join
+  -ffmpeg string
+    	ffmpeg binary for -video-transcode (a name looked up in PATH, or a path) (default "ffmpeg")
+  -guest-avatar-max value
+    	most guest avatars remembered; the least recently used are forgotten first (0 = no limit) (default 1000)
+  -guest-avatar-retention duration
+    	forget a guest's remembered avatar after this long without the guest connecting (default 720h0m0s)
+  -healthcheck
+    	probe /healthz on the -listen address and exit 0 if healthy (for container health checks)
+  -http-listen string
+    	also serve plain HTTP (no TLS) on this loopback host:port, for a TLS-terminating reverse proxy on the same machine
+  -inline-text-threshold value
+    	comments/descriptions longer than this are sent by hash (default 128)
+  -listen string
+    	host:port for HTTPS (TCP) and HTTP/3 + WebTransport (UDP) (default ":8443")
+  -log-format string
+    	text or json (default "text")
+  -log-level string
+    	debug, info, warn or error (default "info")
+  -max-attachment-bytes value
+    	maximum attachment size, bytes (default 4194304)
+  -max-avatar-bytes value
+    	maximum avatar size, bytes (default 131072)
+  -max-bandwidth value
+    	maximum voice bandwidth per user, bits per second (default 82000)
+  -max-camera-bandwidth value
+    	maximum video bandwidth per camera (all its layers), bits per second (default 2000000)
+  -max-camera-fps value
+    	highest camera frame rate (default 30)
+  -max-camera-frame-bytes value
+    	largest encoded camera video frame, bytes (default 262144)
+  -max-camera-height value
+    	largest camera short side, pixels (even; either orientation) (default 720)
+  -max-camera-width value
+    	largest camera long side, pixels (even; either orientation) (default 1280)
+  -max-cameras-per-channel value
+    	maximum concurrent cameras in one channel (default 16)
+  -max-comment-length value
+    	maximum comment / channel description length, bytes (default 5000)
+  -max-listeners-per-channel value
+    	maximum listeners per channel (0 = unlimited)
+  -max-listeners-per-user value
+    	maximum channels one user may listen to (0 = unlimited)
+  -max-registered-users value
+    	most registered accounts; registering more is refused (0 = no limit) (default 1000)
+  -max-screen-shares-per-channel value
+    	maximum concurrent screen shares in one channel (default 2)
+  -max-share-audio-bandwidth value
+    	maximum screen share audio bandwidth per share, bits per second (default 138000)
+  -max-users value
+    	maximum concurrent users (default 100)
+  -max-video-bandwidth value
+    	maximum screen share video bandwidth per share, bits per second (default 4000000)
+  -max-video-fps value
+    	highest screen share frame rate (default 30)
+  -max-video-frame-bytes value
+    	largest encoded screen share video frame, bytes (default 1048576)
+  -max-video-height value
+    	largest screen share height, pixels (even) (default 1080)
+  -max-video-width value
+    	largest screen share width, pixels (even) (default 1920)
+  -message-burst value
+    	text message burst per user (default 5)
+  -message-limit value
+    	text messages per second per user (default 1)
+  -mumble-classic
+    	accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted) (default true)
+  -mumble-classic-listen string
+    	host:port for classic Mumble clients, TCP (TLS control) and UDP (voice) (default ":64738")
+  -mumble-classic-tls-cert string
+    	PEM certificate chain for the classic port only (default: the HTTPS certificate); reloaded on change
+  -mumble-classic-tls-key string
+    	PEM private key for -mumble-classic-tls-cert
+  -plugin-message-burst value
+    	plugin message burst per user (default 15)
+  -plugin-message-limit value
+    	plugin messages per second per user (default 4)
+  -public-url string
+    	base URL advertised to clients (default: derived from the request Host)
+  -registered-only
+    	only admit registered users
+  -remember-channel
+    	registered users rejoin their last channel (default true)
+  -screen-share
+    	relay screen shares (VP9 video + Opus audio) (default true)
+  -server-name string
+    	server display name (default "mumble-neo")
+  -server-password string
+    	password required from unregistered users
+  -suggest-positional
+    	suggest clients enable positional audio
+  -suggest-push-to-talk
+    	suggest clients use push-to-talk
+  -text-message-length value
+    	maximum text message length, bytes (default 5000)
+  -tls-cert string
+    	PEM certificate chain (reloaded on SIGHUP or change)
+  -tls-key string
+    	PEM private key for -tls-cert
+  -trusted-proxies value
+    	comma-separated reverse proxy addresses or CIDRs whose X-Forwarded-For is believed for relay clients (default: none)
+  -uplink-bandwidth uint
+    	the server's outgoing link capacity, bits per second; the admin status window warns near it (0 = unknown)
+  -username-regex string
+    	regular expression a username must match entirely (default "[ \\-=\\w\\[\\]\\{\\}\\(\\)\\@\\|\\.]+")
+  -version
+    	print the version and exit
+  -video-transcode string
+    	add a server-transcoded low layer to screen shares: auto (when the ffmpeg binary resolves), on or off (default "auto")
+  -video-transcode-max value
+    	most screen share transcoders running at once (default 4)
+  -web-dir string
+    	serve the web client from this directory instead of the embedded build (development)
+  -welcome-text string
+    	welcome text shown after joining
+  -welcome-text-file string
+    	read the welcome text from this file
+
+Every flag can also be set from the environment as MUMBLE_NEO_<NAME>, upper case
+with dashes as underscores (-allow-any-origin is MUMBLE_NEO_ALLOW_ANY_ORIGIN). A flag given on
+the command line takes precedence over the environment.

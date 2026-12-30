@@ -306,9 +306,35 @@ impl Connection {
         self.quic_connection.close(varint_w2q(error_code), reason);
     }
 
+    /// Closes the WebTransport session the way draft-ietf-webtrans-http3
+    /// and webtransport-go do (local patch, PATCH.md): a
+    /// CLOSE_WEBTRANSPORT_SESSION capsule carrying `error_code` (32 bits) and
+    /// `reason` on the CONNECT stream, then its FIN, so the peer sees the
+    /// session's own close code and reason (a browser's
+    /// `WebTransport.closed`). The QUIC connection is closed once the peer
+    /// ended its side, or a few seconds later. Falls back to [`Self::close`]
+    /// when the session cannot be closed that way (already closing, or its
+    /// driver ended).
+    pub fn close_session(&self, error_code: VarInt, reason: &[u8]) {
+        if !self.driver.close_session(error_code, reason) {
+            self.close(error_code, reason);
+        }
+    }
+
     /// Waits for the connection to be closed for any reason.
+    ///
+    /// Local patch (PATCH.md): a session that ended with a
+    /// CLOSE_WEBTRANSPORT_SESSION capsule reports its code and reason as
+    /// [`ConnectionError::ApplicationClosed`], not the QUIC close that
+    /// followed it (`LocallyClosed` on the side that read the capsule).
     pub async fn closed(&self) -> ConnectionError {
-        self.quic_connection.closed().await.into()
+        let quic = self.quic_connection.closed().await;
+        match tokio::time::timeout(Duration::from_secs(1), self.driver.ended()).await {
+            Ok(Some(crate::driver::DriverError::ApplicationClosed(close))) => {
+                ConnectionError::ApplicationClosed(close)
+            }
+            _ => quic.into(),
+        }
     }
 
     /// Returns the WebTransport session identifier.

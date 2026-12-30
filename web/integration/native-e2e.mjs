@@ -1484,9 +1484,11 @@ export async function runNativeSuite({ h, args, ctl, transport, prefix, name, ti
   // command, on its data directory, while it is stopped.
   const dataDir = join(dirname(process.env.E2E_SERVER_CTL), 'data')
   ctl('kill')
-  execFileSync(join(ROOT, 'server/bin/mumble-neo'), ['admin', 'channel', 'Side', '-data-dir', dataDir], { stdio: 'ignore' })
+  // The same binary run.sh started (NEO_SERVER_BIN, exported by it), never a hard-wired Go path.
+  execFileSync(process.env.NEO_SERVER_BIN || join(ROOT, 'server/bin/mumble-neo'), ['admin', 'channel', 'Side', '-data-dir', dataDir], { stdio: 'ignore' })
+  // start checks /healthz with a fresh connection. The Node probe can reuse a
+  // socket from before the restart and mistake its close for a startup failure.
   ctl('start')
-  await h.requireServer()
 
   try {
     for (const step of steps) {

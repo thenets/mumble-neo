@@ -1,4 +1,4 @@
-# CI: the Go, web and protobuf checks and the browser suites of
+# CI: the Rust production image, Go reference, web and protobuf checks and browser suites of
 # `make e2e-all`, on every push to main, every pull request and by hand
 # (docs/ci.md). It only tests: nothing is published from here. The container
 # image is built externally from main and release tags after CI passes.
@@ -13,6 +13,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -30,17 +31,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Keep in step with server/go.mod and the Dockerfile's GO_VERSION.
+  # Keep in step with server/go.mod (Go reference and protobuf tools).
   GO_VERSION: "1.27.1"
-  # The Dockerfile's NODE_VERSION.
   NODE_VERSION: "24"
-  # Never fetch another Go toolchain than the one set up (as the Dockerfile).
+  RUST_VERSION: "1.98"
   GOTOOLCHAIN: local
   GOFLAGS: "-p=2"
+  CARGO_BUILD_JOBS: "2"
 
 jobs:
   go:
-    name: go vet + tests (unit and integration, -race)
+    name: Go reference vet and race tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -53,17 +54,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # core/neo-server/tests/fixtures: the usage text the Go and Rust
+          # servers share (cmd/mumble-neo usage_fixture_test.go).
+          # server/test: the integration suite (in-process Go server here;
+          # rust-core runs it against the Rust binary) and the parity tools.
+          sparse-checkout: |
+            server/internal
+            server/cmd/mumble-neo
+            server/test
+            core/neo-server/tests/fixtures
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: server/go.sum
       - run: go version
-      # What the Dockerfile's `test` stage runs (make image-test): go vet and
-      # every test, server/test/integration included (the real server
-      # in-process over QUIC on loopback, sqlite in temp dirs). The runner's
-      # user is unprivileged, as the stage's is.
-      - run: go vet ./...
-      - run: go test -race -count=1 ./...
+      - run: go vet ./internal/... ./cmd/mumble-neo ./test/...
+      - run: go test -race -count=1 ./internal/... ./cmd/mumble-neo ./test/...
+
+  server-image:
+    name: Production Rust image and runtime smoke (${{ matrix.arch }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            web
+            licenses/server
+            scripts/rust-port
+      - name: Build and smoke-test the image
+        run: make image-test IMAGE=mumble-neo-ci VERSION="ci-$GITHUB_RUN_NUMBER" COMMIT="$GITHUB_SHA"
 
   web:
     name: web typecheck + unit tests + build
@@ -76,9 +105,18 @@ jobs:
       # playwright is only needed by the browser suites (the e2e-all job).
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
+      # The unit tests also read the shared fixtures under
+      # server/internal/*/testdata (the vectors both servers and the web
+      # client are pinned to).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout: |
+            web
+            licenses/server
+            server/internal/e2ee/testdata
+            server/internal/transport/relaymux/testdata
+            server/internal/vp9/testdata
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -97,9 +135,24 @@ jobs:
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
+      # The native notices also read the libopus and libvpx versions
+      # (macos/Sources/COpus/VERSION, dotnet/scripts/vpx-source.sh),
+      # macos/Package.resolved (cone mode brings macos/'s own files) and
+      # desktop-tauri/Cargo.lock, which its tracked report's digest names.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout: |
+            core
+            proto
+            web
+            scripts
+            licenses
+            server/internal
+            macos/Sources/COpus
+            dotnet/scripts
+            desktop-tauri
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -118,12 +171,11 @@ jobs:
       - run: make tools
       # Regenerates the Go and TypeScript code from proto/ and fails on a diff.
       - run: make proto-check
-      # The committed licenses/ notices against the Go modules compiled into
-      # the server and the web bundle's npm packages (docs/licensing.md).
-      - run: make notices-check
+      - name: Check the server, web and native clients' notices (Rust, npm and vendored)
+        run: RUSTUP_TOOLCHAIN="$RUST_VERSION" make notices-check
 
   e2e-all:
-    name: browser suites, shard ${{ matrix.shard }} (Playwright, real server)
+    name: browser suites, shard ${{ matrix.shard }} (Playwright, Rust server)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Blocking: a red suite fails the run, and the image is only built from a
@@ -152,10 +204,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: server/go.sum
+          sparse-checkout: |
+            core
+            proto
+            web
+            scripts
+            licenses/server
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -176,9 +231,9 @@ jobs:
       # libraries (apt, every run).
       - run: npx playwright install --with-deps chromium
         working-directory: web
-      - run: node --version && go version && npx --prefix web playwright --version
+      - run: node --version && npx --prefix web playwright --version
       # The web client and the server binary every suite runs.
-      - run: make server
+      - run: RUSTUP_TOOLCHAIN="$RUST_VERSION" make server VERSION="ci-$GITHUB_RUN_NUMBER" COMMIT="$GITHUB_SHA"
       - name: suites
         env:
           SHARD: ${{ matrix.shard }}

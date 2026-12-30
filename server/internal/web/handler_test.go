@@ -99,17 +99,17 @@ func TestInfo(t *testing.T) {
 		}
 	}
 
-	// Exact shape: every key of docs/protocol.md and nothing else.
+	// Exact shape of the info response without optional fields.
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"name", "version", "protocol", "webtransport", "passwordRequired", "maxUsers"} {
+	for _, k := range []string{"name", "version", "backend", "protocol", "webtransport", "passwordRequired", "maxUsers"} {
 		if _, ok := raw[k]; !ok {
 			t.Errorf("missing key %q", k)
 		}
 	}
-	if len(raw) != 6 {
+	if len(raw) != 7 {
 		t.Errorf("unexpected keys in %s", w.Body.String())
 	}
 	var info Info
@@ -117,7 +117,7 @@ func TestInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Info{
-		Name: "test server", Version: "v1.2.3", Protocol: 1, MaxUsers: 42,
+		Name: "test server", Version: "v1.2.3", Backend: "go", Protocol: 1, MaxUsers: 42,
 		WebTransport: WebTransportInfo{
 			URL: "https://192.168.1.10:8443/neo/v1",
 			CertHashes: []string{
@@ -127,7 +127,7 @@ func TestInfo(t *testing.T) {
 			CertNotAfter: "2026-11-01T12:00:00Z",
 		},
 	}
-	if info.Name != want.Name || info.Version != want.Version || info.Protocol != 1 || info.MaxUsers != 42 ||
+	if info.Name != want.Name || info.Version != want.Version || info.Backend != want.Backend || info.Protocol != 1 || info.MaxUsers != 42 ||
 		info.PasswordRequired || info.WebTransport.URL != want.WebTransport.URL ||
 		info.WebTransport.CertNotAfter != want.WebTransport.CertNotAfter ||
 		strings.Join(info.WebTransport.CertHashes, ",") != strings.Join(want.WebTransport.CertHashes, ",") {
@@ -406,6 +406,30 @@ func TestSPAGzip(t *testing.T) {
 		w := get(c.target, c.accept)
 		if w.Code != 200 || w.Header().Get("Content-Encoding") != "" {
 			t.Errorf("%s with %q: status %d, Content-Encoding %q", c.target, c.accept, w.Code, w.Header().Get("Content-Encoding"))
+		}
+	}
+}
+
+// A gzipped file has the type of the file, not of its gzip: .txt and .map are
+// not in net/http's built-in table, and sniffing the compressed bytes would
+// say application/x-gzip (a browser then offers the notices as a download).
+func TestSPAGzipKeepsTheFileType(t *testing.T) {
+	h := newTestHandler(t, func(o *Options) {
+		o.Static = fstest.MapFS{
+			"index.html":              {Data: []byte("<!doctype html><title>neo</title>")},
+			"THIRD_PARTY_NOTICES.txt": {Data: bytes.Repeat([]byte("Third party notices\n"), 200)},
+			"assets/a.js.map":         {Data: bytes.Repeat([]byte(`{"version":3}`), 200)},
+		}
+	})
+	for _, target := range []string{"/THIRD_PARTY_NOTICES.txt", "/assets/a.js.map"} {
+		plain := do(h, http.MethodGet, target, "")
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.Header.Set("Accept-Encoding", "gzip")
+		gz := httptest.NewRecorder()
+		h.ServeHTTP(gz, r)
+		ct := gz.Header().Get("Content-Type")
+		if gz.Header().Get("Content-Encoding") != "gzip" || ct != plain.Header().Get("Content-Type") || !strings.HasPrefix(ct, "text/plain") {
+			t.Errorf("%s: gzipped Content-Type %q (Content-Encoding %q), uncompressed %q", target, ct, gz.Header().Get("Content-Encoding"), plain.Header().Get("Content-Type"))
 		}
 	}
 }

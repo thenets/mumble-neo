@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import type { RequestOutcome } from '../net/session'
+import { bodyKey } from './crypto'
 import type { FakePeer } from './fakeServer'
 import { opus, recv, sleep, talk, world } from './e2eeTestkit'
 
@@ -28,19 +30,38 @@ describe('E2ee: audience changes', () => {
     const [alice, bob] = peers as [FakePeer, FakePeer]
     const before = await talk(alice, 0, 200)
     expect(await recv(bob, alice, before, 200)).not.toBeNull()
+    const oldKey = bodyKey(before.body)!.keyId
     const dave = await srv.join(4, 'dave', 1)
-    await sleep(20) // dave verified
-    // The first frame after the join still uses the old key (the new one is
-    // being distributed); bob opens it at once.
-    const during = await talk(alice, 0, 202)
-    expect(await recv(bob, alice, during, 202)).not.toBeNull()
-    await sleep(10)
-    const after = await talk(alice, 0, 204)
-    expect(alice.e2ee.stats().streams[0]!.audience).toBe(2)
-    expect((await recv(dave, alice, after, 204))?.opus).toEqual(opus(204))
-    expect(await recv(bob, alice, after, 204)).not.toBeNull()
-    // dave never had the key of what was said before he joined.
-    expect(await recv(dave, alice, before, 200)).toBeNull()
+    // Opening Dave's voice proves Alice has verified his agreement key.
+    expect(await recv(alice, dave, await talk(dave, 0, 201), 201)).not.toBeNull()
+
+    let releaseAck!: () => void
+    const ack = new Promise<void>((resolve) => { releaseAck = resolve })
+    let recordKey!: (value: { keyId: number; reply: Promise<RequestOutcome> }) => void
+    const distributed = new Promise<{ keyId: number; reply: Promise<RequestOutcome> }>((resolve) => { recordKey = resolve })
+    srv.senderKeysAck = (from, keyId, reply) => {
+      if (from !== alice.session || keyId === oldKey) return
+      recordKey({ keyId, reply })
+      return ack
+    }
+    try {
+      // Bob can open the first frame while the replacement is unacknowledged.
+      const during = await talk(alice, 0, 202)
+      expect(bodyKey(during.body)?.keyId).toBe(oldKey)
+      expect(await recv(bob, alice, during, 202)).not.toBeNull()
+      const { keyId, reply } = await distributed
+      releaseAck()
+      expect((await reply).ok).toBe(true)
+      const after = await talk(alice, 0, 204)
+      expect(bodyKey(after.body)?.keyId).toBe(keyId)
+      expect(alice.e2ee.stats().streams[0]!.audience).toBe(2)
+      expect((await recv(dave, alice, after, 204))?.opus).toEqual(opus(204))
+      expect(await recv(bob, alice, after, 204)).not.toBeNull()
+      // Dave never had the key for what was said before he joined.
+      expect(await recv(dave, alice, before, 200)).toBeNull()
+    } finally {
+      releaseAck()
+    }
   })
 
   it('listeners get target 0 keys; a channel that is not linked does not', async () => {

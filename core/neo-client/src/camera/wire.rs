@@ -3,27 +3,27 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(super) const UP: u8 = 0x05;
 pub(super) const DOWN: u8 = 0x15;
-pub(super) const INVALID: u32 = 0x10;
+pub(crate) const INVALID: u32 = 0x10;
 pub(super) const SUPERSEDED: u32 = 0x11;
 pub(super) const CONGESTION: u32 = 0x12;
-pub(super) const ENDED: u32 = 0x13;
+pub(crate) const ENDED: u32 = 0x13;
 pub(super) const BANDWIDTH: u32 = 0x14;
 
-pub(super) struct Header {
+pub(crate) struct Header {
     pub sender: u32,
     pub share: u32,
     pub layer: u8,
     pub gop: u32,
 }
 
-pub(super) struct Frame {
+pub(crate) struct Frame {
     pub key: bool,
     pub temporal: u8,
     pub elapsed: u32,
     pub data: Vec<u8>,
 }
 
-pub(super) fn upload_header(share: u32, layer: u8, gop: u32) -> [u8; 9] {
+pub(crate) fn upload_header(share: u32, layer: u8, gop: u32) -> [u8; 9] {
     let mut bytes = [0; 9];
     bytes[..4].copy_from_slice(&share.to_be_bytes());
     bytes[4] = layer;
@@ -31,7 +31,7 @@ pub(super) fn upload_header(share: u32, layer: u8, gop: u32) -> [u8; 9] {
     bytes
 }
 
-pub(super) fn encode(data: &[u8], key: bool, temporal: u8, elapsed: u32) -> Vec<u8> {
+pub(crate) fn encode(data: &[u8], key: bool, temporal: u8, elapsed: u32) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(data.len() + 10);
     let mut len = data.len();
     while len >= 128 {
@@ -65,7 +65,7 @@ async fn varint(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<u64>> {
     Err(io::ErrorKind::InvalidData.into())
 }
 
-pub(super) async fn header(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Header> {
+pub(crate) async fn header(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Header> {
     let sender = u32::try_from(varint(r).await?.ok_or(io::ErrorKind::UnexpectedEof)?)
         .map_err(|_| io::ErrorKind::InvalidData)?;
     Ok(Header {
@@ -76,7 +76,7 @@ pub(super) async fn header(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Heade
     })
 }
 
-pub(super) async fn frame(
+pub(crate) async fn frame(
     r: &mut (impl AsyncRead + Unpin),
     limit: usize,
 ) -> io::Result<Option<Frame>> {

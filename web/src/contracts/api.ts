@@ -11,6 +11,8 @@ import type { SessionId, User, Vec3 } from './domain'
 export interface InfoResponse {
   name: string
   version: string
+  /** Server implementation. Older servers may omit this field. */
+  backend?: 'go' | 'rust'
   /** Wire protocol major version; 1. */
   protocol: number
   webtransport: {

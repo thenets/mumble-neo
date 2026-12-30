@@ -17,6 +17,11 @@
 // Clients reach the server through s.URL, pinning the rotating QUIC
 // certificate by hash exactly as a browser does (serverCertificateHashes),
 // or over the WebSocket relay through s.RelayURL (s.RelayClient).
+//
+// With NEO_SERVER_BIN naming another server binary (the Rust port), Start
+// runs that binary as a child process instead, with the same configuration
+// as flags (binary.go). Everything above works the same; Manager is nil
+// then, and tests that need it call InProcess, which skips them.
 package neotest
 
 import (
@@ -106,6 +111,10 @@ type Server struct {
 	opts   Options
 	memory *memstore.Store
 	logw   *testWriter
+	t      testing.TB
+	// bin is the server binary under test (binary.go); "" runs the Go
+	// server in-process.
+	bin string
 
 	mu      sync.Mutex
 	cfg     config.Config
@@ -113,6 +122,12 @@ type Server struct {
 	cancel  context.CancelFunc
 	done    chan error
 	running bool
+	proc    *proc // the running binary, with bin
+
+	// The binary's pending admin bootstrap token, followed in its log.
+	tokMu      sync.Mutex
+	binToken   string
+	firstToken bool // a line about the token was seen
 }
 
 // Start runs a server until the test ends. At most one Options is used.
@@ -133,14 +148,24 @@ func Start(t testing.TB, opts ...Options) *Server {
 	} else if o.LogLevel == 0 {
 		o.LogLevel = slog.LevelWarn
 	}
-	s := &Server{opts: o, DataDir: t.TempDir(), logw: &testWriter{t: t}}
-	if o.Memory {
+	bin, err := ServerBin()
+	if err != nil {
+		t.Fatalf("neotest: %v", err)
+	}
+	s := &Server{opts: o, DataDir: t.TempDir(), logw: &testWriter{t: t}, t: t, bin: bin}
+	if o.Memory && bin == "" {
+		// A binary always uses its sqlite store in DataDir (kept across
+		// Restart too).
 		s.memory = memstore.New()
 	}
 	// Registered after TempDir, so it runs first: stop the server, then the
 	// directory is removed. Clients joined later close before either.
 	t.Cleanup(func() {
-		s.Kill()
+		// A binary that crashed or did not stop cleanly on SIGTERM fails
+		// the test (in-process, app.Run's error is the shutdown's own).
+		if err := s.stop(); err != nil && s.bin != "" {
+			t.Errorf("neotest: %s: %v", s.bin, err)
+		}
 		s.logw.stop()
 	})
 	if err := s.start("127.0.0.1:0"); err != nil {
@@ -150,6 +175,9 @@ func Start(t testing.TB, opts ...Options) *Server {
 }
 
 func (s *Server) start(listen string) error {
+	if s.bin != "" {
+		return s.startBinary(listen)
+	}
 	cfg := config.Default()
 	cfg.ServerName = "neotest"
 	if s.opts.Configure != nil {
@@ -264,6 +292,11 @@ func (s *Server) stop() error {
 		return nil
 	}
 	s.running = false
+	if p := s.proc; p != nil {
+		s.proc = nil
+		s.mu.Unlock()
+		return s.stopProc(p)
+	}
 	cancel, done := s.cancel, s.done
 	s.backend = nil
 	s.mu.Unlock()
@@ -283,8 +316,9 @@ func (s *Server) Config() config.Config {
 	return s.cfg
 }
 
-// Manager is the running session manager (nil while stopped): the state
-// actor, router and store for white-box assertions.
+// Manager is the running session manager (nil while stopped, and with a
+// server binary): the state actor, router and store for white-box
+// assertions. Tests that need it call InProcess first.
 func (s *Server) Manager() *session.Manager {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -292,10 +326,47 @@ func (s *Server) Manager() *session.Manager {
 	return m
 }
 
+// Binary is the server binary under test (NEO_SERVER_BIN), "" when the Go
+// server runs in-process.
+func (s *Server) Binary() string { return s.bin }
+
+// InProcess skips the test when it targets a server binary: what names the
+// in-process Go internals it needs (Manager, the store, the state actor),
+// which a binary does not expose.
+func (s *Server) InProcess(t testing.TB, what string) {
+	t.Helper()
+	if s.bin != "" {
+		t.Skipf("needs in-process Go internals: %s", what)
+	}
+}
+
+// Sessions is the number of admitted sessions, as GET /healthz reports it
+// (session.Manager.Sessions in-process). -1 while stopped or on an error.
+func (s *Server) Sessions(t testing.TB) int {
+	t.Helper()
+	if s.bin == "" {
+		if m := s.Manager(); m != nil {
+			return m.Sessions()
+		}
+		return -1
+	}
+	h, err := healthz(s.Addr)
+	if err != nil {
+		t.Logf("neotest: /healthz: %v", err)
+		return -1
+	}
+	return h.Sessions
+}
+
 // BootstrapToken is the admin bootstrap token still pending in the running
 // server ("" when spent, never armed or stopped). AdminToken keeps the one
-// from the first start.
+// from the first start. With a binary it is followed in the server's log.
 func (s *Server) BootstrapToken() string {
+	if s.bin != "" {
+		s.tokMu.Lock()
+		defer s.tokMu.Unlock()
+		return s.binToken
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.bootstrapTokenLocked()

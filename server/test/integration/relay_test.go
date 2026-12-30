@@ -97,9 +97,8 @@ func TestRelayMixedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Admission counted it: no session stuck in the unauthenticated cap.
-	m := w.Manager()
-	if m == nil || m.Sessions() != 3 {
-		t.Fatalf("manager sessions: %v", m)
+	if n := w.Sessions(t); n != 3 {
+		t.Fatalf("admitted sessions: %d, want 3", n)
 	}
 }
 
