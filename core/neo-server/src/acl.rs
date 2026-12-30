@@ -242,10 +242,7 @@ fn has_with(perm: Perm, ch: ChannelId, mut eval: impl FnMut(ChannelId) -> Perm) 
         return false;
     }
     let root = perm & PERM_ROOT_ONLY;
-    if root != 0 && !has_bits(eval(0), root) {
-        return false;
-    }
-    true
+    root == 0 || has_bits(eval(0), root)
 }
 
 /// Whether `s` is in the group expression `name`, as murmur's
