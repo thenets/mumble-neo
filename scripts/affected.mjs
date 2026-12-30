@@ -168,7 +168,7 @@ const NATIVE_E2E = { 'android-e2e': 'android/test/e2e-voice.mjs', 'macos-e2e': '
 // for every change: any file can carry a private name. notices-check (make
 // notices-check, seconds) runs when an input of the third-party notices
 // changes (NOTICES_INPUTS, a Go file in the server binary, GLOBAL).
-const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...ANDROID, ...MACOS.slice(0, 1), ...IOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...IOS.slice(1), ...WATCH, ...RUST_CORE, ...WINDOWS, ...LINUX.slice(1)]
+const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...ANDROID, ...MACOS.slice(0, 1), ...IOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', 'go-integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...IOS.slice(1), ...WATCH, ...RUST_CORE, ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -505,6 +505,11 @@ function select(files) {
     if (/^server\/internal\/(vp9|e2ee)\//.test(f)) note(RUST_CORE, 'shared media and encryption conformance vectors')
     if (/^(core\/|licenses\/core\/|\.github\/workflows\/rust-core\.yml$|(macos|dotnet)\/scripts\/libneo-rs\.sh$|dotnet\/scripts\/windows-rust-cc\.sh$)/.test(f)) {
       note(RUST_CORE, 'Rust client core, ABI and interop')
+      // The production server and the crates it links: its own tests and
+      // the browser suites, which run its binary.
+      if (/^core\/(neo-(server|proto|e2ee|wire|transport)\/|vendor\/|Cargo\.(toml|lock)$)/.test(f)) {
+        note(['integration', ...ALL_REAL], 'the production Rust server (core/target/release/mumble-neo): its tests and the browser suites that run it')
+      }
       if (/^(core\/|macos\/scripts\/libneo-rs)/.test(f)) note(WATCH, 'watchOS Rust client')
       // The apps' libneo is the Rust core: core/neo-ffi and what it links.
       if (/^(core\/(neo-(proto|e2ee|wire|transport|client|ffi)\/|vendor\/|Cargo\.(toml|lock)$)|licenses\/core\/|macos\/scripts\/libneo-rs\.sh$)/.test(f)) {
@@ -604,12 +609,14 @@ function serverFile(f, note) {
   const short = pkg.slice(MODULE.length + 1) || '.'
   // go test's cache re-runs exactly the packages whose inputs changed.
   note(['go-test'], `Go package ${short}`)
-  if (pkg === `${MODULE}/test/integration`) return note(['integration'], 'the integration suite itself')
+  if (pkg === `${MODULE}/test/integration`) return note(['go-integration'], 'the Go integration suite itself')
+  // The parity fixtures the Rust server's tests read (tests/parity.rs, names.rs).
+  if (/^server\/internal\/(store\/sqlite|state)\/testdata\//.test(f)) note(['integration'], 'a Go fixture the Rust server tests read')
   // A _test.go file or a testdata fixture only reaches its own package's tests.
   const testOnly = /_test\.go$/.test(f) || /\/testdata\//.test(f)
   if (testOnly) return
   if (binary.has(pkg)) note(['notices-check'], `${short} is in server/bin/mumble-neo: its imports decide which Go modules the notices list`)
-  if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
+  if (integration.has(pkg)) note(['go-integration'], `${short} is in the Go integration suite's build`)
   if (go().libneo.has(pkg)) note(['rust-interop'], `${short} is in the Go reference libneo the Rust core is compared with`)
   const tool = SERVER_TOOLS.find((r) => r.re.test(f))
   if (tool) note(tool.suites, tool.why)
@@ -760,7 +767,7 @@ if (opts.mode === 'dry' || !targets.length) process.exit(0)
 // The selected targets run through scripts/gate.sh, in parallel (JOBS), under
 // its suite names; proto-check is not a gate suite and runs first, alone.
 const GATE_NAME = {
-  'go-test': 'go', 'web-test': 'vitest', integration: 'integration', 'notices-check': 'notices',
+  'go-test': 'go', 'web-test': 'vitest', integration: 'integration', 'go-integration': 'go-integration', 'notices-check': 'notices',
   e2e: 'e2e', 'e2e-real': 'voice', 'e2e-default': 'default-voice',
   'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
   'desktop-tauri-test': 'desktop-tauri',

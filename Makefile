@@ -186,8 +186,12 @@ test: ## Run the Rust server and web client tests
 	$(MAKE) web-test
 
 .PHONY: go-test test-changed
-go-test: ## Vet and test the permitted Go reference packages
-	cd server && $(GO) vet ./internal/... ./cmd/mumble-neo && $(GO) test ./internal/... ./cmd/mumble-neo
+go-test: ## Vet and test the permitted Go reference packages (vet compiles server/test too)
+	cd server && $(GO) vet ./internal/... ./cmd/mumble-neo ./test/... && $(GO) test ./internal/... ./cmd/mumble-neo
+
+.PHONY: go-integration
+go-integration: ## The Go reference's integration suite (server/test/integration); NEO_SERVER_BIN=<binary> runs it against that binary
+	cd server && $(GO) test -count=1 -p 1 ./test/integration/
 
 # What test-changed compares with: the merge base of BASE and HEAD, plus the
 # working tree (staged, unstaged, untracked).
@@ -236,7 +240,7 @@ hooks: ## Turn on the git hooks in .githooks/ (the public guard on commit and pu
 	@echo "hooks: core.hooksPath=.githooks (pre-commit, commit-msg, pre-push)"
 
 test-race: ## Run the Go reference tests under the race detector
-	cd server && CGO_ENABLED=1 $(GO) test -race ./internal/... ./cmd/mumble-neo
+	cd server && CGO_ENABLED=1 $(GO) test -race ./internal/... ./cmd/mumble-neo ./test/...
 
 integration: ## Build and test the Rust server, including its executable integration tests
 	$(CARGO) test --locked --no-fail-fast --manifest-path core/Cargo.toml -p neo-server
@@ -841,7 +845,7 @@ clean: ## Remove build output (keeps server/data)
 		android/app/build android/build android/dist dotnet/native windows/native windows/dist linux/native/out; do \
 		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
 	done
-	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
+	find server/internal/app/webassets/dist -mindepth 1 ! -name .gitkeep -delete
 
 # Browser suites. Each one runs through web/integration/run.sh, which starts
 # server/bin/mumble-neo on a free port with a fresh data dir (run `make server`

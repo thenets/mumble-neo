@@ -153,6 +153,7 @@ add android unit 'if android/scripts/sdk.sh --env >/dev/null 2>&1; then make -s 
 add android-e2e e2e 'if [ -n "${ANDROID_SERIALS:-}" ]; then make -s --no-print-directory android-e2e; else echo "android-e2e: SKIPPED: set ANDROID_SERIALS to two dedicated booted emulators"; fi'
 # Not in the default gate; ask for them by name.
 add integration extra 'make -s --no-print-directory integration'
+add go-integration extra 'env -u NEO_SERVER_BIN make -s --no-print-directory go-integration'
 
 # Launch order: GATE_SERIAL in its order (relay leads, so the Go tests
 # and vitest, which start beside it, have finished compiling by the time
