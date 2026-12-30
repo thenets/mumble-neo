@@ -12,9 +12,10 @@ struct BlobStoreTests {
         return (BlobHash.sha256(d), d)
     }
 
-    /// Wait (up to 3 s) for a condition the store reaches asynchronously.
-    func until(_ cond: () -> Bool) async -> Bool {
-        for _ in 0..<300 {
+    /// Wait (up to 3 s, or `seconds`) for a condition the store reaches
+    /// asynchronously.
+    func until(seconds: Int = 3, _ cond: () -> Bool) async -> Bool {
+        for _ in 0..<(seconds * 100) {
             if cond() { return true }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -72,15 +73,22 @@ struct BlobStoreTests {
         src.add(d)
         src.failures[h] = CommandError(code: .disconnected, message: "Not connected.")
         let store = BlobStore(cache: MemoryBlobCache(), source: src)
+        // A failure is tried again once `retryAfter` of wall-clock time has
+        // passed; a stalled simulator can take longer than the default 15 s
+        // between the failure and the next request. No time limit here: only
+        // retryFailed() may fetch again. The waits get a wide margin for the
+        // same reason.
+        store.retryAfter = .infinity
         store.request(h)
-        #expect(await until { store.phase(h) == .failed("Not connected.") })
+        #expect(await until(seconds: 60) { store.phase(h) == .failed("Not connected.") })
         store.request(h)
+        #expect(store.phase(h) == .failed("Not connected."))
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(src.fetches.count == 1)
         src.failures = [:]
         store.retryFailed()
         store.request(h)
-        #expect(await until { store.phase(h) == .ready })
+        #expect(await until(seconds: 60) { store.phase(h) == .ready })
         #expect(src.fetches.count == 2)
     }
 
