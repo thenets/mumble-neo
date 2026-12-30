@@ -879,13 +879,10 @@ impl Client {
             },
         };
         let port: u16 = port.parse().map_err(|_| format!("acme: {url}: bad port"))?;
-        let addr = (host, port)
+        let addrs = (host, port)
             .to_socket_addrs()
-            .map_err(|e| format!("acme: {host}: {e}"))?
-            .next()
-            .ok_or_else(|| format!("acme: {host}: no address"))?;
-        let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
-            .map_err(|e| format!("acme: connect {hostport}: {e}"))?;
+            .map_err(|e| format!("acme: {host}: {e}"))?;
+        let tcp = connect_any(hostport, addrs)?;
         tcp.set_read_timeout(Some(NET_TIMEOUT)).ok();
         tcp.set_write_timeout(Some(NET_TIMEOUT)).ok();
         let name = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
@@ -968,9 +965,46 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Connects to the first of `addrs` that answers, in the resolver's order,
+/// as Go's dialer does: an address family the host cannot reach (an IPv6
+/// address listed first in an IPv4-only container) does not stop the rest.
+fn connect_any(
+    hostport: &str,
+    addrs: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Result<TcpStream, String> {
+    let mut last = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(format!("acme: connect {hostport} ({addr}): {e}")),
+        }
+    }
+    Err(last.unwrap_or_else(|| format!("acme: {hostport}: no address")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The CA's addresses are tried in turn, as Go's dialer does: one that
+    /// refuses (an IPv6 address listed first on a host without IPv6) does
+    /// not stop issuance.
+    #[test]
+    fn every_resolved_address_is_tried_in_turn() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = closed.local_addr().unwrap();
+        drop(closed);
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let good = open.local_addr().unwrap();
+        let s = connect_any("ca.example", vec![refused, good]).unwrap();
+        assert_eq!(s.peer_addr().unwrap(), good);
+        assert!(connect_any("ca.example", vec![refused]).is_err());
+        assert!(
+            connect_any("ca.example", Vec::new())
+                .unwrap_err()
+                .contains("no address")
+        );
+    }
 
     #[test]
     fn b64url_has_no_padding() {
