@@ -16,7 +16,13 @@ Kinds of evidence:
   against a binary"): 49 tests, 45 pass, 4 skip, 0 fail. The 4 skips read Go
   internals of the video relay (`TestCameraGrid`, `TestCameraViewerCap`,
   `TestScreenShareLayers`, `TestScreenShareSharerLeaves`); in-process on Go
-  the same suite is 49 of 49.
+  the same suite is 49 of 49. CI runs both: `rust-core` against the release
+  binary, `ci.yaml`'s Go job in-process under `-race`; locally `make
+  go-integration` (with `NEO_SERVER_BIN` for a binary).
+- **Cross-implementation data**: `scripts/rust-port/store-roundtrip.sh`
+  (`neo.db`) and `scripts/rust-port/acme-cache-roundtrip.sh` (the ACME
+  cache), run by `rust-core`. Their Rust halves (`tests/cross_impl.rs`,
+  `a_cache_written_by_go_is_served`) skip under a plain `cargo test`.
 - **Browser vs Rust**: a `web/integration/run.sh` suite (real Chromium, the
   web client the binary embeds) with `NEO_SERVER_BIN=<rust binary>`; results
   in "Browser suites against the Rust binary" below.
@@ -166,7 +172,7 @@ lab and fake-engine suites.
 
 | Go behaviour | Rust | Evidence | Differences |
 | --- | --- | --- | --- |
-| Share and camera relay, layers, caps, viewers leaving, limits | ported | `video::tests`, `tests/session.rs`, `relay_bin.rs` `the_screen_share_camera_and_share_audio_limits_are_flags_like_go`; `server/test/parity` `TestMediaBinary` against both server binaries; browser `camera-e2e` and `screenshare-e2e` | `TestMediaBinary` observes decoded video over impaired links, cap changes, disconnects and stream resets, a 12-camera grid, and FFmpeg process cleanup. The older Go tests that inspect relay internals still require an in-process Go server. |
+| Share and camera relay, layers, caps, viewers leaving, limits | ported | `video::tests`, `tests/session.rs`, `relay_bin.rs` `the_screen_share_camera_and_share_audio_limits_are_flags_like_go`; `server/test/parity` `TestMediaBinary` against both server binaries (local runs only: it needs FFmpeg and holds frame timings, so no CI job or gate suite runs it; `cd server && NEO_SERVER_BIN=<binary> go test -count=1 -run TestMediaBinary ./test/parity/`); browser `camera-e2e` and `screenshare-e2e` | `TestMediaBinary` observes decoded video over impaired links, cap changes, disconnects and stream resets, a 12-camera grid, and FFmpeg process cleanup. The older Go tests that inspect relay internals still require an in-process Go server. |
 | VP9 frame validation | ported | `vp9` unit tests (Go's golden vectors) | none |
 | Transcoded layer through ffmpeg | ported | `video::tests` (Go's `TestTranscodedLayer`, `TestTranscodeCap`, `TestTranscodeInvalidOutput`), `a_real_ffmpeg_is_probed_like_go`; Go suite vs Rust `TestScreenShareTranscodedLayer` | ffmpeg starts and stops on blocking threads; on Linux spawned from one thread (`server.md`) |
 
@@ -174,9 +180,9 @@ lab and fake-engine suites.
 
 | Go behaviour | Rust | Evidence | Differences |
 | --- | --- | --- | --- |
-| Status window: sessions, traffic per kind, voice, video, transcode, rate limits, log tail, performance | ported | `monitor::tests`, `the_status_counts_real_traffic_per_session_and_kind`, `the_status_reports_the_uplink_bandwidth_flag`, `the_status_needs_write_in_root_and_counts_what_is_connected`, `the_status_lists_live_shares_and_cameras_with_their_viewers`; Chromium `server-status-e2e` passed 24 checks each on Go and Rust using the full production Vite bundle served via `-web-dir` |
+| Status window: sessions, traffic per kind, voice, video, transcode, rate limits, log tail, performance | ported | `monitor::tests`, `the_status_counts_real_traffic_per_session_and_kind`, `the_status_reports_the_uplink_bandwidth_flag`, `the_status_needs_write_in_root_and_counts_what_is_connected`, `the_status_lists_live_shares_and_cameras_with_their_viewers`; Chromium `server-status-e2e` passed 24 checks each on Go and Rust using the full production Vite bundle served via `-web-dir` (the table above counts 16, a run before the backend and live-counter checks were added) | heap and runtime bytes, `goroutines` = threads, GC 0, actor queue 0 (no actor), macOS load, the overview from the state, the store check thread (`server.md`) |
 | A viewer's bandwidth estimate in the status (`estimate_bits`) | ported | `the_status_shows_a_viewers_bandwidth_estimate` (added in this step: 0 before any estimate, then 1.5 to 2.5 Mbit/s through `ServerStatusGet` for a viewer whose link takes 2 Mbit/s), `a_backlogged_viewer_is_estimated_at_its_links_rate`, `the_estimate_counts_only_writes_behind_a_full_window`, `a_fresh_estimate_holds_an_up_step_back` | on loopback the send window never fills, so a real session there reads 0, as on Go |
-| Bridged classic sessions in the status and `UserStats` | ported | classic cross test `admin_status_shows_the_bridged_classic_sessions` (added in this step; real classic clients, a neo admin; PASS on Go and Rust with the same byte counts per session); `the_status_counts_sessions_by_transport`, `a_bridged_admin_may_not_change_settings_or_read_the_status`, `user_stats_carry_each_sessions_transport` | none | heap and runtime bytes, `goroutines` = threads, GC 0, actor queue 0 (no actor), macOS load, the overview from the state, the store check thread (`server.md`) |
+| Bridged classic sessions in the status and `UserStats` | ported | classic cross test `admin_status_shows_the_bridged_classic_sessions` (added in this step; real classic clients, a neo admin; PASS on Go and Rust: each bridged session is listed with traffic in and out above zero; the byte counts are logged, not compared between the two); `the_status_counts_sessions_by_transport`, `a_bridged_admin_may_not_change_settings_or_read_the_status`, `user_stats_carry_each_sessions_transport` | none |
 
 ## Store (`store`, `store/sqlite`)
 
@@ -219,8 +225,9 @@ them), `voiceprobe`, `opusprobe`, `mumble/classictest` (test helpers),
 Also client or tooling code, not server: `e2ee/client` (the Go client side
 of E2EE; the Rust client side is `core/neo-e2ee`), `neoclient/internal/fakeserver`,
 and the `server/test` tools `mumble-e2e`, `shots` and `voicebench` (they
-drive whichever server is running). `server/web` (the embedded build) is the
-"Web side" row above.
+drive whichever server is running). The Go reference embeds the web build
+from `server/internal/app/webassets` (`make go-server` copies `web/dist`
+there); `server/web` is no longer imported by anything.
 
 ## Where the evidence of this step is
 

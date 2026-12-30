@@ -74,7 +74,7 @@ Each guide lists the tools its build needs.
 | `make integration` | Rust server tests, including the compiled executable over loopback and SQLite fixtures from the Go server |
 | `make go-server` | build the Go reference binary at `server/bin/mumble-neo` for comparison |
 | `make web-test` | web typecheck + vitest |
-| `make image-test` | `go vet` + `go test -race ./...` inside the Dockerfile's toolchain (what CI runs) |
+| `make image-test` | builds the production Rust image and smoke-tests it: health, the embedded web client and notices, FFmpeg, data kept across a restart (`scripts/rust-port/image-smoke.py`; CI's `server-image` job does the same per architecture) |
 | `make e2e` | two real browsers join and voice crosses both ways (quick check) |
 | `make e2e-real` | two real browsers hear each other, identified by session and frequency |
 | `make e2e-default` | a first-time user on the default settings with a quiet microphone |

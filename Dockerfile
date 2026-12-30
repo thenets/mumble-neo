@@ -51,8 +51,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # cut down to what the transcoder uses: IVF in and
 # out over pipes, the VP9 decoder, libvpx-vp9 (Debian's static libvpx), and
 # the select/scale/format filters. About 7 MB, against hundreds for a
-# distribution ffmpeg and its libraries. Like the Go stage it runs on the
-# BUILD platform and cross-compiles, so it never runs a compiler under QEMU.
+# distribution ffmpeg and its libraries. It runs on the BUILD platform and
+# cross-compiles, so it never runs a compiler under QEMU. (The Rust build
+# stage above runs on the target platform: build each architecture on a
+# native builder, as CI's server-image job does.)
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS ffmpeg
 ARG TARGETARCH
 ARG FFMPEG_VERSION=7.1.5

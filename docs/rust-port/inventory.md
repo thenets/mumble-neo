@@ -110,12 +110,17 @@ the browser suites, and `neotest` starts it for the Go integration suite
 
 | Target | Command | Server |
 | --- | --- | --- |
-| `make test`, `make go-test` | `go vet` + `go test` (integration excluded) | none or in-process |
-| `make integration`, gate `integration` | `cd server && go test -count=1 ./test/integration/...` | `neotest` runs `app.Run` in the test process (Go code, not a binary) |
-| `make integration-race`, `make test-race` | same under `-race` | same |
-| gate `go` | `cd server && go vet ./... && go test $(go list ./... \| grep -v /test/integration)` | in-process where a test needs one |
-| `make image-test` | `docker build --target test .`: `go vet ./... && go test -race -count=1 ./...` | in-process |
-| CI job `go` | `go vet ./...` and `go test -race -count=1 ./...` in `server/` | in-process |
+At this branch's head (the rows of main before the port are in Git history):
+
+| Target | Command | Server |
+| --- | --- | --- |
+| `make go-test`, gate `go` | `go vet ./internal/... ./cmd/mumble-neo ./test/...` + `go test ./internal/... ./cmd/mumble-neo` | none or in-process |
+| `make go-integration`, gate `go-integration` (extra) | `cd server && go test -count=1 -p 1 ./test/integration/` | in-process, or the binary `NEO_SERVER_BIN` names |
+| `make integration-race`, `make test-race` | `go test -race ./internal/... ./cmd/mumble-neo ./test/...` | in-process |
+| `make integration`, gate `integration` (extra) | `cargo test -p neo-server` (the Rust server's own tests) | the Rust server, in-process and as a built binary |
+| `make image-test` | builds the Rust image and smoke-tests it (`scripts/rust-port/image-smoke.py`) | the image |
+| CI job `go` | `go vet` and `go test -race -count=1` over `./internal/... ./cmd/mumble-neo ./test/...` in `server/` | in-process |
+| CI `rust-core` | the Go integration suite with `NEO_SERVER_BIN` = the Rust release binary, and the store and ACME round trips | the Rust binary |
 
 `neotest` has a second backend for that now: with `NEO_SERVER_BIN` naming a
 binary other than this tree's Go one, `neotest.Start` runs that binary as a
@@ -190,8 +195,9 @@ the paths above. Entries and what they run:
 
 | Gate suite(s) | Command | Server binary |
 | --- | --- | --- |
-| `go` | `cd server && go vet ./... && go test $(go list ./... \| grep -v /test/integration)` | in-process |
-| `integration` (group `extra`, not in the default run) | `cd server && go test -count=1 ./test/integration/...` | in-process (`neotest`) |
+| `go` | `make go-test` | in-process |
+| `integration` (group `extra`, not in the default run) | `make integration`: `cargo test -p neo-server` | the Rust server |
+| `go-integration` (group `extra`, not in the default run) | `make go-integration` | in-process (`neotest`), or `NEO_SERVER_BIN` |
 | `public-guard`, `notices`, `vitest` | `make public-guard`, `make notices-check`, `cd web && npm test` | none |
 | every `e2e` suite (the table above, `transfers`, `screenshare-net`, `relay`, ...) | `make <target>` | `server/bin/mumble-neo` via `run.sh` |
 | `vista-lab`, `dialogs-lab`, `audio-lab`, `video-lab`, `screenshare-ui`, `camera-ui`, `avatar-ui`, `classic-ui`, `photo-viewer`, `theme-ui`, `transfers-ui`, `status-ui` | `make <target>` | none: Vite and a fake engine |

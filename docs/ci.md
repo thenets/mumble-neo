@@ -20,7 +20,7 @@ packages. [GitHub `v0.1.3` release](https://github.com/thenets/mumble-neo/releas
 The file name `ci.yaml` and the workflow name `CI` are relied on outside this
 repository. Keep both.
 
-- **go** runs vet and race tests for `server/internal` and `server/cmd/mumble-neo`.
+- **go** runs vet and race tests for `server/internal`, `server/cmd/mumble-neo` and `server/test` (the integration suite against the in-process Go server).
 - **server-image** builds the actual Rust image on native Linux amd64 and arm64
   runners. The smoke test checks the executable, version, commit, embedded UI and
   notices, FFmpeg, TLS health, and persisted data across a restart.
@@ -113,7 +113,7 @@ a `ci/**` branch. It can also be started by hand.
 
 | Job | What it verifies |
 |---|---|
-| `linux` | `make rust-core` checks the locked workspace and C ABI. `make rust-interop` runs a Rust client and Chromium against the Rust server and the Go reference, covering admission, post-join behavior and encrypted voice. The job also verifies screen-share rejection and classic behavior, stages the Linux x64 .NET library and checks both Android targets. |
+| `linux` | `make rust-core` checks the locked workspace and C ABI. `make rust-interop` runs a Rust client and Chromium against the Rust server and the Go reference, covering admission, post-join behavior and encrypted voice. The job also verifies screen-share rejection and classic behavior, runs the Go integration suite against the Rust binary, round-trips `neo.db` and the ACME cache between the two implementations, stages the Linux x64 .NET library and checks both Android targets. |
 | `native` | Stages the .NET shared library for Linux arm64, Windows x64 and arm64, and macOS x64 and arm64. The Windows x64 job loads the DLL and resolves the C ABI symbols. |
 | `apple` | Builds the Rust XCFramework with the pinned watchOS nightly and Apple's SDKs, builds and tests the iOS and watchOS simulator apps, and checks a macOS trial disk image on pull requests. |
 
