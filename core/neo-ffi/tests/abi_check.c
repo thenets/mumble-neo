@@ -10,6 +10,9 @@
  *
  * Exits 0 and prints "abi_check: ok" when everything holds.
  */
+/* nanosleep is POSIX: glibc declares it under -std=c11 only with this. */
+#define _POSIX_C_SOURCE 200809L
+
 #include "libneo.h"
 
 #include <stdatomic.h>
