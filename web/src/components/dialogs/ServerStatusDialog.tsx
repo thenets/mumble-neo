@@ -58,6 +58,7 @@ import {
   sortProblems,
   sortSessions,
   sparkSummary,
+  statusBackend,
   transportLabel,
   validActorQueue,
   worstProblem,
@@ -128,7 +129,8 @@ function useServerStatus() {
 export function ServerStatusDialog({ onClose, initialTab = 'overview' }: { onClose: () => void; initialTab?: StatusTab }) {
   const { status, fetchedAt, failure, clock } = useServerStatus()
   const address = useUi((ui) => ui.address).trim() || location.host
-  const backend = useJoinedServerInfo(address)?.backend
+  const announced = useJoinedServerInfo(address)?.backend
+  const backend = status ? statusBackend(announced, status.load) : announced
   const [tab, setTab] = useState<StatusTab>(initialTab)
   const idBase = `ss-${useId().replace(/:/g, '')}`
   const denied = failure?.kind === 'denied'

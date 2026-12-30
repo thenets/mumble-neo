@@ -24,9 +24,23 @@ import {
   sparkGeometry,
   sparkSummary,
   transportLabel,
+  statusBackend,
   validActorQueue,
   worstProblem,
 } from './serverStatusModel'
+
+describe('status backend', () => {
+  it('uses the backend /api/v1/info announces', () => {
+    expect(statusBackend('rust', { gcCycles: 0 })).toBe('rust')
+    expect(statusBackend('go', { gcCycles: 0 })).toBe('go')
+  })
+
+  it('recognises a Go server that does not announce one by its collections', () => {
+    // Released Go servers send no `backend`; only the Go runtime collects.
+    expect(statusBackend(undefined, { gcCycles: 12 })).toBe('go')
+    expect(statusBackend(undefined, { gcCycles: 0 })).toBeUndefined()
+  })
+})
 
 describe('actor queue samples', () => {
   it('accepts empty and full queues with a capacity', () => {
