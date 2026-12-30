@@ -395,9 +395,12 @@ jobs:
         with:
           ref: ${{ needs.meta.outputs.commit }}
           persist-credentials: false
+          # proto: Neo.Proto generates its C# from proto/neo/v1 and
+          # proto/libneo/v1 at build time.
           sparse-checkout: |
             dotnet
             windows
+            proto
             licenses
             design
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0

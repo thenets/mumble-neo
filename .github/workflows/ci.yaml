@@ -54,9 +54,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # core/neo-server/tests/fixtures: the usage text the Go and Rust
+          # servers share (cmd/mumble-neo usage_fixture_test.go).
           sparse-checkout: |
             server/internal
             server/cmd/mumble-neo
+            core/neo-server/tests/fixtures
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
