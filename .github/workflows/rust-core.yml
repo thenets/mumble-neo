@@ -217,6 +217,10 @@ jobs:
           rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src --no-self-update
       - name: Build the XCFramework (macOS universal, iOS and watchOS)
         run: UNIVERSAL=1 IOS=1 WATCH=1 macos/scripts/libneo-rs.sh
+      # The xcode-27 image has no XcodeGen; make ios-test and watch-test
+      # generate their projects with it.
+      - name: Install XcodeGen
+        run: brew install xcodegen
       - name: Build and test the iOS and watchOS simulator apps
         run: |
           xcodegen --version
