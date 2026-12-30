@@ -191,49 +191,283 @@ fn the_origin_flags_apply_to_the_relay_too() {
     );
 }
 
+/// Accepts the development certificate (the test pins nothing).
+#[derive(Debug)]
+struct AcceptAny(std::sync::Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAny {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &rustls::pki_types::CertificateDer<'_>,
+        s: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(m, c, s, &self.0.signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &rustls::pki_types::CertificateDer<'_>,
+        s: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(m, c, s, &self.0.signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+// The classical ring provider, as the server's own (src/server.rs).
+#[allow(deprecated)]
+fn client_tls(alpn: &[u8]) -> rustls::ClientConfig {
+    let p = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut cfg = rustls::ClientConfig::builder_with_provider(p.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(AcceptAny(p)))
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    cfg
+}
+
+type RelayConn = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+/// A TCP connection to the relay with its TLS handshake done and no request
+/// sent yet: no rate token is taken until [`relay_upgrade`].
+async fn relay_conn(address: &str) -> RelayConn {
+    let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    tokio_rustls::TlsConnector::from(std::sync::Arc::new(client_tls(b"http/1.1")))
+        .connect(name, tcp)
+        .await
+        .unwrap()
+}
+
+/// Sends the WebSocket upgrade on a ready connection; the answer's status.
+async fn relay_upgrade(conn: &mut RelayConn, address: &str) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let req = format!(
+        "GET /neo/v1/ws HTTP/1.1\r\nHost: {address}\r\n{UPGRADE}Origin: https://{address}\r\n\r\n"
+    );
+    conn.write_all(req.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let n = tokio::time::timeout(Duration::from_secs(5), conn.read(&mut byte))
+            .await
+            .expect("an answer to the upgrade in time")
+            .unwrap();
+        assert_eq!(n, 1, "the relay closed before its answer: {head:?}");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    head.split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or_else(|| panic!("bad status line: {head}"))
+}
+
+/// An HTTP/3 connection with its QUIC handshake done and the client's
+/// SETTINGS sent, and no request yet: no rate token is taken until
+/// [`webtransport_connect`].
+struct H3 {
+    conn: wtransport::quinn::Connection,
+    _control: wtransport::quinn::SendStream,
+    _ep: wtransport::quinn::Endpoint,
+}
+
+async fn h3_conn(port: u16) -> H3 {
+    use wtransport::proto::settings::Settings;
+    use wtransport::proto::stream_header::StreamHeader;
+    use wtransport::quinn;
+    let qc = quinn::crypto::rustls::QuicClientConfig::try_from(client_tls(b"h3")).unwrap();
+    let mut ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    ep.set_default_client_config(quinn::ClientConfig::new(std::sync::Arc::new(qc)));
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let conn = ep.connect(addr, "localhost").unwrap().await.unwrap();
+    let mut control = conn.open_uni().await.unwrap();
+    let mut b = Vec::new();
+    StreamHeader::new_control().write(&mut b).unwrap();
+    Settings::builder()
+        .enable_webtransport()
+        .enable_connect_protocol()
+        .enable_h3_datagrams()
+        .build()
+        .generate_frame()
+        .write(&mut b)
+        .unwrap();
+    control.write_all(&b).await.unwrap();
+    H3 {
+        conn,
+        _control: control,
+        _ep: ep,
+    }
+}
+
+/// Sends the WebTransport CONNECT on a ready connection; the answer's
+/// `:status` and the request stream, left open (closing it would end an
+/// accepted session).
+async fn webtransport_connect(
+    h3: &H3,
+    address: &str,
+) -> (
+    String,
+    wtransport::quinn::SendStream,
+    wtransport::quinn::RecvStream,
+) {
+    use wtransport::proto::frame::{Frame, FrameKind};
+    use wtransport::proto::headers::Headers;
+    let (mut send, mut recv) = h3.conn.open_bi().await.unwrap();
+    let origin = format!("https://{address}");
+    let h: Headers = [
+        (":method", "CONNECT"),
+        (":scheme", "https"),
+        (":protocol", "webtransport"),
+        (":authority", address),
+        (":path", "/neo/v1"),
+        ("origin", origin.as_str()),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let mut b = Vec::new();
+    h.generate_frame().write(&mut b).unwrap();
+    send.write_all(&b).await.unwrap();
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let mut rest = &data[..];
+        if let Ok(Some(f)) = Frame::read(&mut rest) {
+            assert!(
+                matches!(f.kind(), FrameKind::Headers),
+                "the answer starts with HEADERS, not {:?}",
+                f.kind()
+            );
+            let headers = Headers::with_frame(&f).unwrap();
+            let status = headers.as_ref().get(":status").cloned().unwrap_or_default();
+            return (status, send, recv);
+        }
+        let n = tokio::time::timeout(Duration::from_secs(5), recv.read(&mut chunk))
+            .await
+            .expect("an answer to the CONNECT in time")
+            .unwrap()
+            .expect("the stream ended before the answer's HEADERS");
+        data.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Production admission (no test knobs): one per-IP bucket of
+/// `DEFAULT_CONNECT_BURST` tokens refilled at `DEFAULT_CONNECT_RATE` per
+/// second, shared by WebTransport CONNECTs and relay upgrades.
+///
+/// The test does not race the clock. Every TLS and QUIC handshake is done
+/// before the first token is spent (they take none). The window from just
+/// before the first request to the last answer is measured, and the refill
+/// it allows is counted instead of hoped away: the bucket admits at least
+/// the burst, and at most the burst plus the whole tokens refilled in the
+/// window. `EXTRA` more requests than the burst go out, so a refusal is
+/// certain unless that window reaches `EXTRA / rate` (5 s).
+///
+/// The last requests are sent at once from their own tasks, released by one
+/// barrier, so admission checks really do run concurrently (the limiter must
+/// not refill an interval twice when their instants arrive out of order).
+/// The client's mapping of a refusal to `HttpStatus(429)` is covered with the
+/// test knobs in `tests/relay.rs`.
 #[test]
 fn default_connection_burst_is_shared_by_webtransport_and_relay() {
+    use neo_server::quic::{DEFAULT_CONNECT_BURST, DEFAULT_CONNECT_RATE};
+    const EXTRA: usize = 10;
     let bin = start(&[]);
-    let port = bin.port.to_string();
-    let address = format!("127.0.0.1:{port}");
+    let address = format!("127.0.0.1:{}", bin.port);
+    let burst = DEFAULT_CONNECT_BURST as usize;
+    assert_eq!(
+        (DEFAULT_CONNECT_RATE, burst),
+        (2.0, 10),
+        "the production defaults"
+    );
     rt().block_on(async {
+        // Every handshake first; none of them takes a token (a dial that
+        // stops at the unknown certificate never sends its request).
         let pin = match dial(&address, &DialOptions::default()).await {
             Err(Error::UntrustedCertificate { sha256, .. }) => sha256,
             other => panic!("expected development certificate: {:?}", other.map(|_| ())),
         };
+        let h3 = h3_conn(bin.port).await;
+        let relays =
+            futures_util::future::join_all((0..burst - 2 + EXTRA).map(|_| relay_conn(&address)))
+                .await;
+
         let started = Instant::now();
-        let direct = dial(
+        // WebTransport spends the first token of the fresh bucket.
+        let (status, _wt_send, _wt_recv) = webtransport_connect(&h3, &address).await;
+        assert_eq!(status, "200", "WebTransport is admitted on a fresh bucket");
+        // The Rust client's relay dial spends the second.
+        let client = dial(
             &address,
             &DialOptions {
-                mode: DialMode::WebTransport,
+                mode: DialMode::Relay,
                 pinned_cert_sha256: vec![pin],
                 timeout: Duration::from_secs(3),
                 ..DialOptions::default()
             },
         )
         .await
-        .expect("WebTransport is admitted on a fresh bucket");
-        assert_eq!(direct.session.transport(), Transport::WebTransport);
-        let relay = DialOptions {
-            mode: DialMode::Relay,
-            pinned_cert_sha256: vec![pin],
-            timeout: Duration::from_secs(3),
-            ..DialOptions::default()
-        };
-        for attempt in 1..=10 {
-            let result = dial(&address, &relay).await;
-            if attempt < 10 {
-                assert_eq!(result.unwrap().session.transport(), Transport::Relay);
-            } else {
-                assert!(
-                    matches!(result, Err(Error::HttpStatus(429))),
-                    "relay attempt {attempt} must share the WebTransport bucket: {result:?}"
-                );
-            }
+        .expect("the client's relay dial is admitted inside the burst");
+        assert_eq!(client.session.transport(), Transport::Relay);
+        // The rest at once.
+        let go = std::sync::Arc::new(tokio::sync::Barrier::new(relays.len()));
+        let tasks: Vec<_> = relays
+            .into_iter()
+            .map(|mut conn| {
+                let (go, address) = (go.clone(), address.clone());
+                tokio::spawn(async move {
+                    go.wait().await;
+                    let status = relay_upgrade(&mut conn, &address).await;
+                    (status, conn)
+                })
+            })
+            .collect();
+        let mut statuses = Vec::new();
+        let mut _open = Vec::new();
+        for t in tasks {
+            let (status, conn) = t.await.unwrap();
+            statuses.push(status);
+            _open.push(conn);
         }
+        let window = started.elapsed();
+
         assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "a default token could refill"
+            statuses.iter().all(|s| *s == 101 || *s == 429),
+            "every relay upgrade is admitted or refused for its rate: {statuses:?}"
+        );
+        let refused = statuses.iter().filter(|s| **s == 429).count();
+        // WebTransport and the client, then the raw upgrades.
+        let admitted = 2 + statuses.len() - refused;
+        let refilled = (window.as_secs_f64() * DEFAULT_CONNECT_RATE).floor() as usize;
+        assert!(
+            admitted >= burst,
+            "the whole burst is admitted: {admitted} of {} ({statuses:?})",
+            burst + EXTRA
+        );
+        assert!(
+            admitted <= burst + refilled,
+            "WebTransport and the relay share one bucket: {admitted} admitted, more than the \
+             burst of {burst} and the {refilled} token(s) refilled in {window:?} ({statuses:?})"
+        );
+        assert!(
+            refused >= 1,
+            "the requests past the burst are refused: none was in {window:?} ({statuses:?})"
         );
     });
 }

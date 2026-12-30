@@ -192,6 +192,11 @@ impl IpLimiter {
             });
         }
         let b = st.buckets.entry(ip).or_insert((self.burst, now));
+        // Callers read the clock before taking the lock, so a call can arrive
+        // with an instant older than the bucket's: it refills nothing and
+        // leaves the bucket's time alone. Moving the time back would refill
+        // the same interval twice on the next call and admit too many.
+        let now = now.max(b.1);
         b.0 = (b.0 + now.duration_since(b.1).as_secs_f64() * self.rate).min(self.burst);
         b.1 = now;
         if b.0 < 1.0 {
@@ -279,5 +284,26 @@ mod tests {
         // After a quiet minute both are full again and are dropped.
         assert!(l.allow(b, t0 + Duration::from_secs(120)));
         assert_eq!(l.tracked(), 1);
+    }
+
+    /// Concurrent callers read the clock before the lock, so the instants can
+    /// reach the bucket out of order. A late, older instant must not refill
+    /// an interval twice.
+    #[test]
+    fn an_older_instant_does_not_refill_twice() {
+        let l = IpLimiter::new(2.0, 3);
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert!([(); 3].iter().all(|_| l.allow(a, t0)));
+        assert!(l.allow(a, at(500)), "one token after 0.5 s");
+        // A caller that read the clock at 100 ms gets the lock now.
+        assert!(!l.allow(a, at(100)), "the bucket is empty");
+        // 700 ms: 0.2 s since the last refill, 0.4 of a token.
+        assert!(
+            !l.allow(a, at(700)),
+            "the 100..500 ms interval refilled twice"
+        );
+        assert!(l.allow(a, at(1000)), "a full token at 1 s");
     }
 }
