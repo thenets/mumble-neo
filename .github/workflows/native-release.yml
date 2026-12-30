@@ -326,11 +326,13 @@ jobs:
           ref: ${{ needs.meta.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+          # scripts/lib: native.sh sources scripts/lib/safe-rm.sh.
           sparse-checkout: |
             core
             proto
             dotnet/scripts
             macos/Sources/COpus
+            scripts/lib
       - name: Rust (libneo, the client core) for the Windows targets
         run: |
           set -euo pipefail
