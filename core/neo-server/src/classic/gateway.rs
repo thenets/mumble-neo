@@ -489,11 +489,31 @@ pub fn listen_both(
     let (host, port) = addr
         .rsplit_once(':')
         .ok_or_else(|| format!("{flag} {addr:?}: missing port in address"))?;
-    let bind_host = if host.is_empty() {
-        "0.0.0.0"
-    } else {
-        host.trim_start_matches('[').trim_end_matches(']')
-    };
+    // Every interface: IPv6 and IPv4 on each socket, as Go's listenBoth.
+    if let Some(want) = crate::server::wildcard_port(addr) {
+        let mut attempt = 0;
+        loop {
+            let ln = crate::server::bind_any(want, socket2::Type::STREAM)
+                .map_err(|e| format!("listen tcp {addr}: {e}"))?;
+            let p = ln
+                .local_addr()
+                .ok()
+                .and_then(|a| a.as_socket())
+                .map(|a| a.port())
+                .ok_or("listen tcp: no local address")?;
+            match crate::server::bind_any(p, socket2::Type::DGRAM) {
+                Ok(u) => return Ok((ln.into(), u.into())),
+                Err(e) => {
+                    drop(ln);
+                    if want != 0 || attempt >= 20 {
+                        return Err(format!("listen udp {addr}: {e}"));
+                    }
+                }
+            }
+            attempt += 1;
+        }
+    }
+    let bind_host = host.trim_start_matches('[').trim_end_matches(']');
     let tcp_addr = if bind_host.contains(':') {
         format!("[{bind_host}]:{port}")
     } else {

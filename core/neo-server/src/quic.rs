@@ -187,8 +187,17 @@ impl Server {
     /// Binds the UDP socket and starts accepting on a runtime of its own.
     pub fn start(opts: Options) -> Result<Server, String> {
         let tls = crate::certs::quic_tls_config(opts.certs.clone())?;
-        let cfg = ServerConfig::builder()
-            .with_bind_address(opts.listen)
+        let builder = ServerConfig::builder();
+        // The IPv6 wildcard (what `-listen :8443` binds when the host has
+        // IPv6) takes IPv4 too, whatever the host's IPV6_V6ONLY default, as
+        // Go's listener does.
+        let builder = match opts.listen {
+            SocketAddr::V6(a) if a.ip().is_unspecified() => {
+                builder.with_bind_address_v6(a, wtransport::config::Ipv6DualStackConfig::Allow)
+            }
+            a => builder.with_bind_address(a),
+        };
+        let cfg = builder
             .with_custom_tls(tls)
             .max_idle_timeout(Some(opts.idle_timeout))
             .map_err(|e| e.to_string())?

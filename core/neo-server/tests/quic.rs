@@ -215,6 +215,27 @@ fn a_pinned_client_opens_a_session_and_streams_and_datagrams_work() {
     assert_eq!(f.server.as_ref().unwrap().unauthenticated(), 0);
 }
 
+/// The IPv6 wildcard, what `-listen :8443` binds, takes IPv4 sessions too
+/// (Go listens on both families), whatever the host's IPV6_V6ONLY default.
+#[test]
+fn the_ipv6_wildcard_accepts_ipv4_and_ipv6_sessions() {
+    let f = Fixture::start(|o| o.listen = "[::]:0".parse().unwrap());
+    rt().block_on(async {
+        for host in ["127.0.0.1", "[::1]"] {
+            let cfg = ClientConfig::builder()
+                .with_bind_default()
+                .with_server_certificate_hashes(f.certs.hashes().into_iter().map(Sha256Digest::new))
+                .build();
+            let ep = Endpoint::client(cfg).unwrap();
+            let url = format!("https://{host}:{}/neo/v1", f.addr.port());
+            tokio::time::timeout(Duration::from_secs(5), ep.connect(url.as_str()))
+                .await
+                .unwrap_or_else(|_| panic!("{url}: timed out"))
+                .unwrap_or_else(|e| panic!("{url}: {e}"));
+        }
+    });
+}
+
 #[test]
 fn the_server_opens_a_uni_stream_with_its_kind_byte() {
     let handler: Handler = Arc::new(|s: Arc<Session>| {

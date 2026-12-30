@@ -65,6 +65,9 @@ pub struct UdpServer {
     pings: IpLimiter,
     info: PingInfo,
     closed: AtomicBool,
+    /// An IPv6 (dual-stack) socket: IPv4 peers are sent to as mapped
+    /// addresses (Go's WriteToUDP does the same).
+    v6: bool,
 }
 
 /// An address as the maps keep it: an IPv4-mapped IPv6 address as IPv4.
@@ -72,9 +75,20 @@ pub fn canonical(a: SocketAddr) -> SocketAddr {
     SocketAddr::new(a.ip().to_canonical(), a.port())
 }
 
+/// `to` in the socket's family: an IPv4 address as IPv4-mapped IPv6 on an
+/// IPv6 socket, which cannot send to an IPv4 address as such.
+fn on_socket(to: SocketAddr, v6: bool) -> SocketAddr {
+    match to.ip() {
+        IpAddr::V4(ip) if v6 => SocketAddr::new(IpAddr::V6(ip.to_ipv6_mapped()), to.port()),
+        _ => to,
+    }
+}
+
 impl UdpServer {
     pub fn new(sock: UdpSocket, info: PingInfo) -> Arc<UdpServer> {
+        let v6 = sock.local_addr().is_ok_and(|a| a.is_ipv6());
         Arc::new(UdpServer {
+            v6,
             sock: Arc::new(sock),
             maps: RwLock::new(Maps::default()),
             trial: IpLimiter::new(TRIAL_RATE, TRIAL_BURST),
@@ -139,7 +153,7 @@ impl UdpServer {
 
     /// Sends one packet (never blocks; a full socket buffer drops it).
     pub fn send(&self, b: &[u8], to: SocketAddr) {
-        let _ = self.sock.try_send_to(b, to);
+        let _ = self.sock.try_send_to(b, on_socket(to, self.v6));
     }
 
     /// Stops [`serve`](Self::serve).

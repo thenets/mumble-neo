@@ -39,12 +39,51 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
-/// `host:port` of a `-listen` value; Go's `:8443` means every interface.
-pub fn bind_addr(listen: &str) -> String {
-    if listen.starts_with(':') {
-        format!("0.0.0.0{listen}")
+/// The port of a listen address that names every interface: an empty host
+/// (`:8443`) or the IPv6 wildcard (`[::]:8443`). Go listens on both address
+/// families for these.
+pub fn wildcard_port(listen: &str) -> Option<u16> {
+    let (host, port) = listen.rsplit_once(':')?;
+    if host.is_empty() || host == "[::]" {
+        port.parse().ok()
     } else {
-        listen.to_string()
+        None
+    }
+}
+
+/// A socket on every interface, as Go's `net.Listen` makes one for `:port`:
+/// IPv6 with IPV6_V6ONLY off, so IPv4 peers arrive as mapped addresses on
+/// the same socket, whatever the host's default; IPv4 alone on a host
+/// without IPv6.
+pub fn bind_any(port: u16, ty: socket2::Type) -> std::io::Result<socket2::Socket> {
+    use socket2::{Domain, Socket};
+    let stream = ty == socket2::Type::STREAM;
+    let open = |domain: Domain, addr: std::net::SocketAddr, dual: bool| {
+        let s = Socket::new(domain, ty, None)?;
+        if dual {
+            s.set_only_v6(false)?;
+        }
+        // As std's listeners (and Go's) do on Unix: a restart can bind the
+        // port while old connections are in TIME_WAIT.
+        #[cfg(unix)]
+        if stream {
+            s.set_reuse_address(true)?;
+        }
+        s.bind(&addr.into())?;
+        if stream {
+            s.listen(1024)?;
+        }
+        Ok::<_, std::io::Error>(s)
+    };
+    let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port));
+    match open(Domain::IPV6, v6, true) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Err(e),
+        Err(_) => open(
+            Domain::IPV4,
+            std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)),
+            false,
+        ),
     }
 }
 
@@ -200,9 +239,14 @@ impl Responder for Handler {
     }
 }
 
+/// The TCP listener of a `-listen` value: `:8443` takes IPv6 and IPv4
+/// (Go: `net.Listen("tcp", ":8443")`), a named host only its own address.
 pub fn bind(listen: &str) -> Result<TcpListener, String> {
-    let addr = bind_addr(listen);
-    TcpListener::bind(&addr).map_err(|e| format!("listen {addr}: {e}"))
+    match wildcard_port(listen) {
+        Some(port) => bind_any(port, socket2::Type::STREAM).map(TcpListener::from),
+        None => TcpListener::bind(listen),
+    }
+    .map_err(|e| format!("listen {listen}: {e}"))
 }
 
 /// Accept connections forever.
@@ -919,10 +963,19 @@ mod tests {
         assert_ne!(pem, std::fs::read(dir.path().join(DEV_CERT_FILE)).unwrap());
     }
 
+    /// Go's `net.Listen("tcp", ":8443")` takes IPv6 and IPv4 on one
+    /// dual-stack socket; an explicit IPv4 host stays IPv4 only.
     #[test]
-    fn bind_addr_like_go() {
-        assert_eq!(bind_addr(":8443"), "0.0.0.0:8443");
-        assert_eq!(bind_addr("127.0.0.1:9"), "127.0.0.1:9");
+    fn an_empty_host_listens_on_ipv6_and_ipv4_like_go() {
+        let l = bind(":0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        for host in ["127.0.0.1", "::1"] {
+            let addr = std::net::SocketAddr::new(host.parse().unwrap(), port);
+            TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+                .unwrap_or_else(|e| panic!("connect {addr}: {e}"));
+        }
+        let v4 = bind("127.0.0.1:0").unwrap();
+        assert!(v4.local_addr().unwrap().is_ipv4());
     }
 
     #[test]

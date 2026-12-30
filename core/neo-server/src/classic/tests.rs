@@ -373,6 +373,51 @@ fn udp_server_browser_ping() {
     });
 }
 
+/// `-mumble-classic-listen :64738` takes IPv6 and IPv4 on both sockets, as
+/// Go's `listenBoth` does, and a server browser on either family gets its
+/// answer: an IPv4 sender on the dual-stack UDP socket included.
+#[test]
+fn classic_listen_with_an_empty_host_answers_ipv6_and_ipv4() {
+    rt().block_on(async {
+        let (tcp, udp) = super::gateway::listen_both("-mumble-classic-listen", ":0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        udp.set_nonblocking(true).unwrap();
+        let u = UdpServer::new(
+            tokio::net::UdpSocket::from_std(udp).unwrap(),
+            PingInfo {
+                users: Some(Arc::new(|| 2)),
+                max_users: 5,
+                max_bandwidth: 82000,
+                limits: None,
+            },
+        );
+        tokio::spawn(u.clone().serve());
+        for (i, host) in ["127.0.0.1", "::1"].into_iter().enumerate() {
+            let ip: std::net::IpAddr = host.parse().unwrap();
+            let to = SocketAddr::new(ip, port);
+            std::net::TcpStream::connect_timeout(&to, Duration::from_secs(2))
+                .unwrap_or_else(|e| panic!("tcp {to}: {e}"));
+            let sock = tokio::net::UdpSocket::bind(SocketAddr::new(ip, 0))
+                .await
+                .unwrap();
+            sock.connect(to).await.unwrap();
+            let stamp = 70 + i as u64;
+            let mut q = [0u8; 12];
+            q[4..].copy_from_slice(&stamp.to_le_bytes());
+            sock.send(&q).await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let n = tokio::time::timeout(Duration::from_secs(2), sock.recv(&mut buf))
+                .await
+                .unwrap_or_else(|_| panic!("udp {to}: no answer"))
+                .unwrap();
+            let (p, _) = wire::decode_unconnected_ping(&buf[..n], Direction::ToClient).unwrap();
+            assert_eq!(p.timestamp, stamp);
+            assert_eq!(p.user_count, 2);
+        }
+        u.close();
+    });
+}
+
 /// Mumble frame numbers never go backwards for a speaker, whatever the neo
 /// sequence numbers do (Go: `rxSender.advance`).
 #[test]

@@ -18,6 +18,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 getrandom = "0.3"
 # HTTP/3 + WebTransport on UDP (the vendored wtransport, as neo-transport uses it).
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net", "io-util", "signal"] }
+# Dual-stack listeners: IPV6_V6ONLY off before bind, as Go's net.Listen
+# sets it (std and tokio cannot).
+socket2 = "0.6"
 # HTTP/2 on the TCP listener (Go: net/http's bundled h2, ALPN "h2").
 h2 = "0.4"
 http = "1"
