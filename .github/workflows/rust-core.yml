@@ -10,13 +10,9 @@ on:
       - "server/go.mod"
       - "server/go.sum"
       - "server/cmd/mumble-neo/**"
-      - "server/internal/wire/**"
-      - "server/internal/e2ee/**"
-      - "server/internal/transport/**"
-      - "server/internal/session/**"
-      - "server/internal/libneo/**"
-      - "server/internal/vp9/**"
-      - "server/internal/netimpair/**"
+      # The Go reference and the comparators that run it against Rust.
+      - "server/internal/**"
+      - "server/test/**"
       - "web/package-lock.json"
       - "web/integration/run.sh"
       - "Dockerfile"
@@ -67,6 +63,7 @@ jobs:
             dotnet/scripts
             server/internal
             server/cmd/mumble-neo
+            server/test
       # The Rust of the production image (Dockerfile RUST_VERSION) and of
       # ci.yaml. The server folds names with std's Unicode case data, which
       # must stay Go's (tests/names.rs); a newer std adds case pairs Go lacks.
@@ -107,6 +104,21 @@ jobs:
           core/interop/live.sh
       - name: Compare the selected servers with the same protocol clients
         run: bash scripts/rust-port/server-parity-gate.sh server/bin/mumble-neo core/target/release/mumble-neo
+      # The Go reference's own integration suite against the Rust binary:
+      # every test starts the binary as a child process (neotest/binary.go);
+      # the four that read Go relay internals skip (docs/rust-port/parity.md).
+      - name: Go integration suite against the Rust server
+        working-directory: server
+        env:
+          NEO_SERVER_BIN: ${{ github.workspace }}/core/target/release/mumble-neo
+        run: go test -count=1 -p 1 ./test/integration/
+      # Data written by one implementation read and rewritten by the other,
+      # both ways: neo.db (every schema fixture, refused and failed
+      # migrations) and the ACME cache. The Rust halves skip without these.
+      - name: Round-trip the database and the ACME cache between Go and Rust
+        run: |
+          bash scripts/rust-port/store-roundtrip.sh
+          bash scripts/rust-port/acme-cache-roundtrip.sh
       - name: Compare HTTP payloads and framing on the selected servers
         env:
           PARITY_REF_BIN: ${{ github.workspace }}/server/bin/mumble-neo
@@ -167,7 +179,8 @@ jobs:
       - name: Build the Rust shared library
         shell: bash
         run: |
-          rustup default stable
+          rustup toolchain install 1.98 --profile minimal --no-self-update
+          rustup default 1.98
           rustup target add "${{ matrix.target }}"
           dotnet/scripts/libneo-rs.sh "${{ matrix.rid }}"
 
@@ -210,8 +223,9 @@ jobs:
             dotnet/scripts
       - name: Install Rust targets and the pinned watchOS toolchain
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          # The release's pinned Rust (native-release RUST_VERSION).
+          rustup toolchain install 1.98 --profile minimal --no-self-update
+          rustup default 1.98
           rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
           watch_toolchain=$(awk -F'"' '/^channel =/ { print $2 }' core/watch/rust-toolchain.toml)
           rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src --no-self-update
