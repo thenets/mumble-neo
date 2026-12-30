@@ -73,19 +73,42 @@ var usernamePatterns = []string{
 
 func hx(s string) string { return hex.EncodeToString([]byte(s)) }
 
+var nameFixtureDir = filepath.Join("testdata", "names")
+
 func TestRegenerateNameFixtures(t *testing.T) {
 	if os.Getenv("NEO_UPDATE_FIXTURES") == "" {
 		t.Skip("set NEO_UPDATE_FIXTURES=1 to regenerate testdata/names")
 	}
-	dir := filepath.Join("testdata", "names")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(nameFixtureDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write := func(name string, b *bytes.Buffer) {
-		if err := os.WriteFile(filepath.Join(dir, name), b.Bytes(), 0o644); err != nil {
+	for name, b := range nameFixtures() {
+		if err := os.WriteFile(filepath.Join(nameFixtureDir, name), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// The committed fixtures are what this Go reference produces now: a Go
+// upgrade that changes unicode.SimpleFold, or a change to SanitiseName,
+// sameName, the username regex or normLinkCode, fails here until the
+// fixtures (and with them the Rust tests that read them) follow.
+func TestNameFixturesAreCurrent(t *testing.T) {
+	for name, want := range nameFixtures() {
+		got, err := os.ReadFile(filepath.Join(nameFixtureDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("testdata/names/%s is stale: regenerate it (see the top of parity_fixtures_test.go)", name)
+		}
+	}
+}
+
+// nameFixtures: every file of testdata/names, by name.
+func nameFixtures() map[string][]byte {
+	out := map[string][]byte{}
+	write := func(name string, b *bytes.Buffer) { out[name] = b.Bytes() }
 
 	var san bytes.Buffer
 	for _, n := range nameCorpus {
@@ -148,4 +171,5 @@ func TestRegenerateNameFixtures(t *testing.T) {
 		fmt.Fprintf(&lc, "%s\t%s\n", hx(c), hx(normLinkCode(c)))
 	}
 	write("link_code.tsv", &lc)
+	return out
 }
