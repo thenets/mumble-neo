@@ -95,6 +95,9 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   JOBS: "2"
+  # The Rust of the Windows cross-build, as in ci.yaml. A newer std links
+  # -lsynchronization on windows-gnullvm, which Zig's MinGW does not ship.
+  RUST_VERSION: "1.98"
 
 jobs:
   meta:
@@ -336,8 +339,8 @@ jobs:
       - name: Rust (libneo, the client core) for the Windows targets
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
           rustup target add aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
       - name: Install Zig 0.15.2
         run: &install-zig |
