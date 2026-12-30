@@ -4148,12 +4148,14 @@ async fn camera_caps_and_unwatch(f: &Fixture) {
     // camera's -max-camera-bandwidth of 2 Mbit/s (1, 1.4, 2 Mbit/s).
     let cam = start_camera(&mut a, 3).await;
 
-    // A bitrate cap of 1.2 Mbit/s: temporal layer 0 only.
-    b.ok(watch_cam(sa, true, 0, 1_200_000)).await;
+    // Watched under a frame rate cap of 15 fps: temporal layers 0 and 1.
+    b.ok(watch_cam(sa, true, 15, 0)).await;
     let up = camera_gop(&a, cam, 1, 0, &[2, 1, 0, 2, 1, 0]).await;
     let mut d = Down::accept(&b).await;
     assert_eq!(d.next().await, Some((0, 0)));
+    assert_eq!(d.next().await, Some((1, 2)));
     assert_eq!(d.next().await, Some((0, 3)));
+    assert_eq!(d.next().await, Some((1, 5)));
     assert_eq!(d.next().await, Some((0, 6)));
     fin(up).await;
     assert_eq!(
@@ -4162,35 +4164,34 @@ async fn camera_caps_and_unwatch(f: &Fixture) {
         "the GOP's end ends the viewer's stream"
     );
 
-    // A frame rate cap of 15 fps instead: temporal layers 0 and 1, from the
-    // next keyframe.
-    b.ok(watch_cam(sa, true, 15, 0)).await;
+    // The next GOP at the same cap; then a bitrate cap of 1.2 Mbit/s
+    // (temporal layer 0 only) in the middle of it: at once.
     let mut up = camera_gop(&a, cam, 2, 10, &[2, 1, 0]).await;
     let mut d = Down::accept(&b).await;
     assert_eq!(d.gop, 2);
     assert_eq!(d.next().await, Some((0, 10)));
     assert_eq!(d.next().await, Some((1, 12)));
     assert_eq!(d.next().await, Some((0, 13)));
-
-    // Lowered in the middle of the GOP: at once.
-    b.ok(watch_cam(sa, true, 10, 0)).await;
+    b.ok(watch_cam(sa, true, 0, 1_200_000)).await;
     more_deltas(&mut up, 14, &[2, 1, 0]).await;
     assert_eq!(d.next().await, Some((0, 16)));
-    // No cap: everything, from the next keyframe.
+
+    // No cap: a raised cap is reached by up steps after a calm period (Go
+    // forwarder.up, 5 s), not at the next keyframe; frames sent back to back
+    // stay on temporal layer 0.
     b.ok(watch_cam(sa, true, 0, 0)).await;
     more_deltas(&mut up, 17, &[1, 0]).await;
     assert_eq!(d.next().await, Some((0, 18)));
     fin(up).await;
-    let mut up = camera_gop(&a, cam, 3, 20, &[2, 1]).await;
+    let mut up = camera_gop(&a, cam, 3, 20, &[2, 1, 0]).await;
     let mut d = Down::accept(&b).await;
     assert_eq!(d.next().await, Some((0, 20)));
-    assert_eq!(d.next().await, Some((2, 21)));
-    assert_eq!(d.next().await, Some((1, 22)));
+    assert_eq!(d.next().await, Some((0, 23)));
 
     // Unwatched in the middle of a GOP: the stream ends at once, nothing
     // more arrives, and no new GOP opens a stream.
     b.ok(watch_cam(sa, false, 0, 0)).await;
-    more_deltas(&mut up, 23, &[0, 0]).await;
+    more_deltas(&mut up, 24, &[0, 0]).await;
     ends_within(&mut d, 2000).await;
     fin(up).await;
     let up = camera_gop(&a, cam, 4, 30, &[0]).await;
