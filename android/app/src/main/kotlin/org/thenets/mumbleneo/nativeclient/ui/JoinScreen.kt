@@ -1,5 +1,6 @@
 package org.thenets.mumbleneo.nativeclient.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,7 +25,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -56,11 +57,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,10 +75,20 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import org.thenets.mumbleneo.R
 import org.thenets.mumbleneo.core.Address
 import org.thenets.mumbleneo.nativeclient.AppState
 import org.thenets.mumbleneo.nativeclient.PhoneActions
 import org.thenets.mumbleneo.nativeclient.TrustPrompt
+
+/** The launcher icon's two layers (108 dp, the middle 72 dp showing), in a rounded tile. */
+@Composable
+private fun Logo() {
+    Box(Modifier.size(72.dp).clip(RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+        Image(painterResource(R.mipmap.ic_launcher_background), null, Modifier.requiredSize(108.dp))
+        Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.requiredSize(108.dp))
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,11 +155,7 @@ internal fun JoinScreen(state: AppState, actions: PhoneActions) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                Modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xff747fff), Accent))),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.GraphicEq, null, Modifier.size(37.dp), tint = Color.White) }
+            Logo()
             Text("Join a Server", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text("Voice chat with end-to-end encryption.", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)

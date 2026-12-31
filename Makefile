@@ -251,9 +251,10 @@ integration-race: test-race ## Run the Go reference tests under the race detecto
 #
 # The app icon and the tray and badge icons every native app uses (the Linux
 # and Windows trays, the Flatpak and AppImage, dist.toml), committed. Rendered
-# from the join screen's logo by Playwright's Chromium, from web/node_modules.
+# from design/icons/art.mjs by Playwright's Chromium, from web/node_modules.
+# The Tauri app keeps its own copies: run desktop-tauri-icons after it.
 .PHONY: app-icons
-app-icons: web/node_modules ## Regenerate design/icons (the app icon, tray and badges) from the join screen's logo (committed)
+app-icons: web/node_modules ## Regenerate design/icons (the app icon, tray and badges) from design/icons/art.mjs (committed; then make desktop-tauri-icons)
 	node design/icons/icons.mjs
 
 # --- desktop app, Tauri (desktop-tauri/, docs/desktop-tauri.md) ---------------------
@@ -278,7 +279,7 @@ DESKTOP_TAURI_TEST_PORT ?=
 # xvfb-run when there is no display to draw on (CI already wraps it: no double wrap).
 DESKTOP_XVFB = $(if $(DISPLAY),,$(shell command -v xvfb-run >/dev/null && echo xvfb-run -a))
 
-.PHONY: desktop-tauri desktop-tauri-assets desktop-tauri-run desktop-tauri-dist desktop-tauri-test
+.PHONY: desktop-tauri desktop-tauri-icons desktop-tauri-assets desktop-tauri-run desktop-tauri-dist desktop-tauri-test
 # The picker page, as the Tauri app serves it (frontendDist desktop-tauri/out,
 # tauri.conf.json's beforeBuildCommand): picker.html, .css, .js as they are,
 # and its logo in icons/. The build embeds it, so it has to exist first.
@@ -286,6 +287,16 @@ desktop-tauri-assets:
 	mkdir -p desktop-tauri/out/icons
 	cp desktop-tauri/picker/picker.html desktop-tauri/picker/picker.css desktop-tauri/picker/picker.js desktop-tauri/out/
 	cp design/icons/app-icons/icon.png desktop-tauri/out/icons/icon.png
+
+# `tauri icon` also writes Store, Android and iOS sets, so it writes to target/
+# (git-ignored) and only the files the app uses are copied. 32x32.png is the
+# shared small drawing (a heavier mark); tray/ holds copies of app-icons/.
+desktop-tauri-icons: ## Tauri desktop app: regenerate desktop-tauri/icons from design/icons (committed)
+	mkdir -p desktop-tauri/target/icons
+	cd desktop-tauri && $(TAURI_CLI) icon ../design/icons/icon.svg -o target/icons
+	cd desktop-tauri/target/icons && cp 128x128.png 128x128@2x.png icon.png icon.icns icon.ico ../../icons/
+	cp design/icons/app-icons/tray-idle.png desktop-tauri/icons/32x32.png
+	cp design/icons/app-icons/tray-*.png design/icons/app-icons/badge-*.png desktop-tauri/icons/tray/
 
 desktop-tauri: desktop-tauri-assets ## Tauri desktop app: the picker page, then a debug build in desktop-tauri/target/debug
 	cd desktop-tauri && $(CARGO_ENV) $(CARGO) build --locked
@@ -512,8 +523,12 @@ ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutr
 		[ "$$rc" = 0 ] || { echo "ios-test: MumbleNeoTests failed (xcodebuild exit $$rc); see $$log"; exit 1; }; \
 	fi
 
-ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.appiconset from the Android art (committed; needs web/node_modules for Playwright)
+ios-icons: ## Native iOS app: regenerate the iPhone and Watch app icons and the join screen's logo from design/icons/art.mjs (committed; needs web/node_modules for Playwright)
 	node ios/scripts/icons.mjs
+
+.PHONY: macos-icon
+macos-icon: ## Native macOS app: rebuild macos/Resources/AppIcon.icns from design/icons/icon.icns (committed; run after make app-icons)
+	node macos/scripts/icon.mjs
 
 # The simulator suite (ios/test/e2e-voice.mjs): the app in its test mode
 # against a server run.sh starts and headless Chromium web clients, on two

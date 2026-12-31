@@ -179,11 +179,10 @@ struct JoinScreen: View {
 
     var header: some View {
         VStack(spacing: 10) {
-            Image(systemName: "waveform")
-                .font(.system(size: 34, weight: .semibold))
-                .foregroundStyle(.white)
+            Image("Logo")
+                .resizable()
                 .frame(width: 72, height: 72)
-                .background(Neo.accent.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .accessibilityHidden(true)
             Text("Join a Server").font(.title.weight(.bold))
             Text("Voice chat with end-to-end encryption.").font(.subheadline).foregroundStyle(.secondary)

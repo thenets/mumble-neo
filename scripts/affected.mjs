@@ -115,9 +115,12 @@ const REAL = {
 // from design/icons/app-icons/.
 const DESKTOP = { 'desktop-tauri-test': 'desktop-tauri/test/smoke.mjs' }
 // The shared app art (design/icons/, committed): app-icons/ holds the Tauri
-// picker's logo and the tray icons the Windows and Linux apps build in. The
-// rest (icon.svg, icon.png for the Linux packages, the generator) no suite reads.
+// picker's logo and the icons the Windows and Linux apps build in. art.mjs is
+// the drawing itself: a web unit test (web/src/vista/logo.test.ts) compares the
+// web client's logo with it, through a computed import the graph cannot see.
+// The rest (icon.svg, icon.png for the Linux packages, the generator) no suite reads.
 const APP_ICONS = /^design\/icons\/app-icons\//
+const APP_ART = /^design\/icons\/art\.mjs$/
 const ANDROID = ['android-test', 'android-e2e']
 // The native macOS app (macos/, SwiftPM): gate suites, not make targets of the
 // same name. macos-unit is `make macos-test` (which builds libneo, the Rust
@@ -575,7 +578,9 @@ function select(files) {
     } else if (f.startsWith('web/')) {
       webFile(f, note, { appFake, appReal, labGraph, drivers, unit })
     } else if (APP_ICONS.test(f)) {
-      note(['desktop-tauri-test', ...WINDOWS_ALL, ...LINUX], 'shared app icons: the Tauri picker\'s logo, the Windows and Linux apps\' tray icons')
+      note(['desktop-tauri-test', ...WINDOWS_ALL, ...LINUX], 'shared app icons: the Tauri picker\'s logo, the Windows and Linux apps\' logo and tray icons')
+    } else if (APP_ART.test(f)) {
+      note(['web-test'], 'the logo\'s source: a web unit test compares the web client\'s logo with it')
     } else if (f.startsWith('desktop-tauri/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)

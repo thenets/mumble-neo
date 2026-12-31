@@ -12,7 +12,8 @@
 // aria-label / aria-labelledby is passed.
 
 import { useCallback, useId, useRef, type CSSProperties, type HTMLAttributes, type ReactNode, type Ref } from 'react'
-import { AppIcon, CaptionGlyph, CaptionGradient } from './icons'
+import { AppIcon } from './AppLogo'
+import { CaptionGlyph, CaptionGradient } from './icons'
 import { useGlassLeak } from './useGlassLeak'
 import { useTheme } from '../settings/theme'
 
@@ -63,7 +64,7 @@ export interface GlassWindowProps extends Omit<HTMLAttributes<HTMLElement>, 'tit
   title: ReactNode
   /** id of the title element (for a dialog's aria-labelledby); generated if absent. */
   titleId?: string
-  /** Title bar icon; default the app orb, null for none. */
+  /** Title bar icon; default the app icon, null for none. */
   icon?: ReactNode
   captions?: readonly CaptionKind[]
   onMinimize?: () => void

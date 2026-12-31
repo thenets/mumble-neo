@@ -53,8 +53,10 @@ signal available.
 ## icons/
 
 Unlike the prototypes, `icons/` is live: the app icon and the tray and badge
-icons the native apps build in, committed. `icon.svg` is the source (the join
-screen's microphone on the aurora tile); `icon.png` (512 px) goes into the
+icons the native apps build in, committed. `art.mjs` is the source: a glass
+microphone, white, on a solid blue tile (`#0B6BCB`) with a green glow in the
+lower left corner, and a flat, heavier version of it for 16 to 32 px.
+`icon.svg` is written from it; `icon.png` (512 px) goes into the
 Linux Flatpak and AppImage and onto dist.thenets.org (`dist.toml`);
 `app-icons/` holds the 256 px window icon (also the Tauri picker's logo), the
 `tray-<state>.png` icons the Windows and Linux apps ship, and the unread
@@ -62,7 +64,9 @@ badges; `icon.ico` and `icon.icns` wrap the same PNGs. `make app-icons`
 (`icons/icons.mjs`, Playwright from `web/node_modules`) renders them all
 again; run it only to change the art. The Android and iOS icons have their
 own generators (`android/scripts/icons.mjs`, `ios/scripts/icons.mjs`) that
-draw the same art.
+draw from the same `art.mjs`, and the macOS and Tauri apps keep copies made
+from `icons/`: after changing the art, run `make android-icons`,
+`make ios-icons`, `make macos-icon` and `make desktop-tauri-icons` too.
 
 ## Relationship to `web/src/`
 

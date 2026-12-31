@@ -2,8 +2,8 @@
 // Generates the apps' shared icons into design/icons/ (committed; run this
 // again only to change them): `make app-icons`, or `node design/icons/icons.mjs`.
 //
-//   icon.svg              the source: the join screen's logo (web/src/components/
-//                         JoinScreen.tsx MIC_PATH on the aurora glass tile, join.css)
+//   art.mjs               the source: the glass microphone on the blue tile
+//   icon.svg              the app icon, written from art.mjs
 //   icon.png              512x512: the Linux app (Flatpak, AppImage), dist.toml
 //   icon.ico              16-256 px, Windows (PNG entries)
 //   icon.icns             16-1024 px, macOS (PNG entries)
@@ -14,7 +14,7 @@
 //     badge-<n>.png       a taskbar overlay for 1-9 and 9+ unread
 //
 // The Android and iOS icons (android/scripts/icons.mjs, ios/scripts/icons.mjs)
-// draw the same art; desktop-tauri/icons is the Tauri app's own set (its tray/
+// draw the same art, from art.mjs; desktop-tauri/icons is the Tauri app's own set (its tray/
 // icons are copies of app-icons/).
 //
 // Rendered by Playwright's Chromium, so it draws exactly what a browser would;
@@ -27,46 +27,13 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { iconSvg } from './art.mjs'
+
 const out = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(out, '../..')
 const from = process.env.PLAYWRIGHT_FROM ? path.resolve(process.env.PLAYWRIGHT_FROM) : path.join(root, 'web')
 const { chromium } = createRequire(path.join(from, 'package.json'))('playwright')
 fs.mkdirSync(path.join(out, 'app-icons'), { recursive: true })
-
-// The join screen's microphone (a 40x40 viewBox).
-const MIC_PATH = 'M20 10.5a3.4 3.4 0 0 0-3.4 3.4v6.2a3.4 3.4 0 0 0 6.8 0v-6.2a3.4 3.4 0 0 0-3.4-3.4zM13.8 19.2a6.2 6.2 0 0 0 12.4 0M20 25.4v3.8M16.6 29.2h6.8'
-
-/** The app icon on a 1024 canvas; `dot` adds a status dot, `grey` the offline look. */
-function iconSvg({ dot = null, grey = false, small = false } = {}) {
-  // Small renders (tray, 16-32 px) get a heavier stroke and no inner bevel.
-  const stroke = small ? 2.6 : 1.7
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <defs>
-    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#aadcff"/><stop offset=".55" stop-color="#3c8cdc"/><stop offset="1" stop-color="#6ebeff"/>
-    </linearGradient>
-    <linearGradient id="sky" x1="0" y1="0" x2=".35" y2="1">
-      <stop offset="0" stop-color="#0a4560"/><stop offset=".5" stop-color="#0b3d3a"/><stop offset="1" stop-color="#062538"/>
-    </linearGradient>
-    <radialGradient id="aurora1" cx=".2" cy=".75" r=".6"><stop offset="0" stop-color="#76e2a0" stop-opacity=".55"/><stop offset="1" stop-color="#76e2a0" stop-opacity="0"/></radialGradient>
-    <radialGradient id="aurora2" cx=".9" cy=".05" r=".7"><stop offset="0" stop-color="#4ca8e8" stop-opacity=".8"/><stop offset="1" stop-color="#4ca8e8" stop-opacity="0"/></radialGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2=".6" y2=".8"><stop offset="0" stop-color="#fff" stop-opacity=".32"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/></linearGradient>
-    <filter id="grey"><feColorMatrix type="saturate" values="0.1"/><feComponentTransfer><feFuncA type="linear" slope=".85"/></feComponentTransfer></filter>
-  </defs>
-  <g ${grey ? 'filter="url(#grey)"' : ''}>
-    <rect x="40" y="40" width="944" height="944" rx="200" fill="url(#frame)"/>
-    <rect x="84" y="84" width="856" height="856" rx="160" fill="url(#sky)"/>
-    <rect x="84" y="84" width="856" height="856" rx="160" fill="url(#aurora1)"/>
-    <rect x="84" y="84" width="856" height="856" rx="160" fill="url(#aurora2)"/>
-    ${small ? '' : '<rect x="84" y="84" width="856" height="856" rx="160" fill="url(#shine)"/>'}
-    <rect x="84" y="84" width="856" height="856" rx="160" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="6"/>
-    <g transform="translate(512 512) scale(${small ? 30 : 26}) translate(-20 -20)">
-      <path d="${MIC_PATH}" fill="none" stroke="#fff" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round"/>
-    </g>
-  </g>
-  ${dot ? `<circle cx="790" cy="790" r="210" fill="${dot}" stroke="#062538" stroke-width="56"/>` : ''}
-</svg>`
-}
 
 function badgeSvg(label) {
   const size = label.length > 1 ? 300 : 380

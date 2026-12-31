@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// Generates the Android launcher icon (committed; run it again only to change
-// it): `make android-icons`, or `node android/scripts/icons.mjs`.
+// Generates the Android launcher icon and the one-colour mark (committed; run
+// it again only to change them): `make android-icons`, or
+// `node android/scripts/icons.mjs`.
 //
-// The art is the shared app art's (design/icons/icons.mjs, design/icons/
-// icon.svg): the join screen's microphone (web/src/components/JoinScreen.tsx
-// MIC_PATH) on the aurora sky, split into the two layers of an adaptive icon:
+// The art is the shared logo's (design/icons/art.mjs), the glass microphone on
+// the blue tile, split into the layers of an adaptive icon:
 //
-//   mipmap-<density>/ic_launcher_background.png   the sky and its auroras, full bleed
-//   mipmap-<density>/ic_launcher_foreground.png   the white microphone, inside the 66 dp safe zone
-//   mipmap-anydpi/ic_launcher.xml                 the adaptive icon (+ the mic as the monochrome layer)
+//   mipmap-<density>/ic_launcher_background.png   the blue tile, full bleed
+//   mipmap-<density>/ic_launcher_foreground.png   the glass mark, inside the 66 dp safe zone
+//   drawable/ic_launcher_monochrome.xml           the flat mark, for themed icons
+//   mipmap-anydpi/ic_launcher.xml                 the adaptive icon of those three
+//   drawable/ic_stat_mic.xml                      the flat mark, for the status bar
 //
 // 108 dp layers at mdpi..xxxhdpi. Rendered by Playwright's Chromium, as the
 // shared icons are, so it draws what a browser would. Playwright comes from
@@ -20,36 +22,62 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { MARK, glassMark, placeMark, tile, tileDefs } from '../../design/icons/art.mjs'
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const res = path.join(root, 'android/app/src/main/res')
 const from = process.env.PLAYWRIGHT_FROM ? path.resolve(process.env.PLAYWRIGHT_FROM) : path.join(root, 'web')
 const { chromium } = createRequire(path.join(from, 'package.json'))('playwright')
 
-const MIC_PATH = 'M20 10.5a3.4 3.4 0 0 0-3.4 3.4v6.2a3.4 3.4 0 0 0 6.8 0v-6.2a3.4 3.4 0 0 0-3.4-3.4zM13.8 19.2a6.2 6.2 0 0 0 12.4 0M20 25.4v3.8M16.6 29.2h6.8'
-
 // One 108x108 viewBox per layer (1 unit = 1 dp).
+//
+// A launcher shows only the middle 72 dp of a layer, so the tile's gradients
+// are laid over that square (and run on past it): the glow stays in the
+// visible corner instead of being cropped away.
+const visible = 'gradientTransform="translate(.16667 .16667) scale(.66667)"'
 const background = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2=".35" y2="1">
-      <stop offset="0" stop-color="#0a4560"/><stop offset=".5" stop-color="#0b3d3a"/><stop offset="1" stop-color="#062538"/>
-    </linearGradient>
-    <radialGradient id="aurora1" cx=".2" cy=".75" r=".6"><stop offset="0" stop-color="#76e2a0" stop-opacity=".55"/><stop offset="1" stop-color="#76e2a0" stop-opacity="0"/></radialGradient>
-    <radialGradient id="aurora2" cx=".9" cy=".05" r=".7"><stop offset="0" stop-color="#4ca8e8" stop-opacity=".8"/><stop offset="1" stop-color="#4ca8e8" stop-opacity="0"/></radialGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2=".6" y2=".8"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/></linearGradient>
-  </defs>
-  <rect width="108" height="108" fill="url(#sky)"/>
-  <rect width="108" height="108" fill="url(#aurora1)"/>
-  <rect width="108" height="108" fill="url(#aurora2)"/>
-  <rect width="108" height="108" fill="url(#shine)"/>
+  <defs>${tileDefs().replace(/<(linear|radial)Gradient /g, `$&${visible} `)}</defs>
+  ${tile({ x: 0, y: 0, size: 108, rx: 0, edge: false })}
 </svg>`
 
-// The mic spans ~19 of its 40 units; at scale 2.6 it is ~49 dp tall, well
-// inside the 66 dp circle every mask keeps.
+// The mark is 82.5 of its 96 units tall; at 0.5 that is ~41 dp, well inside
+// the 66 dp circle every mask keeps.
+const MARK_SCALE = 0.5
 const foreground = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
-  <g transform="translate(54 54) scale(2.6) translate(-20 -19.85)">
-    <path d="${MIC_PATH}" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+  ${placeMark(glassMark(), { cx: 54, cy: 54, scale: MARK_SCALE })}
 </svg>`
+
+/** The flat mark as a white vector drawable of `size` dp, centred. */
+function vectorMark(size, scale, comment) {
+  const { x, y, width, height, rx } = MARK.capsule
+  const side = height - 2 * rx
+  const capsule = `M${x} ${y + rx}a${rx} ${rx} 0 0 1 ${width} 0v${side}a${rx} ${rx} 0 0 1 ${-width} 0z`
+  const at = (centre) => +(size / 2 - centre * scale).toFixed(3)
+  return `<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated by android/scripts/icons.mjs. ${comment} -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="${size}dp"
+    android:height="${size}dp"
+    android:viewportWidth="${size}"
+    android:viewportHeight="${size}">
+    <group
+        android:scaleX="${scale}"
+        android:scaleY="${scale}"
+        android:translateX="${at(48)}"
+        android:translateY="${at(48.25)}">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="${capsule}" />
+        <path
+            android:pathData="${MARK.cradle}"
+            android:strokeWidth="${MARK.stroke}"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>
+`
+}
 
 const DENSITIES = { mdpi: 1, hdpi: 1.5, xhdpi: 2, xxhdpi: 3, xxxhdpi: 4 }
 
@@ -82,8 +110,18 @@ fs.writeFileSync(
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@mipmap/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
-    <monochrome android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>
 `,
 )
 console.log(path.relative(root, path.join(anydpi, 'ic_launcher.xml')))
+
+const drawable = path.join(res, 'drawable')
+for (const [name, xml] of [
+  ['ic_launcher_monochrome.xml', vectorMark(108, MARK_SCALE, "The logo's mark in one colour: the themed icon's layer.")],
+  // 20 of the 24 dp, the size of a status bar icon's live area.
+  ['ic_stat_mic.xml', vectorMark(24, 0.242, "The logo's mark in one colour, for the status bar.")],
+]) {
+  fs.writeFileSync(path.join(drawable, name), xml)
+  console.log(path.relative(root, path.join(drawable, name)))
+}

@@ -29,7 +29,7 @@ import type { ClientError } from '../contracts/errors'
 import { EngineContext } from '../state/engine'
 import { useTheme } from '../settings/theme'
 import { leave } from '../state/joinMemory'
-import { BusyRing, GlassWindow } from '../vista'
+import { AppLogo, BusyRing, GlassWindow } from '../vista'
 import { useNarrow } from './Drawer'
 import { EncryptionSheet, EncryptionWindow, ShieldIcon } from './EncryptionDetails'
 import { classifyJoinCode } from './joinCode'
@@ -86,28 +86,8 @@ function errorText(e: ClientError, address: string): string {
   return e.message
 }
 
-/** The 40px task-dialog icon: the app orb with a microphone. */
 /** The shield's edge: dark blue on light surfaces, pale blue on dark ones (JoinDark). */
 const SHIELD_EDGE = { light: '#1d4f86', dark: '#9fd0ff' } as const
-
-function OrbIcon() {
-  return (
-    <svg className="join-orb" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-      <defs>
-        <radialGradient id="join-orb-g" cx="35%" cy="28%" r="78%">
-          <stop offset="0" stopColor="#f2fdff" />
-          <stop offset=".4" stopColor="#46b1ee" />
-          <stop offset="1" stopColor="#0a467e" />
-        </radialGradient>
-      </defs>
-      <circle cx="20" cy="20" r="18.5" fill="url(#join-orb-g)" stroke="#06325a" strokeWidth="1" />
-      <ellipse cx="20" cy="11" rx="12" ry="6.5" fill="#fff" opacity=".35" />
-      <path d={MIC_PATH} fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-const MIC_PATH = 'M20 10.5a3.4 3.4 0 0 0-3.4 3.4v6.2a3.4 3.4 0 0 0 6.8 0v-6.2a3.4 3.4 0 0 0-3.4-3.4zM13.8 19.2a6.2 6.2 0 0 0 12.4 0M20 25.4v3.8M16.6 29.2h6.8'
 
 export function JoinScreen(props: Props) {
   const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, temporaryIdentity, fake, auto, onCancel, onJoin } =
@@ -405,13 +385,7 @@ export function JoinScreen(props: Props) {
       return (
         <div className={`join-phone v-${theme} v-touch`}>
           <header className="join-hero">
-            <div className="join-logo" aria-hidden="true">
-              <div className="join-logo__in">
-                <svg width="60" height="60" viewBox="0 0 40 40" aria-hidden="true">
-                  <path d={MIC_PATH} fill="none" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </div>
-            </div>
+            <AppLogo className="join-logo" size={104} />
             <h1>Mumble Neo</h1>
           </header>
           <div className="join-pform join-auto" aria-busy="true">
@@ -429,7 +403,7 @@ export function JoinScreen(props: Props) {
         <GlassWindow className="join-win join-main" title="Connect to Mumble Neo" captions={['close']}>
           <div className="join-form join-auto" aria-busy="true">
             <div className="join-body">
-              <OrbIcon />
+              <AppLogo className="join-icon" size={40} />
               <div className="join-content">
                 {headline}
                 <p className="join-lede">Joining again with what this browser remembers. Cancel to change the name, the server or the password.</p>
@@ -451,13 +425,7 @@ export function JoinScreen(props: Props) {
     return (
       <div className={`join-phone v-${theme} v-touch`}>
         <header className="join-hero" inert={details}>
-          <div className="join-logo" aria-hidden="true">
-            <div className="join-logo__in">
-              <svg width="60" height="60" viewBox="0 0 40 40" aria-hidden="true">
-                <path d={MIC_PATH} fill="none" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </div>
-          </div>
+          <AppLogo className="join-logo" size={104} />
           <h1>Mumble Neo</h1>
         </header>
         <form className="join-pform" noValidate aria-busy={busy} onSubmit={submit} inert={details}>
@@ -494,7 +462,7 @@ export function JoinScreen(props: Props) {
       <GlassWindow className="join-win join-main" title="Connect to Mumble Neo" captions={['close']}>
         <form className="join-form" noValidate aria-busy={busy} onSubmit={submit}>
           <div className="join-body">
-            <OrbIcon />
+            <AppLogo className="join-icon" size={40} />
             <div className="join-content">
               <div>
                 <h1 className="v-instruction">Pick a name and talk</h1>

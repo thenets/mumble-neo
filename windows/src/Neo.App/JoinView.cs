@@ -70,15 +70,7 @@ public sealed class JoinView : View
 
         // The form.
         var header = Ui.VStack(6,
-            new Border
-            {
-                Width = 72,
-                Height = 72,
-                CornerRadius = new CornerRadius(18),
-                Background = Brand.AccentBrush,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Child = Ui.Icon(Glyph.Headphones, 36, Brand.White),
-            },
+            Ui.Logo(78), // a 72 px tile inside the icon's margin
             Center(Ui.Text("Join a Server", 28, FontWeights.Bold)),
             Center(Ui.Text("Voice chat with end-to-end encryption.", 14, color: Brand.Secondary)));
         header.Margin = new Thickness(0, 0, 0, 4);

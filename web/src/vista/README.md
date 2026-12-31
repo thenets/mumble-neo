@@ -190,7 +190,8 @@ clears itself in both cases.
 - `<LiveBadge variant="pill|corner" label? decorative? large?/>`: pill is `role="img" aria-label="Sharing screen"`; corner is `aria-hidden` by default (put it inside a `.v-tile`).
 - `<BusyRing label?/>`: with `label` it is a `role="status"`; otherwise decorative.
 - `useGlassLeak(frameRef, clientRef, leakRef, { enabled?, intervalMs? = 1200 })`: GlassWindow already uses it. Scans at most 2000 elements per tick in idle time, skips when `document.hidden`, clears under reduced motion, cleans up on unmount. Content scrolled out of the client area does not leak.
-- `AppIcon`, `Caret`, `CheckMark` from `icons.tsx` for title bars, dropdown carets and menu checks.
+- `<AppLogo size flat?/>` from `AppLogo.tsx`: the app logo as in `design/icons/art.mjs` (`flat` for 32px and less); `AppIcon` is its 16px title bar form.
+- `Caret`, `CheckMark` from `icons.tsx` for dropdown carets and menu checks.
 
 ## Auto-enhance settings (`web/src/settings/autoEnhance.ts`)
 

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The app's window colour and the logo's blues (design/icons/icon.svg). -->
+    <!-- The app's own colours. The logo carries its own (design/icons/art.mjs). -->
     <color name="brand">#0B2A3A</color>
     <color name="accent">#3C8CDC</color>
     <color name="surface">#F4F8FB</color>

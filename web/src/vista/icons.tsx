@@ -1,32 +1,6 @@
 // Small SVG glyphs the Vista primitives draw. All decorative (aria-hidden):
 // the control around them carries the accessible name.
 
-import { useId } from 'react'
-
-/** The app's 16px orb (a microphone on a glossy blue ball), for title bars. */
-export function AppIcon({ size = 16 }: { size?: number }) {
-  const id = useId()
-  return (
-    <svg className="v-glass__icon" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <defs>
-        <radialGradient id={id} cx="35%" cy="30%" r="75%">
-          <stop offset="0" stopColor="#e8fbff" />
-          <stop offset=".45" stopColor="#3fa9e8" />
-          <stop offset="1" stopColor="#0b4f8c" />
-        </radialGradient>
-      </defs>
-      <circle cx="8" cy="8" r="7.5" fill={`url(#${id})`} stroke="#06325a" strokeWidth=".8" />
-      <path
-        d="M8 4.2a1.4 1.4 0 0 0-1.4 1.4v2.6a1.4 1.4 0 0 0 2.8 0V5.6A1.4 1.4 0 0 0 8 4.2zM5.4 7.8a2.6 2.6 0 0 0 5.2 0M8 10.4v1.6"
-        fill="none"
-        stroke="#fff"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
 /** The small down-pointing caret of dropdowns and menu buttons (8×8, currentColor). */
 export function Caret({ className }: { className?: string }) {
   return (

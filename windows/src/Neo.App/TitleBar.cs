@@ -34,7 +34,7 @@ public sealed class TitleBar : View
         _grid.Height = 48;
         var drag = new Grid { Background = Brand.Transparent };
         var title = Ui.HStack(10,
-            Ui.Icon(Glyph.Headphones, 16, Brand.AccentBrush),
+            Ui.Logo(18, "tray-idle@2x.png"),
             Ui.Text("Mumble Neo", 13, FontWeights.SemiBold),
             _subtitle);
         title.Margin = new Thickness(16, 0, 0, 0);

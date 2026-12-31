@@ -39,7 +39,6 @@ public static class Brand
         .neo-mono-box { font-family: monospace; padding: 10px; border-radius: 8px; background: alpha(currentColor, 0.06); }
         .neo-section { font-size: 12px; font-weight: bold; opacity: 0.7; margin: 8px 0 4px 8px; }
         .neo-chat-title { font-size: 16px; font-weight: bold; }
-        .neo-join-icon { background: #5865f2; color: white; border-radius: 18px; min-width: 72px; min-height: 72px; }
         .neo-composer { border-radius: 10px; background: alpha(currentColor, 0.05); box-shadow: inset 0 0 0 1px alpha(currentColor, 0.15); }
         .neo-composer textview, .neo-composer textview text { background: transparent; }
         .neo-menu-item { padding: 5px 10px; border-radius: 6px; min-height: 26px; }

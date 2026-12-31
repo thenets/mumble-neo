@@ -60,6 +60,15 @@ public static class Ui
         return i;
     }
 
+    /// <summary>The app icon (Assets/icon.png), `size` px square with its own transparent margin.</summary>
+    public static Gtk.Image Logo(int size)
+    {
+        var i = Gtk.Image.NewFromFile(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "icon.png"));
+        i.PixelSize = size;
+        i.Halign = Gtk.Align.Center;
+        return i;
+    }
+
     public static Gtk.Box HBox(int spacing = 8, params Gtk.Widget[] children)
     {
         var b = Gtk.Box.New(Gtk.Orientation.Horizontal, spacing);

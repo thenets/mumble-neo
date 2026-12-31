@@ -3,6 +3,7 @@
 // Admin mock (decorative: the button around each carries the text).
 
 import type { ReactElement, ReactNode } from 'react'
+import { AppLogo } from '../../vista'
 import { WarningIcon } from '../settingsIcons'
 import './admin.css'
 
@@ -161,17 +162,7 @@ export const AdminIcons = {
     <path key="s" d="M3.6 5.6l6.8 6.8" stroke="#c42b1c" strokeWidth="1.8" />,
     ...plus,
   ]),
-  root: svg([
-    <circle key="c" cx="8" cy="8" r="7.5" fill="#3fa9e8" stroke="#06325a" strokeWidth=".8" />,
-    <path
-      key="m"
-      d="M8 4.2a1.4 1.4 0 0 0-1.4 1.4v2.6a1.4 1.4 0 0 0 2.8 0V5.6A1.4 1.4 0 0 0 8 4.2zM5.4 7.8a2.6 2.6 0 0 0 5.2 0M8 10.4v1.6"
-      fill="none"
-      stroke="#fff"
-      strokeWidth="1.1"
-      strokeLinecap="round"
-    />,
-  ]),
+  root: <AppLogo className="v-ico" size={16} flat />,
   channel: (temporary: boolean) =>
     svg([
       <path key="b" d="M2 3.5h12v7.5H8l-3 2.7V11H2z" fill="#d6e8f8" stroke="#2a5f8f" strokeLinejoin="round" strokeDasharray={temporary ? '1.5 1.2' : undefined} />,

@@ -63,13 +63,8 @@ public sealed class JoinView : View
         _root.Append(_recentsSeparator);
 
         // The form.
-        var icon = Ui.Icon(Icon.Headphones, 40);
-        var iconBox = Gtk.CenterBox.New();
-        iconBox.CenterWidget = icon;
-        iconBox.AddCssClass("neo-join-icon");
-        iconBox.Halign = Gtk.Align.Center;
         var header = Ui.VBox(6,
-            iconBox,
+            Ui.Logo(78), // a 72 px tile inside the icon's margin
             Ui.Text("Join a Server", "title-1", xalign: 0.5f),
             Ui.Text("Voice chat with end-to-end encryption.", "dim-label", xalign: 0.5f));
         header.MarginBottom = 4;

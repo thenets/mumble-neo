@@ -36,7 +36,7 @@ make ios         # the iOS slices of the xcframeworks, the Xcode project, a debu
 make ios-run     # build, boot the simulator, install and launch the app (its stdout on this terminal)
 make ios-test    # the package's platform-neutral tests, then the app's own, on the simulator
 make ios-e2e     # the end-to-end suite on two simulators (below)
-make ios-icons   # regenerate the app icon from the Android art (committed)
+make ios-icons   # regenerate the app icons and the join screen's logo from design/icons/art.mjs (committed)
 ```
 
 - **The xcframeworks:** `make ios-libneo` (`IOS=1 macos/scripts/libneo-rs.sh`,

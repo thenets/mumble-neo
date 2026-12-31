@@ -7,7 +7,7 @@ import { GlassWindow } from '../vista'
 /** The Vista warning sign (yellow triangle, black exclamation mark), 40px. */
 function WarningIcon() {
   return (
-    <svg className="join-orb" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+    <svg className="join-icon" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
       <defs>
         <linearGradient id="unsupported-warn" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor="#fff3b0" />

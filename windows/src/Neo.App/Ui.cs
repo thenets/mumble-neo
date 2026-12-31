@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Neo.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI.Text;
@@ -55,6 +56,26 @@ public static class Ui
         var i = new FontIcon { Glyph = glyph, FontSize = size, VerticalAlignment = VerticalAlignment.Center };
         if (color is not null) i.Foreground = color;
         return i;
+    }
+
+    /// <summary>
+    /// The app icon, `size` px square with its own transparent margin: a
+    /// picture from the app's Assets (icon.png, or tray-idle@2x.png, the
+    /// heavier drawing for small sizes).
+    /// </summary>
+    public static Image Logo(double size, string file = "icon.png")
+    {
+        // The decode size goes before the source, so the picture is scaled once, for this display.
+        var bmp = new BitmapImage { DecodePixelType = DecodePixelType.Logical, DecodePixelWidth = (int)size };
+        bmp.UriSource = new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", file));
+        return new Image
+        {
+            Source = bmp,
+            Width = size,
+            Height = size,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
     }
 
     public static StackPanel HStack(double spacing = 8, params UIElement[] children)
